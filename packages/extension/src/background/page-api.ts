@@ -112,6 +112,20 @@ function context(
 }
 
 /**
+ * Read the text that a script wants to enter. A missing value is usually a mistake further up in
+ * the script; it must neither empty a field nor be typed as the word "undefined".
+ * @param value Text or number; `null` arrives as `undefined`.
+ * @param method Method of the script, for the message.
+ * @returns The text; throws when there is none.
+ */
+export function textToEnter(value: unknown, method: string): string {
+  if (value !== undefined && value !== null) return String(value);
+  throw new ToolError(
+    `${method} got undefined or null instead of a text, so nothing was entered. Check where the value comes from; to empty a field, use "" or clear().`,
+  );
+}
+
+/**
  * Trigger a navigation and wait for it.
  * @param run Current run.
  * @param tabId Target tab.
@@ -296,14 +310,19 @@ export const pageMethods: Record<
   click: (run, tabId, selector, options?: Options) =>
     actions.click(context(run, tabId, options), selector, options),
   fill: (run, tabId, selector, value, options?: Options) =>
-    actions.fill(context(run, tabId, options), selector, String(value ?? ''), {
+    actions.fill(context(run, tabId, options), selector, textToEnter(value, 'fill'), {
       force: options?.force,
       strict: options?.strict,
     }),
   press: (run, tabId, selector, key, options?: Options) =>
     actions.press(context(run, tabId, options), selector ?? undefined, key),
   type: (run, tabId, selector, text, options?: Options) =>
-    actions.type(context(run, tabId, options), selector ?? undefined, String(text), options?.delay),
+    actions.type(
+      context(run, tabId, options),
+      selector ?? undefined,
+      textToEnter(text, selector ? 'pressSequentially' : 'keyboard.type'),
+      options?.delay,
+    ),
   setChecked: (run, tabId, selector, checked, options?: Options) =>
     actions.setChecked(context(run, tabId, options), selector, checked, options),
   selectOption: (run, tabId, selector, values, options?: Options) =>
@@ -335,7 +354,7 @@ export const pageMethods: Record<
       `dispatch ${type}`,
     );
   },
-  insertText: (_run, tabId, text) => insertText(tabId, String(text)),
+  insertText: (_run, tabId, text) => insertText(tabId, textToEnter(text, 'keyboard.insertText')),
   pressKey: async (run, tabId, key) => {
     const since = navigation.mark();
     await pressKey(tabId, key);

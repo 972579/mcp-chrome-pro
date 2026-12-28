@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { optionToSelect } from '../packages/extension/src/background/actions';
 import { parseRef } from '../packages/extension/src/background/engine-client';
 import { findKey, modifierMask, parseChord } from '../packages/extension/src/background/keyboard';
 import { requestExpression } from '../packages/extension/src/background/network';
+import { textToEnter } from '../packages/extension/src/background/page-api';
 import { isPrivateUrl } from '../packages/extension/src/background/private-pages';
 import {
   isSecretName,
@@ -133,6 +135,37 @@ describe('keyboard', () => {
     expect(parseChord('Control++')).toMatchObject({ modifiers: ['Control'], key: { key: '+' } });
     expect(parseChord('esc').key.key).toBe('Escape');
   });
+  it('takes a space for a key, but ignores spaces around names', () => {
+    for (const chord of [' ', 'Space', 'Control+ ', 'Control + Space'])
+      expect(parseChord(chord).key, chord).toMatchObject({ key: ' ', code: 'Space' });
+    expect(parseChord('Control + a')).toMatchObject({ modifiers: ['Control'], key: { key: 'a' } });
+    expect(() => parseChord('')).toThrow('Unknown key');
+  });
+  it.each([
+    ['Minus', '-', 189],
+    ['Slash', '/', 191],
+    ['Digit1', '1', 49],
+    ['KeyA', 'a', 65],
+    ['Numpad5', '5', 101],
+    ['NumpadAdd', '+', 107],
+    ['NumpadEnter', 'Enter', 13],
+    ['ShiftRight', 'Shift', 16],
+    ['MetaRight', 'Meta', 92],
+    ['CapsLock', 'CapsLock', 20],
+    ['PrintScreen', 'PrintScreen', 44],
+    ['F12', 'F12', 123],
+  ])('knows the key %s', (code, key, keyCode) =>
+    expect(findKey(code)).toMatchObject({ key, code, keyCode }),
+  );
+  it('tells sides and the number pad apart', () => {
+    const { held } = parseChord('ShiftRight+Control+a');
+    expect(held.map(({ code, location }) => [code, location])).toEqual([
+      ['ShiftRight', 2],
+      ['ControlLeft', 1],
+    ]);
+    expect(findKey('Numpad1')?.location).toBe(3);
+    expect(findKey('1')?.location).toBeUndefined();
+  });
   it('explains unknown keys', () => {
     expect(() => parseChord('Hello')).toThrow('Unknown key');
     expect(() => parseChord('Foo+a')).toThrow('Unknown modifier');
@@ -143,6 +176,28 @@ describe('keyboard', () => {
     expect(findKey('中')).toBeUndefined();
   });
   it('combines modifiers', () => expect(modifierMask(['Alt', 'Shift'])).toBe(9));
+});
+
+describe('optionToSelect', () => {
+  it('takes texts and objects with known fields', () => {
+    expect(optionToSelect('b')).toEqual({ valueOrLabel: 'b' });
+    expect(optionToSelect('')).toEqual({ valueOrLabel: '' });
+    expect(optionToSelect({ index: 0 })).toEqual({ index: 0 });
+    expect(optionToSelect({ label: 'B', value: undefined })).toEqual({ label: 'B' });
+  });
+  it('refuses what the engine would take for any option', () => {
+    for (const option of [3, { lable: 'B' }, { label: 'B', nth: 1 }, {}, { value: 2 }, null, ['b']])
+      expect(() => optionToSelect(option), JSON.stringify(option)).toThrow(
+        'selectOption cannot use',
+      );
+    expect(() => optionToSelect(3)).toThrow('Give "3" or {index: 3}');
+  });
+});
+
+it('enters texts and numbers, but never a missing value', () => {
+  expect(['a', '', 0, 42].map((value) => textToEnter(value, 'fill'))).toEqual(['a', '', '0', '42']);
+  for (const value of [undefined, null])
+    expect(() => textToEnter(value, 'fill')).toThrow('fill got undefined or null');
 });
 
 it('recognizes snapshot refs only', () => {

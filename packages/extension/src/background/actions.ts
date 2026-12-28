@@ -292,21 +292,42 @@ export async function setChecked(
   );
 }
 
+/** What an option can be chosen by, and the type each needs. */
+const OPTION_FIELDS: Record<string, string> = { value: 'string', label: 'string', index: 'number' };
+
+/**
+ * Check one option that a script wants to choose. The engine takes a condition it does not know for
+ * one that always holds, and would choose the first option without a word.
+ * @param option Value or label, or an object with at least one of `value`, `label` and `index`.
+ * @returns The option as the engine expects it; throws for anything else.
+ */
+export function optionToSelect(option: unknown): Record<string, unknown> {
+  if (typeof option === 'string') return { valueOrLabel: option };
+  const fields =
+    typeof option === 'object' && option !== null
+      ? Object.entries(option).filter(([, value]) => value !== undefined && value !== null)
+      : [];
+  if (fields.length && fields.every(([name, value]) => typeof value === OPTION_FIELDS[name]))
+    return Object.fromEntries(fields);
+  const hint = typeof option === 'number' ? `"${option}" or {index: ${option}}` : 'its text';
+  throw new ToolError(
+    `selectOption cannot use ${JSON.stringify(option) ?? 'undefined'}. Give ${hint}, or an object with value (text), label (text) or index (number).`,
+  );
+}
+
 /**
  * Choose options of a select element.
  * @param ctx Tab, timeout and abort signal.
  * @param selector Playwright selector or ref.
- * @param options Values, labels or `{value,label,index}` objects.
- * @returns Values that are selected now.
+ * @param options Values, labels or `{value,label,index}` objects. An empty list chooses none.
+ * @returns Values that are selected now; rejects for options it cannot understand.
  */
 export async function select(
   ctx: OperationContext,
   selector: string,
-  options: (string | Record<string, unknown>)[],
+  options: unknown[],
 ): Promise<string[]> {
-  const list = options.map((option) =>
-    typeof option === 'string' ? { valueOrLabel: option } : option,
-  );
+  const list = options.map(optionToSelect);
   const { value } = await runEngine<string[], 'select'>(
     ctx,
     'select',

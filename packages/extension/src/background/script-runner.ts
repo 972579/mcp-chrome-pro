@@ -10,21 +10,15 @@
  */
 import { RUN_LIMITS, type ToolResult } from '@mcp-chrome-pro/protocol';
 import { activate, hold, release } from './debugger';
-import { answerDialogs } from './dialogs';
+import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
 import { refusePrivateUrl } from './private-pages';
+import { ScriptEvents } from './script-events';
 import { startUse } from './tab-use';
-import { requireTab } from './tabs';
+import { pageInfo, requireTab, type PageInfo } from './tabs';
 import { watchTraffic } from './traffic';
 import { takeTurn } from './turns';
-import {
-  anyTabMethods,
-  pageInfo,
-  pageMethods,
-  readOnlyMethods,
-  type PageInfo,
-  type Run,
-} from './page-api';
+import { anyTabMethods, mayNavigate, pageMethods, readOnlyMethods, type Run } from './page-api';
 
 const OFFSCREEN_URL = 'offscreen.html';
 const MAX_OUTPUT_CHARS = 30_000;
@@ -35,6 +29,8 @@ const LEFTOVER_MS = 1000;
 
 /** Error of scripts whose client is no longer there to read it. */
 const CLIENT_GONE = 'The client disconnected.';
+/** Error of scripts whose client does not want the result any more. */
+const CANCELLED = 'The call was cancelled.';
 
 /** Fixed waiting above which the result suggests a faster way. */
 const SLEEP_HINT_MS = 1000;
@@ -42,7 +38,12 @@ const SLEEP_HINT_MS = 1000;
 /** Messages to the sandbox. */
 export type ToSandbox =
   | { type: 'run'; session: string; runId: number; code: string; page: PageInfo }
+  /** Result of a page call. `url` is the address of the call's tab, when it may have changed. */
   | { type: 'reply'; session: string; id: number; value?: unknown; error?: string; url?: string }
+  /** Something a script listens to happened. */
+  | { type: 'event'; session: string; runId: number; listener: string; data: unknown }
+  /** The run is being stopped, so waits inside the worker must end. */
+  | { type: 'abort'; session: string; runId: number; reason: string }
   | { type: 'kill'; session: string };
 
 /** Messages from the sandbox. */
@@ -65,7 +66,7 @@ interface ActiveRun extends Run {
   /** Page calls that have not been answered yet. */
   calls: Set<Promise<void>>;
   finish: (result: { output?: string; error?: string }) => void;
-  /** Break the run off, wherever it is. */
+  /** Break the run off, wherever it is, without waiting for its worker. */
   stop: (reason: string) => void;
 }
 
@@ -138,6 +139,9 @@ async function answer(
   message: Extract<FromSandbox, { type: 'call' }>,
 ): Promise<void> {
   const { session, id, tabId, method, args } = message;
+  /** Address of the tab now, so that `page.url()` is right after a click that opened a page. */
+  const address = async () =>
+    mayNavigate(method) ? (await chrome.tabs.get(tabId).catch(() => undefined))?.url : undefined;
   const reply = (rest: { value?: unknown; error?: string; url?: string }) =>
     connection.postMessage({ type: 'reply', session, id, ...rest } satisfies ToSandbox);
   try {
@@ -148,9 +152,10 @@ async function answer(
     if (!anyTabMethods.has(method)) refusePrivateUrl((await requireTab(tabId)).url);
     if (!readOnlyMethods.has(method)) await activate(tabId);
     // Omitted arguments arrive as null; turn them back so parameter defaults apply.
-    reply({ value: (await handler(run, tabId, ...args.map((arg) => arg ?? undefined))) ?? null });
+    const value = await handler(run, tabId, ...args.map((arg) => arg ?? undefined));
+    reply({ value: value ?? null, url: await address() });
   } catch (error) {
-    reply({ error: messageOf(error) });
+    reply({ error: messageOf(error), url: await address() });
   }
 }
 
@@ -162,6 +167,8 @@ async function answer(
  * @param pick Finds the tab that `page` starts on. Called when it is the script's turn, so that it
  *   does not navigate a tab that an earlier script of the session still works on.
  * @param timeoutMs Time limit; the worker is terminated when a script ignores it.
+ * @param cancelled Aborted when the client gives up the call. The script then does nothing more,
+ *   whether it is running or still waiting for its turn.
  * @returns MCP result with logs, the returned value and attached screenshots.
  */
 export function runScript(
@@ -169,12 +176,14 @@ export function runScript(
   code: string,
   pick: PickTab,
   timeoutMs: number,
+  cancelled: AbortSignal,
 ): Promise<ToolResult> {
   const previous = queues.get(session) ?? Promise.resolve();
   const current = previous.then(() => {
     // The session ended while this script waited, so nobody wants its result any more.
     if (!queues.has(session)) throw new ToolError(CLIENT_GONE);
-    return execute(session, code, pick, timeoutMs);
+    if (cancelled.aborted) throw new ToolError(CANCELLED);
+    return execute(session, code, pick, timeoutMs, cancelled);
   });
   queues.set(
     session,
@@ -184,16 +193,22 @@ export function runScript(
 }
 
 /**
- * Wait for the calls a finished script did not await, and stop those that take long.
+ * Wait for the calls a finished script did not await, and stop those that take long. Also waits
+ * until its cleanups are done, so that they cannot undo what the next script sets up.
  * @param run Finished run.
  * @param abort Aborts everything the run still does.
+ * @param cleaning Cleanups under way; none of them rejects.
  */
-async function finishLeftovers(run: ActiveRun, abort: AbortController): Promise<void> {
+async function finishLeftovers(
+  run: ActiveRun,
+  abort: AbortController,
+  cleaning: (void | Promise<void>)[],
+): Promise<void> {
   const timer = setTimeout(
     () => abort.abort(new ToolError('The script has already ended')),
     LEFTOVER_MS,
   );
-  await Promise.all(run.calls);
+  await Promise.all([...run.calls, ...cleaning]);
   clearTimeout(timer);
 }
 
@@ -203,17 +218,19 @@ async function finishLeftovers(run: ActiveRun, abort: AbortController): Promise<
  * @param code Async function body.
  * @param pick Finds the tab that `page` starts on.
  * @param timeoutMs Time limit, counted from when the script starts.
+ * @param cancelled Aborted when the client gives up the call.
  */
 async function execute(
   session: string,
   code: string,
   pick: PickTab,
   timeoutMs: number,
+  cancelled: AbortSignal,
 ): Promise<ToolResult> {
   const connection = await connect();
   const abort = new AbortController();
   const cleanups = new Map<number, () => void>();
-  const deferred: (() => void)[] = [];
+  const deferred: (() => void | Promise<void>)[] = [];
   /** Tabs this run has to itself, or waits for. */
   const turns = new Map<number, Promise<boolean>>();
   const endTurns: (() => void)[] = [];
@@ -233,10 +250,30 @@ async function execute(
   const finished = new Promise<{ output?: string; error?: string }>(
     (resolve) => (finish = resolve),
   );
+  const runId = ++lastRunId;
+  const events = new ScriptEvents((listener, data) =>
+    connection.postMessage({ type: 'event', session, runId, listener, data } satisfies ToSandbox),
+  );
+  /**
+   * Decide about a dialog: the user's own ones first, then the script's listener, then what the
+   * script announced with `onDialog`.
+   * @param tabId Tab the dialog opened in.
+   * @param dialog Kind, message and default text.
+   */
+  const decide = async (tabId: number, dialog: OpenDialog): Promise<DialogDecision> => {
+    if (run.handedOver) return 'user';
+    const listener = run.dialogListeners.get(tabId);
+    const answer = listener && (await events.ask(listener, dialog, crypto.randomUUID()));
+    return (answer as DialogDecision) || run.dialogPolicy;
+  };
   const run: ActiveRun = {
-    runId: ++lastRunId,
+    runId,
     session,
     signal: abort.signal,
+    timeoutMs,
+    events,
+    dialogListeners: new Map(),
+    handedOver: false,
     images: [],
     notes: [],
     dialogs: [],
@@ -270,7 +307,7 @@ async function execute(
       }
       const stop = answerDialogs(
         tabId,
-        () => run.dialogPolicy,
+        (dialog) => decide(tabId, dialog),
         (dialog) => {
           run.dialogs.push(dialog);
           run.notes.push(`Note: ${dialog.type} dialog "${dialog.message}" was ${dialog.action}ed.`);
@@ -284,27 +321,48 @@ async function execute(
       deferred.push(await watchTraffic(tabId, 'run-traffic'));
     },
   };
-  /** Stop the script when its time is up, first gently and then by terminating its worker. */
-  const onTimeout = () => {
-    abort.abort(new ToolError(`The script reached its time limit of ${timeoutMs}ms`));
+  /**
+   * Stop the script, first gently and then by terminating its worker. All its page calls fail from
+   * now on, so it can do no more harm even while it goes on. A script that has not started never
+   * will, and its worker with `state` stays.
+   * @param reason Error of those calls.
+   * @param forced Result when the worker had to be terminated.
+   */
+  const halt = (reason: string, forced: string) => {
+    if (abort.signal.aborted) return;
+    abort.abort(new ToolError(reason));
+    connection.postMessage({ type: 'abort', session, runId, reason } satisfies ToSandbox);
     setTimeout(() => {
-      if (activeRuns.get(session) !== run) return;
+      if (!started || activeRuns.get(session) !== run) return;
       connection.postMessage({ type: 'kill', session } satisfies ToSandbox);
-      finish({
-        error: `The script did not stop within its time limit of ${timeoutMs}ms and was terminated; \`state\` was reset.`,
-      });
+      finish({ error: forced });
     }, GRACE_MS);
   };
+  const onTimeout = () =>
+    halt(
+      `The script reached its time limit of ${timeoutMs}ms`,
+      `The script did not stop within its time limit of ${timeoutMs}ms and was terminated; \`state\` was reset.`,
+    );
+  const onCancel = () => halt(CANCELLED, CANCELLED);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let started = false;
+  const aborted = new Promise<never>((_, reject) => {
+    abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true });
+  });
+  aborted.catch(() => undefined);
 
   activeRuns.set(session, run);
+  cancelled.addEventListener('abort', onCancel, { once: true });
   try {
-    const { tab: picked, note } = await pick();
+    // A slow page must not keep a cancelled call, and with it the session's next one, waiting.
+    const { tab: picked, note } = await Promise.race([pick(), aborted]);
     if (note) run.notes.push(note);
     await run.useTab(picked.id);
     // The script that was there before may have navigated or closed the tab.
     const tab = (await turns.get(picked.id)) ? await requireTab(picked.id) : picked;
+    abort.signal.throwIfAborted();
     timer = setTimeout(onTimeout, timeoutMs);
+    started = true;
     connection.postMessage({
       type: 'run',
       session,
@@ -316,11 +374,13 @@ async function execute(
     return await format(run, tab.id, result);
   } finally {
     clearTimeout(timer);
+    cancelled.removeEventListener('abort', onCancel);
     activeRuns.delete(session);
-    deferred.forEach((cleanup) => cleanup());
+    events.close();
+    const cleaning = deferred.map((cleanup) => cleanup());
     cleanups.forEach((cleanup) => cleanup());
     // The result does not wait for this, only the next script on these tabs does.
-    void finishLeftovers(run, abort).then(() => endTurns.forEach((end) => end()));
+    void finishLeftovers(run, abort, cleaning).then(() => endTurns.forEach((end) => end()));
   }
 }
 

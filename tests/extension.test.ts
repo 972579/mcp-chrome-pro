@@ -1,8 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseRef } from '../packages/extension/src/background/engine-client';
 import { findKey, modifierMask, parseChord } from '../packages/extension/src/background/keyboard';
 import { requestExpression } from '../packages/extension/src/background/network';
-import { globToRegex } from '../packages/extension/src/background/page-api';
 import { isPrivateUrl } from '../packages/extension/src/background/private-pages';
 import {
   isSecretName,
@@ -10,8 +9,20 @@ import {
   redactHeaders,
   redactUrl,
 } from '../packages/extension/src/background/redact';
+import { restoreHidden } from '../packages/extension/src/background/routes';
+import {
+  divideArea,
+  MAX_IMAGE_SIDE,
+  MAX_PARTS,
+} from '../packages/extension/src/background/screenshot';
 import { compactSnapshot, limitSnapshot } from '../packages/extension/src/background/snapshot';
+import {
+  diffSnapshots,
+  FORGET_MS,
+  shortenRepeated,
+} from '../packages/extension/src/background/snapshot-diff';
 import { findTab, matchTab, parseUrl } from '../packages/extension/src/background/tabs';
+import { globToRegex, urlMatcher } from '../packages/extension/src/url-pattern';
 
 describe('parseUrl', () => {
   it.each([
@@ -156,6 +167,84 @@ it('matches address globs', () => {
   expect(test('/login', 'https://a.com/login')).toBe(true);
   expect(test('/login', 'https://a.com/login?x=1')).toBe(false);
   expect(test('https://a.com', 'https://a.com/')).toBe(true);
+});
+
+it('matches the addresses of requests', () => {
+  const test = (text: string, url: string) => urlMatcher({ text })(url);
+  expect(test('/api/users', 'https://a.com/api/users?page=2')).toBe(true);
+  expect(test('api/*/items', 'https://a.com/api/7/items/3')).toBe(true);
+  expect(test('**/api/users', 'https://a.com/api/users?page=2')).toBe(true);
+  expect(test('**/api/users', 'https://a.com/api/users/7')).toBe(false);
+  expect(test('**/*.js', 'https://a.com/data.json')).toBe(false);
+  expect(test('**/*.{png,jpg}', 'https://a.com/x/logo.jpg?v=1')).toBe(true);
+  expect(test('**/*.{png,jpg}', 'https://a.com/x/logo.gif')).toBe(false);
+  expect(test('https://a.com/**', 'https://b.com/?u=https://a.com/')).toBe(false);
+  expect(urlMatcher()('https://a.com/')).toBe(true);
+  const sticky = urlMatcher({ regex: 'API', flags: 'gi' });
+  expect([sticky('/api'), sticky('/api')]).toEqual([true, true]);
+});
+
+it('puts hidden credentials back when a route passes headers on', () => {
+  const original = { Authorization: 'Bearer abc', 'X-Kind': 'k' };
+  expect(
+    restoreHidden({ authorization: '[hidden]', 'x-kind': 'other', 'x-new': '[hidden]' }, original),
+  ).toEqual({ authorization: 'Bearer abc', 'x-kind': 'other', 'x-new': '[hidden]' });
+});
+
+describe('screenshot parts', () => {
+  const area = (width: number, height: number) => divideArea({ x: 0, y: 10, width, height });
+  it('keeps what a model can read as it is', () =>
+    expect(area(1280, 900)).toEqual({
+      parts: [{ x: 0, y: 10, width: 1280, height: 900 }],
+      scale: 1,
+      missing: 0,
+    }));
+  it('cuts high areas into equal parts without gaps', () => {
+    const { parts, missing } = area(1280, 5001);
+    expect(parts.map(({ y }) => y)).toEqual([10, 1677, 3344]);
+    expect(missing).toBe(0);
+  });
+  it('scales wide areas and stops at the most images', () => {
+    const { parts, scale, missing } = area(5000, 100_000);
+    expect(scale).toBe(0.5);
+    expect(parts).toHaveLength(MAX_PARTS);
+    for (const { height } of parts) expect(height * scale).toBeLessThanOrEqual(MAX_IMAGE_SIDE);
+    expect(missing).toBe(100_000 - MAX_PARTS * 5000);
+  });
+});
+
+describe('snapshot differences', () => {
+  const lines = (changes: Record<number, string> = {}) =>
+    [
+      '- main:',
+      ...Array.from({ length: 20 }, (_, i) => `  - item:\n    - text ${changes[i] ?? i}`),
+    ].join('\n');
+  afterEach(() => void vi.useRealTimers());
+
+  it('show changed lines below their parents', () => {
+    expect(diffSnapshots(lines(), lines())).toBe('');
+    expect(diffSnapshots(lines(), lines({ 3: 'new' }))).toBe(
+      '  - main:\n    - item:\n-     - text 3\n+     - text new',
+    );
+    expect(diffSnapshots(lines(), `${lines()}\n- button "Save"`)).toBe('+ - button "Save"');
+  });
+  it('are not used when most of the page changed', () =>
+    expect(diffSnapshots(lines(), lines().replace(/text/g, 'other'))).toBeUndefined());
+  it('refer to the last snapshot of the same page, session and options', () => {
+    vi.useFakeTimers();
+    const take = (session: string, url: string, text: string, options = '', complete = true) =>
+      shortenRepeated(session, { id: 1, url }, options, text, complete);
+    expect(take('a', '/x', lines())).toBe(lines());
+    expect(take('b', '/x', lines())).toBe(lines());
+    expect(take('a', '/x', lines())).toContain('Nothing changed');
+    expect(take('a', '/x', lines({ 1: 'z' }))).toContain('+     - text z');
+    expect(take('a', '/y', lines())).toBe(lines());
+    expect(take('a', '/y', lines(), 'form')).toBe(lines());
+    expect(take('a', '/y', 'cut', 'form', false)).toBe('cut');
+    expect(take('a', '/y', lines(), 'form')).toBe(lines());
+    vi.advanceTimersByTime(FORGET_MS + 1);
+    expect(take('a', '/y', lines(), 'form')).toBe(lines());
+  });
 });
 
 describe('snapshot text', () => {

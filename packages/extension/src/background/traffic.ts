@@ -2,10 +2,12 @@
  * Network activity of tabs that a script works on: whether anything is still loading, and waiting
  * for a particular response.
  */
+import { poll } from './clock';
 import { hold, listen, release, send } from './debugger';
 import { ToolError } from './errors';
 import { isPrivateUrl } from './private-pages';
 import { redactHeaders, redactUrl } from './redact';
+import { urlMatcher, type UrlPattern } from '../url-pattern';
 
 /** Requests a page makes for data; the rest are assets, which say nothing about its state. */
 const DATA_TYPES = new Set(['XHR', 'Fetch', 'Document']);
@@ -13,10 +15,22 @@ const DATA_TYPES = new Set(['XHR', 'Fetch', 'Document']);
 const LONG_POLL_MS = 10_000;
 const MAX_POST_DATA = 100_000;
 
+/** A request that has not finished. */
+interface OpenRequest {
+  url: string;
+  startedAt: number;
+  /** Whether the page asked for data, as opposed to an asset. */
+  data: boolean;
+  /** Document that made the request. */
+  loaderId: string;
+}
+
 interface Traffic {
   users: number;
-  inFlight: Map<string, number>;
+  inFlight: Map<string, OpenRequest>;
   /** When a data request last started or ended. */
+  dataChangedAt: number;
+  /** When a request of any kind last started or ended. */
   changedAt: number;
   stopListening: () => void;
 }
@@ -36,15 +50,34 @@ export async function watchTraffic(tabId: number, holder: string): Promise<() =>
     const created: Traffic = {
       users: 0,
       inFlight: new Map(),
+      dataChangedAt: Date.now(),
       changedAt: Date.now(),
       stopListening: () => undefined,
     };
+    const noteChange = (data: boolean) => {
+      created.changedAt = Date.now();
+      if (data) created.dataChangedAt = created.changedAt;
+    };
     created.stopListening = listen(tabId, (method, params) => {
-      if (method === 'Network.requestWillBeSent' && DATA_TYPES.has(params.type)) {
-        created.inFlight.set(params.requestId, Date.now());
-        created.changedAt = Date.now();
+      if (method === 'Network.requestWillBeSent') {
+        const data = DATA_TYPES.has(params.type);
+        const { requestId, loaderId, request } = params;
+        created.inFlight.set(requestId, {
+          url: request.url,
+          startedAt: Date.now(),
+          data,
+          loaderId,
+        });
+        noteChange(data);
       } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
-        if (created.inFlight.delete(params.requestId)) created.changedAt = Date.now();
+        const request = created.inFlight.get(params.requestId);
+        if (!request) return;
+        created.inFlight.delete(params.requestId);
+        noteChange(request.data);
+      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) {
+        // Nobody reports the end of requests whose document is gone.
+        for (const [id, { loaderId }] of created.inFlight)
+          if (loaderId !== params.frame.loaderId) created.inFlight.delete(id);
       }
     });
     entry = created;
@@ -82,28 +115,117 @@ export async function watchTraffic(tabId: number, holder: string): Promise<() =>
 export function quietTime(tabId: number): number {
   const entry = traffic.get(tabId);
   if (!entry) return 0;
+  const busy = pendingRequests(entry).some(({ data }) => data);
+  return busy ? 0 : Date.now() - entry.dataChangedAt;
+}
+
+/**
+ * Requests that a page is waiting for; long polls are left out.
+ * @param entry Traffic of a tab.
+ */
+function pendingRequests(entry: Traffic): OpenRequest[] {
   const now = Date.now();
-  const busy = [...entry.inFlight.values()].some((startedAt) => now - startedAt <= LONG_POLL_MS);
-  return busy ? 0 : now - entry.changedAt;
+  return [...entry.inFlight.values()].filter(({ startedAt }) => now - startedAt <= LONG_POLL_MS);
+}
+
+/** How long the network must be silent to count as idle; the same as in Playwright. */
+const NETWORK_IDLE_MS = 500;
+
+/**
+ * Wait until a tab has had no request of any kind under way for half a second. Requests that stay
+ * open for more than ten seconds are taken for long polls and do not count.
+ * @param tabId Target tab, which the run must be watching.
+ * @param timeoutMs Time limit.
+ * @param signal Abort signal of the current run.
+ * @returns Resolves when the network is idle; rejects in the end with the addresses still open, and
+ *   at once when the tab cannot be watched because another tool debugs it.
+ */
+export async function waitForNetworkIdle(
+  tabId: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  await poll(
+    async () => {
+      const entry = traffic.get(tabId);
+      if (!entry)
+        throw new ToolError(
+          '"networkidle" is not available, because the debugger cannot watch this tab. Wait for an element with locator.waitFor() instead',
+        );
+      const open = pendingRequests(entry);
+      if (!open.length && Date.now() - entry.changedAt >= NETWORK_IDLE_MS)
+        return { done: true, value: null };
+      const list = open.slice(0, 3).map(({ url }) => `\n  ${redactUrl(url).slice(0, 200)}`);
+      return {
+        done: false,
+        why: open.length
+          ? `${open.length} request(s) still open:${list.join('')}`
+          : 'the page keeps sending requests',
+      };
+    },
+    timeoutMs,
+    'wait for "networkidle"',
+    signal,
+  );
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => traffic.delete(tabId));
 
-/** Which responses to wait for: a part of the address, a glob, or a regular expression. */
-export interface ResponsePattern {
-  text?: string;
-  regex?: string;
-  flags?: string;
+/** A request as the sandbox receives it. */
+export interface RequestData {
+  url: string;
+  method: string;
+  /** Resource type in lower case, such as `fetch`, `document` or `image`. */
+  type: string;
+  /** Credential headers are hidden. */
+  headers: Record<string, string>;
+  /** Text sent with the request, complete. */
+  body?: string;
+}
+
+/**
+ * Describe a request for the sandbox.
+ * @param request Protocol request.
+ * @param type Protocol resource type.
+ */
+export function requestData(request: any, type: string | undefined): RequestData {
+  return {
+    url: request.url,
+    method: request.method,
+    type: (type ?? 'other').toLowerCase(),
+    headers: redactHeaders(request.headers),
+    body: request.postData,
+  };
 }
 
 /** A finished response as the sandbox receives it. */
 export interface ResponseData {
-  url: string;
-  method: string;
+  request: RequestData;
   status: number;
   /** Credential headers are hidden; the body is what the script asked for and stays complete. */
   headers: Record<string, string>;
   body: string;
+}
+
+/**
+ * Read the body of a finished response.
+ * @param tabId Tab that received it; the caller holds the connection.
+ * @param requestId Protocol id of the request.
+ * @param sessionId Child session the request belongs to.
+ * @returns Body text; empty when there is none, as for redirects.
+ */
+export async function responseBody(
+  tabId: number,
+  requestId: string,
+  sessionId?: string,
+): Promise<string> {
+  try {
+    const params = { requestId };
+    const reply = await send(tabId, 'Network.getResponseBody', params, sessionId);
+    return reply.base64Encoded ? atob(reply.body) : reply.body;
+  } catch {
+    return '';
+  }
 }
 
 interface Expectation {
@@ -117,36 +239,12 @@ interface Expectation {
 const expectations = new Map<string, Expectation>();
 
 /**
- * Build the address test of a pattern.
- * @param pattern Pattern from the script; without one, every data request matches.
- * @returns Test function.
- */
-export function urlMatcher(pattern: ResponsePattern = {}): (url: string) => boolean {
-  if (pattern.regex !== undefined) {
-    // A sticky or global expression would remember its position between addresses.
-    const regex = new RegExp(pattern.regex, pattern.flags?.replace(/[gy]/g, ''));
-    return (url) => regex.test(url);
-  }
-  const text = pattern.text ?? '';
-  if (!text.includes('*')) return (url) => url.includes(text);
-  const source = text
-    .split(/(\*+)/)
-    .map((part) => {
-      if (/^\*+$/.test(part)) return part.length > 1 ? '.*' : '[^/]*';
-      return part.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-    })
-    .join('');
-  const regex = new RegExp(source);
-  return (url) => regex.test(url);
-}
-
-/**
  * Start watching for responses. Must finish before the action that causes them.
  * @param tabId Target tab.
  * @param pattern Which responses to report.
  * @returns Token for `nextResponse` and `forgetResponses`.
  */
-export async function expectResponses(tabId: number, pattern?: ResponsePattern): Promise<string> {
+export async function expectResponses(tabId: number, pattern?: UrlPattern): Promise<string> {
   const matches = urlMatcher(pattern);
   const anyData = !pattern?.text && pattern?.regex === undefined;
   const open = new Map<string, Omit<ResponseData, 'body'>>();
@@ -162,26 +260,25 @@ export async function expectResponses(tabId: number, pattern?: ResponsePattern):
       // The user may open a local file in the tab meanwhile.
       if (isPrivateUrl(url)) return;
       if (matches(url) && (!anyData || DATA_TYPES.has(params.type))) {
-        open.set(params.requestId, { url, method: verb, status: 0, headers: {} });
+        const request = requestData(params.request, params.type);
+        open.set(params.requestId, { request, status: 0, headers: {} });
       } else if (DATA_TYPES.has(params.type)) expectation.others.push(`${verb} ${redactUrl(url)}`);
       return;
     }
-    const request = open.get(params?.requestId);
-    if (!request) return;
+    const response = open.get(params?.requestId);
+    if (!response) return;
     if (method === 'Network.responseReceived') {
-      request.status = params.response.status;
-      request.headers = redactHeaders(params.response.headers);
+      response.status = params.response.status;
+      response.headers = redactHeaders(params.response.headers);
     } else if (method === 'Network.loadingFailed') {
       open.delete(params.requestId);
       const reason = params.blockedReason ?? params.errorText;
-      report({ error: `${request.method} ${request.url} failed: ${reason}` });
+      const { method: verb, url } = response.request;
+      report({ error: `${verb} ${url} failed: ${reason}` });
     } else if (method === 'Network.loadingFinished') {
       open.delete(params.requestId);
-      send(tabId, 'Network.getResponseBody', { requestId: params.requestId }, sessionId).then(
-        ({ body, base64Encoded }) =>
-          report({ ...request, body: base64Encoded ? atob(body) : body }),
-        // Redirects and empty responses have no body to read.
-        () => report({ ...request, body: '' }),
+      void responseBody(tabId, params.requestId, sessionId).then((body) =>
+        report({ ...response, body }),
       );
     }
   });

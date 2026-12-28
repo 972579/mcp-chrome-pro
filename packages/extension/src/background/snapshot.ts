@@ -163,12 +163,22 @@ export function compactSnapshot(text: string, search?: string): string {
  * Cut text at a line boundary and say how to get the rest.
  * @param text Text to limit.
  * @param maxChars Maximum length.
+ * @param hint What to do to see more.
  */
-export function limitSnapshot(text: string, maxChars: number): string {
+export function limitText(text: string, maxChars: number, hint: string): string {
   if (text.length <= maxChars) return text;
   const end = text.lastIndexOf('\n', maxChars);
   const kept = text.slice(0, end > 0 ? end : maxChars);
-  return `${kept}\n… ${text.length - kept.length} more characters. Narrow it with search or selector, or raise maxChars.`;
+  return `${kept}\n… ${text.length - kept.length} more characters. ${hint}`;
+}
+
+/**
+ * Cut a snapshot that is too long.
+ * @param text Snapshot text.
+ * @param maxChars Maximum length.
+ */
+export function limitSnapshot(text: string, maxChars: number): string {
+  return limitText(text, maxChars, 'Narrow it with search or selector, or raise maxChars.');
 }
 
 /**
@@ -208,12 +218,12 @@ async function expandFrames(
  * Read a page, or part of it, as an accessibility tree with refs.
  * @param ctx Tab, timeout and abort signal.
  * @param options Root selector, line filter and size limit.
- * @returns Snapshot text.
+ * @returns Snapshot text, and whether it is all there is rather than an excerpt.
  */
 export async function takeSnapshot(
   ctx: OperationContext,
   options: SnapshotOptions = {},
-): Promise<string> {
+): Promise<{ text: string; complete: boolean }> {
   const selector = options.selector ?? 'body';
   const { value, target } = await runEngine<string, 'snapshot'>(
     ctx,
@@ -228,8 +238,13 @@ export async function takeSnapshot(
     0,
   );
   text = compactSnapshot(text, options.search);
-  if (options.search && !text) return `Nothing on the page matches /${options.search}/i.`;
-  return limitSnapshot(text, options.maxChars ?? DEFAULT_MAX_CHARS) || '(the page is empty)';
+  if (options.search && !text)
+    return { text: `Nothing on the page matches /${options.search}/i.`, complete: false };
+  const limited = limitSnapshot(text, options.maxChars ?? DEFAULT_MAX_CHARS);
+  return {
+    text: limited || '(the page is empty)',
+    complete: limited === text && !options.search,
+  };
 }
 
 /**

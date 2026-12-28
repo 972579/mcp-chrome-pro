@@ -7,11 +7,14 @@
  * retries on its own unthrottled clock.
  */
 import { InjectedScript, type ElementState } from '@playwright-injected';
+import { findContent, toMarkdown } from './markdown';
 import type {
   ActionState,
   EngineOp,
   EngineOps,
   EngineReply,
+  Expectation,
+  FrameLabels,
   Landing,
   Point,
   ReadKind,
@@ -446,6 +449,92 @@ function suggest(selector: string): string[] {
   return [...new Set(found.map((item) => item.locator))].slice(0, 4);
 }
 
+/** Assertions that hold for a selector without a match, as `not` and expression. */
+const TRUE_WHEN_MISSING = new Set([
+  'false to.be.hidden',
+  'false to.be.detached',
+  'true to.be.visible',
+  'true to.be.attached',
+  'true to.be.in.viewport',
+]);
+
+/**
+ * Check an assertion with Playwright's own matchers.
+ * @param options The assertion.
+ * @returns Null when it holds; rejects with NotReady and what the page has instead.
+ */
+async function expectation(options: Expectation): Promise<null> {
+  const { selector, expression, isNot = false } = options;
+  const isList = expression === 'to.have.count' || expression.endsWith('.array');
+  const elements = queryAll(selector);
+  if (!elements.length && !isList) {
+    if (TRUE_WHEN_MISSING.has(`${isNot} ${expression}`)) return null;
+    throw new NotReady('no element matches');
+  }
+  const element = isList ? (elements[0] ?? document.documentElement) : queryOne(selector);
+  const { matches, received } = await injected!.expect(
+    element,
+    { ...options, isNot },
+    elements,
+    true,
+  );
+  if (matches !== isNot) return null;
+  const value = received?.value;
+  throw new NotReady(value === undefined ? 'it is not so' : `received ${JSON.stringify(value)}`);
+}
+
+/** Roles of elements a user operates. */
+const CONTROL_ROLES = new Set(
+  'button checkbox combobox gridcell link listbox menuitem menuitemcheckbox menuitemradio option radio searchbox slider spinbutton switch tab textbox treeitem'.split(
+    ' ',
+  ),
+);
+
+/**
+ * Take a snapshot and find the controls that the user can see now.
+ * @returns Boxes of the controls and of the iframes in the viewport.
+ */
+function labels(): FrameLabels {
+  const { getAriaRole, getElementAccessibleNameText } = injected!.utils;
+  const text = injected!.ariaSnapshot(document.body ?? document.documentElement, { mode: 'ai' });
+  const result: FrameLabels = { boxes: [], frames: [] };
+  const labelled = new Set<Element>();
+  for (const line of text.split('\n')) {
+    const ref = /\[ref=(\w+)\]/.exec(line)?.[1];
+    if (!ref) continue;
+    const [element] = queryAll(`aria-ref=${ref}`);
+    if (!element) continue;
+    const { x, y, width, height } = element.getBoundingClientRect();
+    if (width < 4 || height < 4 || x + width <= 0 || y + height <= 0) continue;
+    if (x >= innerWidth || y >= innerHeight) continue;
+    if (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) {
+      const style = getComputedStyle(element);
+      result.frames.push({
+        ref,
+        x: x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+        y: y + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop),
+        width: element.clientWidth,
+        height: element.clientHeight,
+      });
+      continue;
+    }
+    const role = getAriaRole(element) ?? 'generic';
+    // The text and icons inside a control belong to it.
+    const inside = [...labelled].some(
+      (control) => control !== element && control.contains(element),
+    );
+    if (inside && !CONTROL_ROLES.has(role)) continue;
+    if (!CONTROL_ROLES.has(role) && !line.includes('[cursor=pointer]')) continue;
+    // What something else covers cannot be clicked, so it needs no label.
+    const point = clickPoint(element);
+    if (injected!.expectHitTarget(point, element) !== 'done') continue;
+    labelled.add(element);
+    const name = getElementAccessibleNameText(element, false).replace(/\s+/g, ' ').trim();
+    result.boxes.push({ ref, role, name: name.slice(0, 80), x, y, width, height });
+  }
+  return result;
+}
+
 const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   target({ selector, states, strict, position, force, watch }) {
     const element = queryOne(selector, strict);
@@ -528,6 +617,20 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     injected!.dispatchEvent(queryOne(selector, strict), type, init);
     return null;
   },
+  selectText({ selector, strict }) {
+    const element = queryOne(selector, strict);
+    requireStates(element, ['visible']);
+    injected!.selectText(element);
+    return null;
+  },
+  expect: expectation,
+  markdown({ selector, links, strict }) {
+    return toMarkdown(queryOne(selector, strict), { links });
+  },
+  content({ links }) {
+    return toMarkdown(findContent(), { links });
+  },
+  labels,
   snapshot({ selector, depth }) {
     const root = selector ? queryOne(selector) : (document.body ?? document.documentElement);
     return injected!.ariaSnapshot(root, { mode: 'ai', depth });
@@ -596,19 +699,23 @@ if (!globalThis.__mcpEngine) {
     },
     true,
   );
+  const succeeded = (v: unknown): EngineReply => {
+    resetIdle();
+    return { s: 'ok', v };
+  };
+  const failed = (error: unknown): EngineReply => {
+    if (error instanceof NoMatch) return { s: 'wait', why: error.message, idleMs: idleTime() };
+    if (error instanceof NotReady) return { s: 'wait', why: error.message };
+    return { s: 'error', message: error instanceof Error ? error.message : String(error) };
+  };
   globalThis.__mcpEngine = {
-    call(op, arg, frameSeq): EngineReply {
+    call(op, arg, frameSeq) {
       try {
         engine(frameSeq);
         const v = (operations[op] as (a: typeof arg) => unknown)(arg);
-        resetIdle();
-        return { s: 'ok', v };
+        return v instanceof Promise ? v.then(succeeded, failed) : succeeded(v);
       } catch (error) {
-        if (error instanceof NoMatch) {
-          return { s: 'wait', why: error.message, idleMs: idleTime() };
-        }
-        if (error instanceof NotReady) return { s: 'wait', why: error.message };
-        return { s: 'error', message: error instanceof Error ? error.message : String(error) };
+        return failed(error);
       }
     },
   };

@@ -4,6 +4,7 @@ import { askBridge } from './bridge-link';
 import { poll } from './clock';
 import { send } from './debugger';
 import { runEngine, type OperationContext } from './engine-client';
+import { callInFrame } from './frame-scripts';
 import { ToolError } from './errors';
 import { waitForLoadState } from './navigation';
 import { takeTurn } from './turns';
@@ -51,19 +52,20 @@ export async function setInputFiles(
     }),
   );
   const token = crypto.randomUUID();
-  await runEngine(ctx, 'mark', { selector, token }, `set files of "${selector}"`);
-  const { result } = await send(ctx.tabId, 'Runtime.evaluate', {
-    expression: `(() => { const e = ${markedElements(token)}[0]; const input = e?.tagName === 'LABEL' ? e.control : e; return input?.type === 'file' ? input : null; })()`,
-  });
-  if (!result.objectId)
-    throw new ToolError(
-      `set files of "${selector}": it is not a file input, or it is inside a cross-origin iframe`,
-    );
-  try {
-    await send(ctx.tabId, 'DOM.setFileInputFiles', { files: paths, objectId: result.objectId });
-  } finally {
-    send(ctx.tabId, 'Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
-  }
+  const what = `set files of "${selector}"`;
+  const { target } = await runEngine(ctx, 'mark', { selector, token }, what);
+  const expression = `(() => { const e = ${markedElements(token)}[0]; const input = e?.tagName === 'LABEL' ? e.control : e; return input?.type === 'file' ? input : null; })()`;
+  const setFiles = async ({ result }: any, sessionId?: string) => {
+    const { objectId } = result;
+    if (!objectId) throw new ToolError(`${what}: it is not a file input`);
+    try {
+      await send(ctx.tabId, 'DOM.setFileInputFiles', { files: paths, objectId }, sessionId);
+    } finally {
+      send(ctx.tabId, 'Runtime.releaseObject', { objectId }, sessionId).catch(() => undefined);
+    }
+  };
+  if (target.frameId) await callInFrame(ctx, target.frameId, expression, setFiles, false);
+  else await setFiles(await send(ctx.tabId, 'Runtime.evaluate', { expression }));
 }
 
 /** Something a script announced it is waiting for, before the action that causes it. */
@@ -189,18 +191,28 @@ export async function waitForDownload(
  * @returns Token for `waitForPopup`.
  */
 export function expectPopup(tabId: number): string {
-  return expect((found) => {
-    const onTarget = (details: { sourceTabId: number; tabId: number }) =>
-      details.sourceTabId === tabId && found(details.tabId);
-    const onCreated = (tab: chrome.tabs.Tab) =>
-      tab.openerTabId === tabId && tab.id !== undefined && found(tab.id);
-    chrome.webNavigation.onCreatedNavigationTarget.addListener(onTarget);
-    chrome.tabs.onCreated.addListener(onCreated);
-    return () => {
-      chrome.webNavigation.onCreatedNavigationTarget.removeListener(onTarget);
-      chrome.tabs.onCreated.removeListener(onCreated);
-    };
-  });
+  return expect((found) => watchPopups(tabId, found));
+}
+
+/**
+ * Report tabs and windows opened by a page.
+ * @param tabId Tab that opens them.
+ * @param found Receives the id of each new tab, possibly twice.
+ * @returns Function that stops reporting.
+ */
+export function watchPopups(tabId: number, found: (id: number) => void): () => void {
+  const onTarget = (details: { sourceTabId: number; tabId: number }) => {
+    if (details.sourceTabId === tabId) found(details.tabId);
+  };
+  const onCreated = (tab: chrome.tabs.Tab) => {
+    if (tab.openerTabId === tabId && tab.id !== undefined) found(tab.id);
+  };
+  chrome.webNavigation.onCreatedNavigationTarget.addListener(onTarget);
+  chrome.tabs.onCreated.addListener(onCreated);
+  return () => {
+    chrome.webNavigation.onCreatedNavigationTarget.removeListener(onTarget);
+    chrome.tabs.onCreated.removeListener(onCreated);
+  };
 }
 
 /**

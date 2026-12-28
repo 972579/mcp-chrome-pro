@@ -5,15 +5,28 @@ const TOPICS: Record<string, string> = {
   click:
     'click({button:"left|right|middle", clickCount, modifiers:["Shift","ControlOrMeta"], position:{x,y}, force, timeout}). Waits up to 5s until the element is visible, enabled, still and not covered.',
   snapshot:
-    'page.snapshot({selector, search, maxChars}): accessibility tree with refs. search is a regular expression that keeps matching lines and their parents.',
+    'page.snapshot({selector, search, maxChars}): accessibility tree with refs, always complete. search is a regular expression that keeps matching lines and their parents.',
+  markdown:
+    'page.markdown({selector, links, maxChars}): the article or main content as Markdown, without menus, forms and hidden parts. links:true keeps addresses. locator.markdown() does one element.',
   screenshot:
-    'page.screenshot({fullPage, selector, clip:{x,y,width,height}, type:"jpeg|png"}) attaches an image to the result.',
+    'page.screenshot({fullPage, selector, clip:{x,y,width,height}, type:"jpeg|png"}) attaches an image to the result; long pages become up to 4 images. {labels:true} marks the controls in the viewport with their refs, for icons and maps.',
   console:
     'page.console({level:"error|warning|log", search, limit, clear}) returns console messages and uncaught errors, including those logged before the call.',
   network:
     'await page.network.start({url, types}) begins recording; await page.network.stop({bodies:true, search}) returns the requests; without bodies:true there are no response bodies, and pending:true marks requests that had not finished. Recording continues across calls until stop or until the client disconnects. Passwords, tokens and cookies are shown as [hidden]. For the result of one action, waitForResponse is simpler.',
   waitForResponse:
     'const r = await page.waitForResponse("/api/search", () => page.click("#go")); r.json() gives the data as soon as it arrives. The first argument is part of the address, a glob, a RegExp, or (r) => boolean; also url(), status(), ok(), headers(), text(). Playwright\'s form works too: const p = page.waitForResponse(...); await page.click(...); const r = await p. Options: {timeout} (default 20s). The page may still be drawing the data; use locator.waitFor() if you need the elements.',
+  expect:
+    'await expect(locator).toBeVisible({timeout}), toBeHidden, toBeEnabled, toBeDisabled, toBeChecked, toBeEditable, toBeFocused, toBeAttached, toBeEmpty, toBeInViewport, toHaveText, toContainText, toHaveValue, toHaveCount, toHaveAttribute, toHaveClass, toContainClass, toHaveCSS, toHaveId, toHaveRole, toHaveAccessibleName; expect(page).toHaveURL, toHaveTitle. They wait up to 5s; .not reverses them. expect(value).toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan …; expect.poll(fn).toBe(…) repeats a function.',
+  on: 'page.on(name, fn), once, off, and await page.waitForEvent(name, predicate | {predicate, timeout}). Names: request, response, requestfinished, requestfailed, console, pageerror, dialog, popup; waitForEvent also knows download. Bodies: await response.json(). For a dialog call dialog.accept(text) or dismiss(). Listeners end with the script; to record across calls use page.network.start().',
+  waitForRequest:
+    'const r = await page.waitForRequest("/api/save", () => page.click("#save")); r.method(), headers(), postData(), postDataJSON(). The first argument works as in waitForResponse.',
+  route:
+    'await page.route("**/api/users*", (route) => route.fulfill({json: []})). A handler calls one of fulfill({status, headers, contentType, body | json, response}), continue({url, method, headers, postData}), abort("failed"), fallback(); or changes the real answer: const r = await route.fetch(); route.fulfill({response: r, json: {...r.json(), x: 1}}). route.request() describes the request. Routes end with the script; unroute(glob) ends one earlier.',
+  keyboard:
+    'page.keyboard.press("ControlOrMeta+a"), type(text), insertText(text), down("Shift") … up("Shift"). Keys that are down also apply to clicks, and are released when the script ends.',
+  handoff:
+    'await page.handoff("Sign in, then press Done", {selector}) brings the tab to the front, shows the message there and waits until the user presses Done; an error means that they pressed Cancel. For passwords, codes and captchas, which are not yours to enter. Tell the user in the chat first, and give the run timeoutMs: 300000. Check the page afterwards.',
   request:
     'page.request(url, {method, headers, body, timeout}) sends a request from the page, with its cookies. An object body is sent as JSON. Returns {status, headers, body}.',
   setInputFiles:
@@ -31,17 +44,29 @@ const TOPICS: Record<string, string> = {
     'page.pickElement("Click the save button") asks the user to click an element and returns its selector. Raise timeoutMs of the run.',
   tabs: 'tabs.list(); tabs.open(url,{newTab}) reuses an open tab with that URL; tabs.use(id | "active" | "part of url or title").',
   frameLocator:
-    'page.frameLocator("iframe#pay").getByRole("button") works inside iframes, also cross-origin ones.',
+    'page.frameLocator("iframe#pay").getByRole("button") works inside iframes, also cross-origin ones, and so does locator.evaluate(fn).',
+  frames:
+    'const frames = await page.frames() lists the page and its iframes; const f = await page.frame({url: "pay.example"}) or page.frame("name") finds one. Both are promises. A frame has url(), name(), evaluate(fn, arg), locator(…) and getBy…().',
+  waitForLoadState:
+    'page.waitForLoadState("domcontentloaded" | "load" | "networkidle"), also as goto(url, {waitUntil}). networkidle waits until there was no request for 0.5s, which some pages never reach; waiting for an element is more reliable.',
 };
 
 /**
  * Explain one part of the API.
- * @param name Topic; without it the topics are listed.
+ * @param name Topic, e.g. `route`, `page.route` or `keyboard.down`; without it the topics are listed.
  */
 export function help(name?: string): string {
   if (!name) return `Topics: ${Object.keys(TOPICS).join(', ')}`;
+  const topic = name.replace(/^page\./, '').replace(/\(.*$/, '');
+  const related: Record<string, string> = {
+    once: 'on',
+    off: 'on',
+    waitForEvent: 'on',
+    frame: 'frames',
+  };
   return (
-    TOPICS[name.replace(/^page\./, '').replace(/\(.*$/, '')] ??
+    TOPICS[topic] ??
+    TOPICS[related[topic] ?? topic.split('.')[0]] ??
     `No notes on "${name}". Topics: ${Object.keys(TOPICS).join(', ')}`
   );
 }

@@ -45,6 +45,47 @@ export type ReadKind =
 export type Landing =
   { at: 'target' | 'nothing' | 'released' } | { at: 'other'; element: string; blocked: boolean };
 
+/** Expected text of an assertion, in the form Playwright's matchers take. */
+export interface ExpectedText {
+  string?: string;
+  regexSource?: string;
+  regexFlags?: string;
+  matchSubstring?: boolean;
+  ignoreCase?: boolean;
+  normalizeWhiteSpace?: boolean;
+}
+
+/** An assertion about elements, or about the document when the selector is `:root`. */
+export interface Expectation {
+  selector: string;
+  /** Playwright's name of the assertion, e.g. `to.have.text`. */
+  expression: string;
+  isNot?: boolean;
+  expressionArg?: string;
+  expectedText?: ExpectedText[];
+  expectedNumber?: number;
+  expectedValue?: unknown;
+  useInnerText?: boolean;
+}
+
+/** An element that a label is drawn next to, in the viewport of its frame. */
+export interface LabelBox {
+  ref: string;
+  role: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Labels of one frame, and the iframes in it whose content is visible. */
+export interface FrameLabels {
+  boxes: LabelBox[];
+  /** `x` and `y` are where the content of the iframe starts. */
+  frames: { ref: string; x: number; y: number; width: number; height: number }[];
+}
+
 export type ActionState = 'visible' | 'enabled' | 'editable' | 'stable';
 
 /** Arguments of every engine operation, by name. */
@@ -83,6 +124,16 @@ export interface EngineOps {
   /** Set a value with DOM events; used only when the debugger is unavailable. */
   domFill: { selector: string; value: string; strict?: boolean };
   dispatchEvent: { selector: string; type: string; init?: object; strict?: boolean };
+  /** Select the text of an element, like a triple click. */
+  selectText: { selector: string; strict?: boolean };
+  /** Check an assertion; not ready until it holds. */
+  expect: Expectation;
+  /** An element as Markdown. */
+  markdown: { selector: string; links?: boolean; strict?: boolean };
+  /** The main content of the document as Markdown; the selector only names the frame. */
+  content: { selector: string; links?: boolean };
+  /** Take a snapshot and return where the controls in the viewport are. */
+  labels: Record<string, never>;
   snapshot: { selector?: string; depth?: number };
   /** Locators of visible elements that resemble what a selector was looking for. */
   suggest: { selector: string };
@@ -107,7 +158,12 @@ export interface EngineOps {
 export type EngineOp = keyof EngineOps;
 
 export interface EngineApi {
-  call<K extends EngineOp>(op: K, arg: EngineOps[K], frameSeq: number): EngineReply;
+  /** The reply comes as a promise only from operations that have to wait for the browser. */
+  call<K extends EngineOp>(
+    op: K,
+    arg: EngineOps[K],
+    frameSeq: number,
+  ): EngineReply | Promise<EngineReply>;
 }
 
 declare global {

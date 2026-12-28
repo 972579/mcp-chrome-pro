@@ -1,16 +1,27 @@
 /** Methods the script sandbox can call. Each one works on an explicit tab. */
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
-import type { ReadKind } from '@mcp-chrome-pro/engine';
+import type { Expectation, ReadKind } from '@mcp-chrome-pro/engine';
 import * as actions from './actions';
 import { sleep } from './clock';
 import { send, steady } from './debugger';
 import type { DialogPolicy, DialogRecord } from './dialogs';
-import { runEngine, type OperationContext } from './engine-client';
+import { listFrames, runEngine, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
+import { subscribe, unsubscribe } from './events';
 import * as files from './files';
 import { markedElements } from './files';
+import { evaluateInFrame } from './frame-scripts';
+import { handOff } from './handoff';
 import { readConsole, type ConsoleOptions } from './console';
-import { insertText, modifierMask, pressKey } from './keyboard';
+import {
+  heldMask,
+  insertText,
+  keyDown,
+  keyUp,
+  modifierMask,
+  pressKey,
+  releaseKeys,
+} from './keyboard';
 import {
   requestExpression,
   startNetwork,
@@ -22,15 +33,29 @@ import {
 import { startGif, stopGif, type GifOptions } from './gif';
 import * as navigation from './navigation';
 import { pickElement } from './picker';
+import { addRoute, fetchRoute, removeRoutes } from './routes';
 import { takeScreenshot, type ScreenshotOptions } from './screenshot';
-import { takeSnapshot, type SnapshotOptions } from './snapshot';
-import { openUrl, parseUrl, rememberTab, requireTab, resolveTab, type TabSpec } from './tabs';
+import type { ScriptEvents } from './script-events';
+import { limitText, takeSnapshot, type SnapshotOptions } from './snapshot';
+import {
+  openUrl,
+  pageInfo,
+  parseUrl,
+  rememberTab,
+  requireTab,
+  resolveTab,
+  type PageInfo,
+  type TabSpec,
+} from './tabs';
 import { redactHeaders } from './redact';
 import { analyzeTrace, startTrace, stopTrace } from './trace';
-import { expectResponses, forgetResponses, nextResponse, type ResponsePattern } from './traffic';
+import { expectResponses, forgetResponses, nextResponse, waitForNetworkIdle } from './traffic';
+import { globToRegex, type UrlPattern } from '../url-pattern';
 
 const DEFAULT_ACTION_TIMEOUT_MS = 5000;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 20_000;
+/** Most images one script can attach. */
+const MAX_IMAGES = 10;
 
 /** State of one script run that the methods share. */
 export interface Run {
@@ -40,10 +65,21 @@ export interface Run {
   notes: string[];
   dialogs: DialogRecord[];
   dialogPolicy?: DialogPolicy;
+  /** Time limit of the whole script. */
+  timeoutMs: number;
+  /** Delivers what the script listens to. */
+  events: ScriptEvents;
+  /** Listeners that decide about dialogs, by tab. */
+  dialogListeners: Map<number, string>;
+  /** Whether the user has the tab at the moment, so that dialogs are theirs to answer. */
+  handedOver: boolean;
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
-  /** Register work to do when the run ends, however it ends. */
-  defer(cleanup: () => void): void;
+  /**
+   * Register work to do when the run ends, however it ends. The next script on the tab waits for a
+   * returned promise, which must not reject.
+   */
+  defer(cleanup: () => void | Promise<void>): void;
   /**
    * Prepare a tab the script starts using: wait until no other script uses it, hold the debugger
    * and answer dialogs.
@@ -52,21 +88,6 @@ export interface Run {
 }
 
 type Options = Record<string, any>;
-
-/** How a tab is described to the sandbox. */
-export interface PageInfo {
-  id: number;
-  url: string;
-  title: string;
-}
-
-/**
- * Describe a tab for the sandbox.
- * @param tab Chrome tab.
- */
-export function pageInfo(tab: chrome.tabs.Tab): PageInfo {
-  return { id: tab.id!, url: tab.url || tab.pendingUrl || '', title: tab.title ?? '' };
-}
 
 /**
  * Build the context of one operation.
@@ -106,9 +127,32 @@ async function navigate(
   const { timeoutMs } = context(run, tabId, options, DEFAULT_NAVIGATION_TIMEOUT_MS);
   const since = navigation.mark();
   await trigger();
-  const state = options?.waitUntil === 'networkidle' ? 'load' : (options?.waitUntil ?? 'load');
-  await navigation.waitForNavigation(tabId, since, state, timeoutMs, run.signal);
+  const deadline = Date.now() + timeoutMs;
+  const state = options?.waitUntil ?? 'load';
+  const idle = state === 'networkidle';
+  await navigation.waitForNavigation(tabId, since, idle ? 'load' : state, timeoutMs, run.signal);
+  if (idle) await waitForNetworkIdle(tabId, Math.max(0, deadline - Date.now()), run.signal);
   return pageInfo(await requireTab(tabId));
+}
+
+/**
+ * Wait until the current document has reached a load state.
+ * @param run Current run.
+ * @param tabId Target tab.
+ * @param state `commit`, `domcontentloaded`, `load`, or `networkidle` for a loaded page that has
+ *   stopped sending requests.
+ * @param timeoutMs Time limit.
+ */
+async function waitForState(
+  run: Run,
+  tabId: number,
+  state: navigation.LoadState | 'networkidle',
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const idle = state === 'networkidle';
+  await navigation.waitForLoadState(tabId, idle ? 'load' : state, timeoutMs, run.signal);
+  if (idle) await waitForNetworkIdle(tabId, Math.max(0, deadline - Date.now()), run.signal);
 }
 
 /**
@@ -120,6 +164,9 @@ export const readOnlyMethods = new Set([
   'read',
   'evaluate',
   'evaluateOn',
+  'evaluateInFrame',
+  'frames',
+  'markdown',
   'snapshot',
   'screenshot',
   'console',
@@ -128,6 +175,15 @@ export const readOnlyMethods = new Set([
   'request',
   'response.expect',
   'response.forget',
+  'response.body',
+  'events.on',
+  'events.off',
+  'events.answer',
+  'route.add',
+  'route.remove',
+  'route.fetch',
+  'emulateMedia',
+  'handoff',
   'trace.analyze',
   'onDialog',
   'dialogs',
@@ -139,6 +195,14 @@ export const readOnlyMethods = new Set([
   'tabs.open',
   'tabs.use',
 ]);
+
+/**
+ * Whether the tab may show another address after a call. Scripts in the page can navigate, too.
+ * @param method Method name.
+ */
+export function mayNavigate(method: string): boolean {
+  return !readOnlyMethods.has(method) || /^(?:evaluate|handoff$)/.test(method);
+}
 
 /**
  * Methods that do not touch what a page shows, so they are allowed on any tab. All others are
@@ -187,22 +251,12 @@ export const pageMethods: Record<
       pattern.glob ?? String(regex),
       run.signal,
     );
-    await navigation.waitForLoadState(
-      tabId,
-      options?.waitUntil ?? 'domcontentloaded',
-      timeoutMs,
-      run.signal,
-    );
+    await waitForState(run, tabId, options?.waitUntil ?? 'domcontentloaded', timeoutMs);
     return pageInfo(await requireTab(tabId));
   },
   async waitForLoadState(run, tabId, state = 'load', options?: Options) {
     const { timeoutMs } = context(run, tabId, options, DEFAULT_NAVIGATION_TIMEOUT_MS);
-    await navigation.waitForLoadState(
-      tabId,
-      state === 'networkidle' ? 'load' : state,
-      timeoutMs,
-      run.signal,
-    );
+    await waitForState(run, tabId, state, timeoutMs);
     return pageInfo(await requireTab(tabId));
   },
   /** Pause. `fixed` marks waits the script asked for, as opposed to steps of a polling loop. */
@@ -211,7 +265,7 @@ export const pageMethods: Record<
     if (fixed) run.slept += duration;
     await sleep(duration, run.signal);
   },
-  async 'response.expect'(run, tabId, pattern?: ResponsePattern) {
+  async 'response.expect'(run, tabId, pattern?: UrlPattern) {
     const token = await expectResponses(tabId, pattern);
     run.defer(() => forgetResponses(token));
     return token;
@@ -222,6 +276,21 @@ export const pageMethods: Record<
   },
   /** End a wait early. Otherwise it reads every further match, although nobody asks for them. */
   'response.forget': async (_run, _tabId, token: string) => forgetResponses(token),
+  /** Body of a response that an event announced. */
+  'response.body': (run, _tabId, key: string) =>
+    actions.untilAborted(run.events.body(key), run.signal),
+
+  // Events and routes
+  'events.on': (run, tabId, listener: string, name: string) =>
+    subscribe(run, tabId, listener, name),
+  'events.off': async (run, _tabId, listener: string) => unsubscribe(run, listener),
+  /** Decision of a listener about a dialog or a request. */
+  'events.answer': async (run, _tabId, question: string, answer: unknown) =>
+    run.events.answer(question, answer),
+  'route.add': (run, tabId, id: string, pattern?: UrlPattern) => addRoute(run, tabId, id, pattern),
+  'route.remove': async (run, tabId, ids: string[]) => removeRoutes(run, tabId, ids),
+  'route.fetch': (run, tabId, question: string, overrides?: Options) =>
+    fetchRoute(run, tabId, question, overrides),
 
   // Actions
   click: (run, tabId, selector, options?: Options) =>
@@ -272,6 +341,16 @@ export const pageMethods: Record<
     await pressKey(tabId, key);
     await navigation.settle(tabId, since, run.signal);
   },
+  /** Hold a key down until `keyUp`, at the latest until the script ends. */
+  keyDown: async (run, tabId, key: string) => {
+    run.defer(() => releaseKeys(tabId));
+    await keyDown(tabId, key);
+  },
+  keyUp: (_run, tabId, key: string) => keyUp(tabId, key),
+  selectText: async (run, tabId, selector, options?: Options) => {
+    const what = `select the text of "${selector}"`;
+    await runEngine(context(run, tabId, options), 'selectText', { selector }, what);
+  },
   /** Send one raw mouse event, or a click, to a point the script chose. Nothing checks what it hits. */
   async mouse(_run, tabId, type: string, x: number, y: number, options: Options = {}) {
     await steady(tabId);
@@ -285,6 +364,7 @@ export const pageMethods: Record<
         y,
         deltaX: options.deltaX ?? 0,
         deltaY: options.deltaY ?? 0,
+        modifiers: heldMask(tabId),
       });
       return;
     }
@@ -295,7 +375,7 @@ export const pageMethods: Record<
       button: type === 'mouseMoved' && !options.pressed ? 'none' : button,
       buttons: type === 'mousePressed' || options.pressed ? bits : 0,
       clickCount: type === 'mouseMoved' ? 0 : 1,
-      modifiers: modifierMask(options.modifiers),
+      modifiers: modifierMask(options.modifiers) | heldMask(tabId),
     });
   },
 
@@ -313,6 +393,16 @@ export const pageMethods: Record<
       'waitFor',
       { selector, state, strict: options?.strict },
       `wait for "${selector}" to be ${state}`,
+    );
+  },
+  /** Wait until an assertion holds. `what` names it in the error. */
+  expect: async (run, tabId, expectation: Expectation, what: string, options?: Options) => {
+    await runEngine(
+      // The script expects a change, so an idle page is no reason to stop.
+      { ...context(run, tabId, options), eager: false },
+      'expect',
+      expectation,
+      what,
     );
   },
   /** Evaluate in the page. Waits for the debugging bar, because the script may measure positions. */
@@ -336,31 +426,65 @@ export const pageMethods: Record<
     await steady(tabId);
     const token = crypto.randomUUID();
     const ctx = context(run, tabId, options);
-    await runEngine(
+    const { target } = await runEngine(
       ctx,
       all ? 'markAll' : 'mark',
       { selector, token, strict: options?.strict },
       `evaluate on "${selector}"`,
     );
     const argument = arg === undefined ? 'undefined' : JSON.stringify(arg);
-    return actions.evaluate(
-      ctx,
-      `(async () => {
-        const found = ${markedElements(token)};
-        if (!found.length && !${all}) throw new Error('The element is inside a cross-origin iframe, where evaluate is not available');
-        return (${source})(${all ? 'found' : 'found[0]'}, ${argument});
-      })()`,
-      false,
-      undefined,
-    );
+    const expression = `(async () => {
+      const found = ${markedElements(token)};
+      if (!found.length && !${all}) throw new Error('The element is gone');
+      return (${source})(${all ? 'found' : 'found[0]'}, ${argument});
+    })()`;
+    return target.frameId
+      ? evaluateInFrame(ctx, target.frameId, expression)
+      : actions.evaluate(ctx, expression, false, undefined);
   },
-  snapshot: (run, tabId, options?: SnapshotOptions & Options) =>
-    takeSnapshot(context(run, tabId, options), options),
+  /** Iframes of the page with their addresses. */
+  frames: (_run, tabId) => listFrames(tabId),
+  /** Evaluate in an iframe, given by the selector of its element. */
+  async evaluateInFrame(run, tabId, selector: string, source: string, arg: unknown) {
+    await steady(tabId);
+    const ctx = context(run, tabId);
+    const html = `${selector} >> internal:control=enter-frame >> html`;
+    const { target } = await runEngine(
+      ctx,
+      'waitFor',
+      { selector: html, state: 'attached' },
+      'evaluate in the iframe',
+    );
+    const argument = arg === undefined ? '' : JSON.stringify(arg);
+    return evaluateInFrame(ctx, target.frameId, `(${source})(${argument})`);
+  },
+  snapshot: async (run, tabId, options?: SnapshotOptions & Options) =>
+    (await takeSnapshot(context(run, tabId, options), options)).text,
+  /** Main content of the page, or one element, as Markdown. */
+  async markdown(run, tabId, options: Options = {}) {
+    const { selector, links, maxChars = 20_000 } = options;
+    const ctx = context(run, tabId, options);
+    const arg = { selector, links: !!links, strict: options.strict };
+    // Without a selector the engine looks for the content itself; `html` only names the frame.
+    const { value } = selector
+      ? await runEngine<string, 'markdown'>(ctx, 'markdown', arg, `markdown of "${selector}"`)
+      : await runEngine<string, 'content'>(
+          ctx,
+          'content',
+          { ...arg, selector: 'html' },
+          'markdown',
+        );
+    return limitText(value, maxChars, 'Narrow it with selector, or raise maxChars.');
+  },
   async screenshot(run, tabId, options?: ScreenshotOptions & Options) {
-    if (run.images.length >= 10)
-      throw new ToolError('One script can attach at most 10 screenshots.');
-    run.images.push(await takeScreenshot(context(run, tabId, options), options));
-    return `[screenshot ${run.images.length} attached to the result]`;
+    if (run.images.length >= MAX_IMAGES)
+      throw new ToolError(`One script can attach at most ${MAX_IMAGES} images.`);
+    const { images, note } = await takeScreenshot(context(run, tabId, options), options);
+    const first = run.images.length + 1;
+    run.images.push(...images.slice(0, MAX_IMAGES - run.images.length));
+    if (note) run.notes.push(note);
+    const which = run.images.length > first ? `${first}-${run.images.length}` : first;
+    return `[screenshot ${which} attached to the result]`;
   },
 
   // Developer tools
@@ -389,6 +513,9 @@ export const pageMethods: Record<
   },
   'gif.stop': (run, tabId, options?: Options) => stopGif(run, tabId, options),
   pickElement: (run, tabId, prompt?: string) => pickElement(context(run, tabId), prompt),
+  /** Let the user do a step that only they can do. */
+  handoff: (run, tabId, message: string, options?: Options) =>
+    handOff(run, context(run, tabId, options), message, options?.selector),
 
   // Files and new pages
   setInputFiles: (run, tabId, selector, value: string | string[], options?: Options) =>
@@ -423,6 +550,17 @@ export const pageMethods: Record<
   bringToFront: async (_run, tabId) => {
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (tab) await chrome.windows.update(tab.windowId, { focused: true });
+  },
+  /** Pretend another colour scheme or medium until the debugger lets go of the tab. */
+  emulateMedia: async (_run, tabId, options: Options = {}) => {
+    const { media, colorScheme, reducedMotion } = options;
+    await send(tabId, 'Emulation.setEmulatedMedia', {
+      media: media ?? '',
+      features: [
+        { name: 'prefers-color-scheme', value: colorScheme ?? '' },
+        { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
+      ],
+    });
   },
   close: async (_run, tabId) => {
     await chrome.tabs.remove(tabId);
@@ -466,18 +604,3 @@ export const pageMethods: Record<
     return pageInfo(tab);
   },
 };
-
-/**
- * Convert a URL glob to a regular expression. `*` stops at `/`, `**` does not.
- * @param glob Pattern; without wildcards it must match the whole address, or its path when it starts with `/`.
- */
-export function globToRegex(glob: string): RegExp {
-  const body = glob
-    .replace(/[.+^${}()|[\]\\?]/g, '\\$&')
-    .replace(/\*\*/g, '\0')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\0/g, '.*');
-  return glob.startsWith('/')
-    ? new RegExp(`^[a-z][a-z\\d+.-]*://[^/]*${body}$`, 'i')
-    : new RegExp(`^${body}/?$`, 'i');
-}

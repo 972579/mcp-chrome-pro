@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { useBrowser } from '../lib/setup.mjs';
+
+const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+const b = useBrowser(12434, {
+  '/tall':
+    '<title>Tall</title><body style="margin:0"><div style="height:7000px;background:linear-gradient(red,blue)">x</div>',
+  '/taller': '<title>Taller</title><body style="margin:0"><div style="height:15000px">x</div>',
+  '/items': `<title>Items</title><main>${Array.from({ length: 60 }, (_, i) => `<section aria-label="S${i}"><h3>Item ${i}</h3><button>Buy ${i}</button></section>`).join('')}</main>
+    <script>const change=()=>{document.querySelector('h3').textContent='Changed'}</script>`,
+  '/controls': (url, _q, response) =>
+    response.end(`<title>Controls</title><button style="margin:40px" onclick="this.textContent='hit'" aria-label="Icon only">★</button><a href=/form><b>Link</b> text</a><p>Plain text</p>
+      <button style="position:absolute;top:3000px">Far</button><br><iframe style="border:5px solid" src="http://localhost:${url.searchParams.get('port')}/inner"></iframe>`),
+  '/inner': '<button onclick="this.textContent=\'inner hit\'">Inside</button>',
+  '/article': `<title>Article</title><nav><a href=/x>Menu entry</a></nav><div class=layout><aside>Advert</aside><div class=content>
+    <h1>Big <em>news</em></h1><p>${words(60)} with a <a href="/form">link</a> and <code>code</code>.</p><h2>List</h2><ol><li>One<ul><li>Nested</ul><li>Two</ol>
+    <table><tr><th>A<th>B<tr><td>1<td>2|3</table><pre><code class="language-js">let a = 1;\n  b();</code></pre><blockquote>Quote</blockquote><p style="display:none">Secret</p><button>Share</button></div></div><footer>Imprint</footer>`,
+});
+
+/** Width and height of a JPEG. */
+function jpegSize({ data }) {
+  const bytes = Buffer.from(data, 'base64');
+  for (let i = 2; ; i += 2 + bytes.readUInt16BE(i + 2))
+    if (bytes[i + 1] >= 0xc0 && bytes[i + 1] <= 0xc2)
+      return [bytes.readUInt16BE(i + 7), bytes.readUInt16BE(i + 5)];
+}
+
+test('long pages become several readable images, files stay whole', async () => {
+  const tall = await b.mcp.call('screenshot', { tab: await b.open('/tall'), fullPage: true });
+  assert.equal(tall.images.length, 3);
+  for (const image of tall.images) assert.ok(Math.max(...jpegSize(image)) <= 2500);
+  assert.match(tall.text, /3 images show the 7000px from top to bottom, 2333px each/);
+  const tab = await b.open('/taller');
+  const taller = await b.mcp.call('screenshot', { tab, fullPage: true });
+  assert.equal(taller.images.length, 4);
+  assert.match(taller.text, /last 5000px are missing/);
+  const file = path.join(b.chrome.profile, 'whole.jpg');
+  await b.mcp.call('screenshot', { tab, fullPage: true, path: file });
+  assert.equal(jpegSize({ data: fs.readFileSync(file).toString('base64') })[1], 15_000);
+  const small = await b.mcp.call('screenshot', { tab });
+  assert.equal(small.images.length, 1);
+  assert.doesNotMatch(small.text, /Note/);
+});
+
+test('wide pages are scaled, and the note tells how to convert positions', async () => {
+  const tab = await b.open('/tall');
+  const code =
+    'await page.setViewportSize({width: 3200, height: 1000}); return await page.screenshot()';
+  const { text, images } = await b.mcp.call('run', { tab, code });
+  assert.equal(jpegSize(images[0])[0], 2500);
+  assert.match(text, /Scaled to 7\d%: divide image positions by 0\.7\d+ /);
+});
+
+test('a repeated snapshot shows only what changed', async () => {
+  const tab = await b.open('/items');
+  const first = (await b.mcp.call('snapshot', { tab })).text;
+  assert.match(first, /Item 0/);
+  assert.match(
+    (await b.mcp.call('snapshot', { tab })).text,
+    /Nothing changed since your snapshot \d+s ago/,
+  );
+  await b.mcp.run('await page.evaluate(() => change())', { tab });
+  const second = (await b.mcp.call('snapshot', { tab })).text;
+  assert.match(second, /Only what changed/);
+  assert.match(second, /\n- .*heading "Item 0"/);
+  assert.match(second, /\n\+ .*heading "Changed"/);
+  assert.match(second, /\n {2}- main/, 'parents are shown');
+  assert.doesNotMatch(second, /Item 5/);
+  assert.ok(second.length < first.length / 3);
+  const ref = /button "Buy 3" \[ref=(e\d+)\]/.exec(first)[1];
+  assert.equal(await b.mcp.run(`return await page.textContent('${ref}')`, { tab }), 'Buy 3');
+  const full = (await b.mcp.call('snapshot', { tab, full: true })).text;
+  assert.match(full, /Item 5"/);
+  assert.match((await b.mcp.call('snapshot', { tab, search: 'Item 7' })).text, /Item 7/);
+  assert.match(await b.mcp.run('return await page.snapshot()', { tab }), /Item 5"/);
+});
+
+test('labels name the visible controls, also in iframes, without touching the page', async () => {
+  const tab = await b.open(`/controls?port=${b.site.port}`);
+  const before = await b.mcp.run('return await page.content()', { tab });
+  const { text, images } = await b.mcp.call('screenshot', { tab, labels: true });
+  assert.equal(images.length, 1);
+  const labels = [...text.matchAll(/^(\w+) (button|link) "(.*)"$/gm)].map((m) => m.slice(1));
+  assert.deepEqual(
+    labels.map(([, role, name]) => `${role} ${name}`),
+    ['button Icon only', 'link Link text', 'button Inside'],
+  );
+  assert.equal(await b.mcp.run('return await page.content()', { tab }), before);
+  const [icon, , inside] = labels.map(([ref]) => ref);
+  const code = `await page.click('${icon}'); await page.click('${inside}'); return [await page.textContent('${icon}'), await page.frameLocator('iframe').locator('button').textContent()]`;
+  assert.deepEqual(await b.mcp.run(code, { tab }), ['hit', 'inner hit']);
+});
+
+test('markdown is the article without menus and hidden parts', async () => {
+  const tab = await b.open('/article');
+  const text = await b.mcp.run('return await page.markdown()', { tab });
+  assert.equal(
+    text.replace(words(60), '…'),
+    [
+      '# Big _news_',
+      '… with a link and `code`.',
+      '## List',
+      '1. One\n   - Nested\n2. Two',
+      '| A | B |\n| --- | --- |\n| 1 | 2\\|3 |',
+      '```js\nlet a = 1;\n  b();\n```',
+      '> Quote',
+    ].join('\n\n'),
+  );
+  const linked = await b.mcp.run('return await page.markdown({links: true, maxChars: 5000})', {
+    tab,
+  });
+  assert.ok(linked.includes(`[link](${b.site.origin}/form)`));
+  assert.equal(
+    await b.mcp.run("return await page.locator('ol').markdown()", { tab }),
+    '1. One\n   - Nested\n2. Two',
+  );
+});

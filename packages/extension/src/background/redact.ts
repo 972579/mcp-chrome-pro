@@ -4,7 +4,8 @@
  * and a script can still read what the page itself can read.
  */
 
-const HIDDEN = '[hidden]';
+/** Shown in place of a credential. */
+export const HIDDEN = '[hidden]';
 
 /** Parts of names that stand for a credential; compared without separators and case. */
 const SECRET_NAME =

@@ -5,71 +5,166 @@ import { read } from './actions';
 import { hold, release, send, steady } from './debugger';
 import { runEngine, toPagePoint, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
+import { describeLabels, drawLabels, findLabels } from './labels';
+
+interface Area {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface ScreenshotOptions {
   selector?: string;
   fullPage?: boolean;
   /** Part of the viewport in CSS pixels. */
-  clip?: { x: number; y: number; width: number; height: number };
+  clip?: Area;
   type?: 'jpeg' | 'png';
+  /** Mark the controls in the viewport with their refs. */
+  labels?: boolean;
+}
+
+export interface Screenshot {
+  /** One image, or several that continue each other from top to bottom. */
+  images: ImageContent[];
+  /** What the reader must know to understand the images. */
+  note?: string;
 }
 
 /** Longest side Chrome captures reliably. */
 const MAX_SIDE = 16_000;
+/**
+ * Longest side of an image for a model. Larger images are made smaller before the model sees them,
+ * which makes the text of a long page unreadable, or are refused.
+ */
+export const MAX_IMAGE_SIDE = 2500;
+/** Most images one screenshot turns into. */
+export const MAX_PARTS = 4;
+
+/**
+ * Divide an area into images that a model can read. Wide areas are scaled down, high ones cut into
+ * parts of equal height.
+ * @param area Area to capture, in CSS pixels.
+ * @returns The parts from top to bottom, image pixels per CSS pixel, and the height that is left
+ *   out because the area is too high.
+ */
+export function divideArea(area: Area): { parts: Area[]; scale: number; missing: number } {
+  const scale = Math.min(1, MAX_IMAGE_SIDE / area.width);
+  const highest = MAX_IMAGE_SIDE / scale;
+  const wanted = Math.max(1, Math.ceil(area.height / highest));
+  const count = Math.min(wanted, MAX_PARTS);
+  const height = wanted > MAX_PARTS ? highest : area.height / count;
+  const parts = Array.from({ length: count }, (_, i) => ({
+    ...area,
+    y: area.y + i * height,
+    height,
+  }));
+  return { parts, scale, missing: Math.max(0, Math.round(area.height - count * height)) };
+}
+
+/**
+ * Explain images that do not show the area one to one.
+ * @param area Captured area.
+ * @param division How it was divided.
+ * @returns A line of text, or undefined when there is nothing to explain.
+ */
+function explain(area: Area, { parts, scale, missing }: ReturnType<typeof divideArea>) {
+  const notes: string[] = [];
+  if (parts.length > 1)
+    notes.push(
+      `${parts.length} images show the ${Math.round(area.height)}px from top to bottom, ${Math.round(parts[0].height)}px each.`,
+    );
+  if (missing)
+    notes.push(
+      `The last ${missing}px are missing; capture them with selector, or save everything with path.`,
+    );
+  if (scale < 1)
+    notes.push(
+      `Scaled to ${Math.round(scale * 100)}%: divide image positions by ${scale.toFixed(3)} for page.mouse.`,
+    );
+  return notes.length ? `Note: ${notes.join(' ')}` : undefined;
+}
+
+/**
+ * Find the area of an element in the viewport, after scrolling to it.
+ * @param ctx Tab, timeout and abort signal.
+ * @param selector Playwright selector or ref.
+ */
+async function elementArea(ctx: OperationContext, selector: string): Promise<Area> {
+  const what = `screenshot "${selector}"`;
+  const { target } = await runEngine(ctx, 'scroll', { selector }, what);
+  const box = await read<Area>(ctx, selector, 'box');
+  const origin = await toPagePoint(ctx.tabId, target, { x: box.x, y: box.y } as Point);
+  if (!origin.done) throw new ToolError(`${what}: ${origin.why}`);
+  if (box.width < 1 || box.height < 1) throw new ToolError(`${what}: the element has no size`);
+  return { ...origin.value, width: box.width, height: box.height };
+}
 
 /**
  * Capture a tab, its full page, one element or a region, at one pixel per CSS pixel. Waits for the
  * debugging bar when an earlier action made it appear.
  * @param ctx Tab, timeout and abort signal.
  * @param options What to capture.
- * @returns MCP image content.
+ * @param whole Return one image however large it is, for a file. Otherwise the images are made for
+ *   a model, see `divideArea`.
+ * @returns The images, with a note when they need an explanation.
  */
 export async function takeScreenshot(
   ctx: OperationContext,
   options: ScreenshotOptions = {},
-): Promise<ImageContent> {
+  whole = false,
+): Promise<Screenshot> {
   const { tabId } = ctx;
+  if (options.labels && (options.fullPage || options.selector || options.clip))
+    throw new ToolError('labels show the controls of the viewport; leave out the other options');
   await hold(tabId, 'screenshot');
   try {
     await steady(tabId);
-    let clip = options.clip;
-    if (options.selector) {
-      const what = `screenshot "${options.selector}"`;
-      const { target } = await runEngine(ctx, 'scroll', { selector: options.selector }, what);
-      const box = await read<NonNullable<typeof clip>>(ctx, options.selector, 'box');
-      const origin = await toPagePoint(tabId, target, { x: box.x, y: box.y } as Point);
-      if (!origin.done) throw new ToolError(`${what}: ${origin.why}`);
-      if (box.width < 1 || box.height < 1) throw new ToolError(`${what}: the element has no size`);
-      clip = { ...origin.value, width: box.width, height: box.height };
-    }
+    const clip = options.selector ? await elementArea(ctx, options.selector) : options.clip;
     const metrics = await send(tabId, 'Page.getLayoutMetrics');
     const viewport = metrics.cssVisualViewport;
     const pixelRatio = metrics.visualViewport.clientWidth / viewport.clientWidth || 1;
     const content = metrics.cssContentSize;
-    const area = options.fullPage
-      ? {
-          x: 0,
-          y: 0,
-          width: Math.min(content.width, MAX_SIDE),
-          height: Math.min(content.height, MAX_SIDE),
-        }
-      : clip
-        ? { ...clip, x: clip.x + viewport.pageX, y: clip.y + viewport.pageY }
-        : {
-            x: viewport.pageX,
-            y: viewport.pageY,
-            width: viewport.clientWidth,
-            height: viewport.clientHeight,
-          };
+    const visible = {
+      x: viewport.pageX,
+      y: viewport.pageY,
+      width: viewport.clientWidth,
+      height: viewport.clientHeight,
+    };
+    let area: Area = visible;
+    if (options.fullPage) area = { x: 0, y: 0, width: content.width, height: content.height };
+    else if (clip) area = { ...clip, x: clip.x + viewport.pageX, y: clip.y + viewport.pageY };
     const format = options.type ?? 'jpeg';
-    const { data } = await send(tabId, 'Page.captureScreenshot', {
-      format,
-      ...(format === 'jpeg' ? { quality: 80 } : {}),
-      clip: { ...area, scale: 1 / pixelRatio },
-      captureBeyondViewport: !!options.fullPage || !!clip,
-      optimizeForSpeed: true,
-    });
-    return { type: 'image', data, mimeType: `image/${format}` };
+    const capture = async (part: Area, scale: number): Promise<ImageContent> => {
+      const { data } = await send(tabId, 'Page.captureScreenshot', {
+        format,
+        ...(format === 'jpeg' ? { quality: 80 } : {}),
+        clip: { ...part, scale: scale / pixelRatio },
+        captureBeyondViewport: !!options.fullPage || !!clip,
+        optimizeForSpeed: true,
+      });
+      return { type: 'image', data, mimeType: `image/${format}` };
+    };
+    if (whole && !options.labels) {
+      const { x, y } = area;
+      const [width, height] = [area.width, area.height].map((side) => Math.min(side, MAX_SIDE));
+      return { images: [await capture({ x, y, width, height }, 1)] };
+    }
+    const division = divideArea(area);
+    const note = explain(area, division);
+    // Boxes and image must show the same moment, so nothing else happens in between.
+    const boxes = options.labels ? await findLabels(tabId, area) : [];
+    const images: ImageContent[] = [];
+    for (const part of division.parts) {
+      ctx.signal?.throwIfAborted();
+      images.push(await capture(part, division.scale));
+    }
+    if (!options.labels) return { images, note };
+    const legend = `Labels are refs for locators, e.g. page.click('${boxes[0]?.ref ?? 'e1'}'):\n${describeLabels(boxes)}`;
+    return {
+      images: [await drawLabels(images[0], boxes, division.scale)],
+      note: [note, boxes.length ? legend : 'No controls are visible.'].filter(Boolean).join('\n'),
+    };
   } finally {
     release(tabId, 'screenshot');
   }

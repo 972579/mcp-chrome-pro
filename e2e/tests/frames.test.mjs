@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { useBrowser } from '../lib/setup.mjs';
 
@@ -15,6 +17,12 @@ const b = useBrowser(12413, {
   '/cross': (url, _q, res) =>
     res.end(
       `<title>Cross</title><div style="height:1500px"></div><iframe id=x src="http://localhost:${url.searchParams.get('port')}/inner-b" style="margin:30px"></iframe>`,
+    ),
+  '/shadow':
+    '<title>Shadow</title><div id=h></div><input type=file id=f><script>window.mark="inside";h.attachShadow({mode:"open"}).innerHTML="<i class=s>a</i><i class=s>b</i>"</script>',
+  '/with-shadow': (url, _q, res) =>
+    res.end(
+      `<title>With shadow</title><script>window.mark="outside"</script><iframe name=same src="/shadow"></iframe><iframe name=other src="http://localhost:${url.searchParams.get('port')}/shadow"></iframe>`,
     ),
   '/nested': (url, _q, res) =>
     res.end(
@@ -84,4 +92,43 @@ test('a wrong frame selector explains itself', async () => {
     tab: await b.open('/single'),
   });
   assert.match(text, /needs an iframe/);
+});
+
+test('scripts run in iframes of any site, in the world of the iframe', async () => {
+  const tab = await b.open(`/with-shadow?port=${b.site.port}`);
+  for (const name of ['same', 'other']) {
+    const code = `const f = page.frameLocator('iframe[name=${name}]');
+      return [await f.locator('.s').first().evaluate((e, x) => e.textContent + x + window.mark, 1),
+        await f.locator('.s').evaluateAll((all) => all.map((e) => e.textContent)), await f.locator('.none').evaluateAll((all) => all.length),
+        await f.locator('#h').evaluate(async (e) => { await 0; return e.id + document.querySelectorAll('[data-mcp-mark]').length })]`;
+    assert.deepEqual(await b.mcp.run(code, { tab }), ['a1inside', ['a', 'b'], 0, 'h0'], name);
+  }
+  const failing =
+    "await page.frameLocator('iframe[name=other]').locator('#h').evaluate(() => { throw new Error('inner problem') })";
+  assert.match(
+    (await b.mcp.call('run', { code: failing, tab })).text,
+    /Page error: Error: inner problem/,
+  );
+});
+
+test('files are uploaded in iframes of other sites', async () => {
+  const tab = await b.open(`/with-shadow?port=${b.site.port}`);
+  const folder = path.join(b.chrome.home, 'files');
+  fs.mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, 'upload.txt');
+  fs.writeFileSync(file, 'content');
+  const code = `const input = page.frameLocator('iframe[name=other]').locator('#f'); await input.setInputFiles(${JSON.stringify(file)}); return await input.evaluate((e) => e.files[0].text())`;
+  assert.equal(await b.mcp.run(code, { tab }), 'content');
+});
+
+test('frames are listed and found by name or address', async () => {
+  const tab = await b.open(`/nested?port=${b.site.port}`);
+  const code = `const frames = await page.frames(); const inner = await page.frame({url: '/inner-b'}); await inner.getByLabel('Name').fill('q');
+    return [frames.map((f) => new URL(f.url()).pathname), await inner.evaluate(() => document.title), await inner.evaluate((x) => x + document.querySelector('#n').value, 1), await page.frame('nothing')]`;
+  assert.deepEqual(await b.mcp.run(code, { tab }), [
+    ['/nested', '/siblings', '/inner-a', '/inner-b'],
+    'B',
+    '1q',
+    null,
+  ]);
 });

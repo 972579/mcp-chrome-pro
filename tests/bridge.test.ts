@@ -109,6 +109,7 @@ describe('authentication', () => {
       return token;
     },
     callTool: async () => ({ content: [{ type: 'text', text: 'ran' }] }),
+    onCallCancelled: () => undefined,
     onSessionClosed: () => undefined,
     isExtensionConnected: () => true,
   });

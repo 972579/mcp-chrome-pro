@@ -46,6 +46,12 @@ declare module '@playwright-injected' {
     selectOptions(node: Node, options: Record<string, unknown>[]): string[] | string;
     dispatchEvent(node: Node, type: string, init?: object): void;
     ariaSnapshot(node: Node, options: { mode: 'ai' | 'default'; depth?: number }): string;
+    expect(
+      element: Element,
+      options: Record<string, unknown>,
+      elements: Element[],
+      frameVisible: boolean,
+    ): Promise<{ matches: boolean; received?: { value?: unknown } }>;
   }
 }
 declare module '@playwright-isomorphic/selectorParser' {

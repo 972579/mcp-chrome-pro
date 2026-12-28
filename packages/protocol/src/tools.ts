@@ -23,12 +23,15 @@ const URL_PROPERTY = {
 const RUN_DESCRIPTION = `Run JavaScript that drives the user's Chrome tabs. Put all steps you can foresee in one call: locate, act, wait, read, loop, branch.
 
 The code is an async function body. \`return\` a JSON value; console.log is captured. \`state\` keeps values between calls. \`page\` is the target tab, with Playwright's API; actions wait for the element.
-- Navigate: page.goto(url), reload(), goBack(), goForward(), url(), title(), waitForURL(glob|RegExp), waitForLoadState(), waitForSelector(), waitForFunction(fn)
+- Navigate: page.goto(url), reload(), goBack(), goForward(), url(), title(), waitForURL(glob|RegExp), waitForLoadState('load'|'networkidle'), waitForSelector(), waitForFunction(fn)
 - Results: const r = await page.waitForResponse('/api/part', () => page.click('#go')); r.json() is the data. Or locator.waitFor() for new elements. Do not guess with waitForTimeout: these return at once when the result is there.
-- Locate: page.locator(css | xpath=… | text=… | ref from snapshot like "e12"), getByRole(role,{name}), getByText, getByLabel, getByPlaceholder, getByTestId, getByTitle, getByAltText, frameLocator(sel); chain with .locator .filter({hasText,has}) .first() .last() .nth(i)
+- Check: await expect(locator).toBeVisible(), .toHaveText(), .toHaveCount(), .not…; expect(page).toHaveURL(); these wait up to 5s
+- Locate: page.locator(css | xpath=… | text=… | ref from snapshot like "e12"), getByRole(role,{name}), getByText, getByLabel, getByPlaceholder, getByTestId, getByTitle, getByAltText, frameLocator(sel), await page.frames(); chain with .locator .filter({hasText,has}) .first() .last() .nth(i)
 - Act: click({button,modifiers,position}), dblclick, fill, press, pressSequentially, check, uncheck, selectOption, setInputFiles(path|url), hover, focus, dragTo(locator), scrollIntoViewIfNeeded; page.keyboard, page.mouse
-- Read: textContent, innerText, inputValue, getAttribute, count, all, allInnerTexts, isVisible, boundingBox, waitFor({state}); page.evaluate(fn,arg) in the page; page.snapshot({search}), page.text(sel?), page.content()
-- Developer: page.console(), page.network.start()/stop({bodies:true}), page.request(url,{method,headers,body}), page.screenshot() (attached to the result), page.onDialog('accept'|'dismiss',text), page.waitForDownload(fn), page.waitForPopup(fn), page.setViewportSize, page.trace.start()/stop(), page.gif.start()/stop(), page.pickElement(prompt)
+- Events: page.on/once('request'|'response'|'console'|'pageerror'|'dialog'|'popup', fn), page.waitForEvent(name), page.route(glob, r => r.fulfill({json})|r.continue()|r.abort()); they last until the script ends
+- Read: textContent, innerText, inputValue, getAttribute, count, all, allInnerTexts, isVisible, boundingBox, waitFor({state}); page.evaluate(fn,arg) in the page; page.snapshot({search}), page.markdown() for articles, page.text(sel?), page.content()
+- Developer: page.console(), page.network.start()/stop({bodies:true}), page.request(url,{method,headers,body}), page.screenshot() (attached to the result), page.onDialog('accept'|'dismiss',text), page.waitForDownload(fn), page.waitForPopup(fn), page.setViewportSize, page.trace.start()/stop(), page.gif.start()/stop()
+- User: page.handoff(message) lets the user sign in, solve a captcha or enter a code in the tab and waits for them (timeoutMs: 300000); page.pickElement(prompt)
 - Tabs: tabs.list(), tabs.open(url), tabs.use(tab) return pages; page.bringToFront(), page.close()
 Agents that share one connection must each open their own tab (tabs tool, newTab:true) and pass its tab id in every call.
 page.help(name) explains one of these.`;
@@ -55,7 +58,7 @@ export const TOOLS: ToolDefinition[] = [
   {
     name: 'snapshot',
     description:
-      'Read a page as an accessibility tree with element refs (e12) that `run` accepts as locators. Cheaper than a screenshot.',
+      'Read a page as an accessibility tree with element refs (e12) that `run` accepts as locators. Cheaper than a screenshot. Repeated on the same page, it returns only what changed.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -65,6 +68,10 @@ export const TOOLS: ToolDefinition[] = [
         search: {
           type: 'string',
           description: 'Only lines matching this regular expression, with their parents.',
+        },
+        full: {
+          type: 'boolean',
+          description: 'Everything, also when you were shown this page before.',
         },
         maxChars: { type: 'number', description: 'Output limit (default 20000).' },
       },
@@ -83,6 +90,10 @@ export const TOOLS: ToolDefinition[] = [
         url: URL_PROPERTY,
         selector: { type: 'string', description: 'Only this element.' },
         fullPage: { type: 'boolean', description: 'The whole scrollable page.' },
+        labels: {
+          type: 'boolean',
+          description: 'Mark the visible controls with refs (e12) that `run` accepts as locators.',
+        },
         path: {
           type: 'string',
           description: 'Save to this absolute path, a new file, instead of returning the image.',

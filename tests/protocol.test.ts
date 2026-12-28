@@ -1,5 +1,6 @@
 import { createHash, createPublicKey } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { help } from '../packages/extension/src/sandbox/help';
 import {
   EXTENSION_ID,
   EXTENSION_PUBLIC_KEY,
@@ -48,6 +49,14 @@ it('clamps script time limits', () => {
   expect([undefined, Number.NaN, '5', 10, 60_000, 1e9].map(runTimeout)).toEqual([
     30_000, 30_000, 30_000, 1000, 60_000, 300_000,
   ]);
+});
+
+describe('page.help', () => {
+  it('explains everything the tool text and other topics name', () => {
+    for (const name of ['page.route', 'route.fulfill', 'keyboard.down', 'waitForEvent', 'expect'])
+      expect(help(name), name).not.toContain('No notes');
+    expect(help('nonsense')).toContain('Topics: ');
+  });
 });
 
 describe('RpcPeer', () => {

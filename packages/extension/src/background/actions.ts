@@ -10,7 +10,7 @@ import {
   type OperationContext,
 } from './engine-client';
 import { DebuggerUnavailableError, ToolError } from './errors';
-import { insertText, modifierMask, pressKey, typeText } from './keyboard';
+import { heldMask, insertText, modifierMask, pressKey, typeText } from './keyboard';
 import { mark, settle } from './navigation';
 
 export interface ClickOptions {
@@ -72,7 +72,7 @@ async function locate(...args: Parameters<typeof locateTarget>): Promise<Point> 
  * Move the mouse and click at a point.
  * @param tabId Target tab.
  * @param point Main-frame viewport point.
- * @param options Button, click count and modifier keys.
+ * @param options Button, click count and modifier keys, in addition to those held down.
  */
 export async function clickAt(
   tabId: number,
@@ -80,7 +80,7 @@ export async function clickAt(
   options: ClickOptions = {},
 ): Promise<void> {
   const button = options.button ?? 'left';
-  const modifiers = modifierMask(options.modifiers);
+  const modifiers = modifierMask(options.modifiers) | heldMask(tabId);
   const event = (type: string, extra: object) =>
     send(tabId, 'Input.dispatchMouseEvent', { type, ...point, modifiers, ...extra });
   const commands = [event('mouseMoved', { button: 'none' })];
@@ -333,7 +333,7 @@ export async function hover(
     type: 'mouseMoved',
     ...point,
     button: 'none',
-    modifiers: modifierMask(options.modifiers),
+    modifiers: modifierMask(options.modifiers) | heldMask(ctx.tabId),
   });
 }
 
@@ -360,6 +360,7 @@ export async function drag(
       button: kind === 'mouseMoved' && !buttons ? 'none' : 'left',
       buttons,
       clickCount: 1,
+      modifiers: heldMask(ctx.tabId),
     });
   await mouse('mouseMoved', start, 0);
   await mouse('mousePressed', start, 1);
@@ -430,10 +431,35 @@ export async function evaluate(
     returnByValue: true,
     userGesture: true,
   });
+  return evaluationResult(await untilAborted(evaluation, ctx.signal));
+}
+
+/**
+ * Wait for something that cannot be stopped, but no longer than the run goes on.
+ * @param work What to wait for.
+ * @param signal Abort signal of the current run.
+ * @returns The result of `work`; rejects with the abort reason when that comes first.
+ */
+export async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  let onAbort!: () => void;
   const aborted = new Promise<never>((_, reject) => {
-    ctx.signal?.addEventListener('abort', () => reject(ctx.signal!.reason), { once: true });
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
   });
-  const response = await Promise.race([evaluation, aborted]);
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Take the value out of a protocol evaluation.
+ * @param response Response of `Runtime.evaluate` or `Runtime.callFunctionOn`.
+ * @returns JSON-serializable value; page exceptions become ToolError.
+ */
+export function evaluationResult(response: any): unknown {
   if (response.exceptionDetails) {
     const { exception, text } = response.exceptionDetails;
     throw new ToolError(`Page error: ${exception?.description ?? exception?.value ?? text}`);

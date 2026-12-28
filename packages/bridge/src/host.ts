@@ -58,6 +58,7 @@ export async function runHost(): Promise<void> {
           : TOOL_TIMEOUT_MS;
       return peer.request('tool', call, budget);
     },
+    onCallCancelled: (id) => void peer.request('cancel', { id }, 5000).catch(() => undefined),
     onSessionClosed: (session) =>
       void peer.request('sessionClosed', { session }, 5000).catch(() => undefined),
   });

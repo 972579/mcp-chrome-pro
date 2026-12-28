@@ -6,11 +6,20 @@ import { refusePrivateUrl } from './private-pages';
 import { takeScreenshot } from './screenshot';
 import { runScript } from './script-runner';
 import { assertSelector, takeSnapshot } from './snapshot';
+import { shortenRepeated } from './snapshot-diff';
 import { openUrl, rememberTab, requireTab, resolveTab, type TabSpec } from './tabs';
 
 const READ_TIMEOUT_MS = 5000;
 
 type Args = Record<string, any>;
+
+/** Who makes a call. */
+interface Caller {
+  /** MCP session id. */
+  session: string;
+  /** Aborted when the client gives up the call. */
+  signal: AbortSignal;
+}
 
 /**
  * One-line description of a tab for results.
@@ -29,38 +38,45 @@ function textResult(text: string): ToolResult {
   return { content: [{ type: 'text', text }] };
 }
 
-const tools: Record<string, (session: string, args: Args) => Promise<ToolResult>> = {
-  async run(session, args) {
+const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>> = {
+  async run({ session, signal }, args) {
     if (typeof args.code !== 'string' || !args.code.trim())
       throw new ToolError('code must be a non-empty string');
     const pick = () => resolveTab(session, args.tab as TabSpec, args.url);
-    return runScript(session, args.code, pick, runTimeout(args.timeoutMs));
+    return runScript(session, args.code, pick, runTimeout(args.timeoutMs), signal);
   },
 
-  async snapshot(session, args) {
+  async snapshot({ session, signal }, args) {
     if (args.selector !== undefined) assertSelector(args.selector);
     const { tab, note } = await resolveTab(session, args.tab as TabSpec, args.url);
     refusePrivateUrl(tab.url);
-    const text = await takeSnapshot({ tabId: tab.id, timeoutMs: READ_TIMEOUT_MS }, args);
-    return textResult(`${heading(tab, note)}\n${text}`);
+    const ctx = { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS, signal };
+    const { text, complete } = await takeSnapshot(ctx, args);
+    const place = { id: tab.id, url: tab.url ?? '' };
+    // The full text is remembered, too, so the next snapshot can be compared with it.
+    const shorter = shortenRepeated(session, place, args.selector ?? '', text, complete);
+    return textResult(`${heading(tab, note)}\n${args.full ? text : shorter}`);
   },
 
-  async screenshot(session, args) {
+  async screenshot({ session, signal }, args) {
     const { tab, note } = await resolveTab(session, args.tab as TabSpec, args.url);
     refusePrivateUrl(tab.url);
     if (typeof args.path === 'string') await askBridge('checkTarget', { name: args.path });
     const type = typeof args.path === 'string' && /\.png$/i.test(args.path) ? 'png' : 'jpeg';
-    const image = await takeScreenshot(
-      { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS },
-      { selector: args.selector, fullPage: args.fullPage, type },
+    const { selector, fullPage, labels } = args;
+    const shot = await takeScreenshot(
+      { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS, signal },
+      { selector, fullPage, labels, type },
+      typeof args.path === 'string',
     );
-    if (typeof args.path !== 'string')
-      return { content: [{ type: 'text', text: heading(tab, note) }, image] };
-    const { path } = await askBridge('saveFile', { name: args.path, base64: image.data });
-    return textResult(`${heading(tab, note)}\nSaved to ${path}`);
+    const text = [heading(tab, note), shot.note].filter(Boolean).join('\n');
+    if (typeof args.path !== 'string') return { content: [{ type: 'text', text }, ...shot.images] };
+    const base64 = shot.images[0].data;
+    const { path } = await askBridge('saveFile', { name: args.path, base64 });
+    return textResult(`${text}\nSaved to ${path}`);
   },
 
-  async tabs(session, args) {
+  async tabs({ session }, args) {
     const action = args.action ?? (args.url ? 'open' : 'list');
     if (action === 'list') {
       const tabs = await chrome.tabs.query({});
@@ -92,16 +108,33 @@ const tools: Record<string, (session: string, args: Args) => Promise<ToolResult>
   },
 };
 
+/** Calls that are running, by id. */
+const running = new Map<string, AbortController>();
+
 /**
  * Run a tool call. Failures become error results, never rejections.
- * @param call Tool name, arguments and MCP session.
+ * @param call Tool name, arguments, MCP session and the id for `cancelCall`.
  */
-export async function callTool({ session, name, args }: ToolCall): Promise<ToolResult> {
+export async function callTool({ id, session, name, args }: ToolCall): Promise<ToolResult> {
+  const abort = new AbortController();
+  running.set(id, abort);
   try {
     const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
     if (!tool) throw new ToolError(`Unknown tool "${name}"`);
-    return await tool(session, args ?? {});
+    return await tool({ session, signal: abort.signal }, args ?? {});
   } catch (error) {
     return { ...textResult(`Error: ${messageOf(error)}`), isError: true };
+  } finally {
+    running.delete(id);
   }
+}
+
+/**
+ * Stop a call whose client does not wait for it any more. A running script is stopped, one that
+ * waits for its turn never starts, and a snapshot stops waiting for its element. Opening a tab is
+ * a single step and is not undone.
+ * @param id Id of the call; one that has ended is ignored.
+ */
+export function cancelCall(id: string): void {
+  running.get(id)?.abort(new ToolError('The call was cancelled.'));
 }

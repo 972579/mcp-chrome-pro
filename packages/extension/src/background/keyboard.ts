@@ -170,14 +170,105 @@ export function modifierMask(names: string[] = []): number {
   );
 }
 
+/** Keys that scripts hold down with `keyboard.down`, by tab. */
+const heldKeys = new Map<number, Key[]>();
+chrome.tabs.onRemoved.addListener((tabId) => heldKeys.delete(tabId));
+
 /**
- * Press and release a key or chord with real input events.
+ * Modifiers a script holds down in a tab. They apply to its clicks and keys as well.
+ * @param tabId Target tab.
+ * @returns Bit mask of the protocol.
+ */
+export function heldMask(tabId: number): number {
+  return (heldKeys.get(tabId) ?? []).reduce((mask, { key }) => mask | (MODIFIERS[key] ?? 0), 0);
+}
+
+/**
+ * What a key produces while Shift is held.
+ * @param key Key as named by the script.
+ * @returns The key with its shifted character; keys without one stay as they are.
+ */
+function withShift(key: Key): Key {
+  const { text } = key;
+  if (!text || text.length !== 1) return key;
+  const other = SYMBOLS.find(([plain]) => plain === text)?.[1] ?? text.toUpperCase();
+  return { ...key, key: other, text: other };
+}
+
+/**
+ * Send one key event.
+ * @param tabId Target tab.
+ * @param type `keyDown` for keys that type something, `rawKeyDown` for others, or `keyUp`.
+ * @param key Key definition.
+ * @param modifiers Bit mask of the modifiers that are down.
+ * @param extra More protocol parameters.
+ */
+function sendKey(
+  tabId: number,
+  type: string,
+  key: Key,
+  modifiers: number,
+  extra: object = {},
+): Promise<unknown> {
+  return send(tabId, 'Input.dispatchKeyEvent', {
+    type,
+    key: key.key,
+    code: key.code,
+    windowsVirtualKeyCode: key.keyCode,
+    modifiers,
+    ...extra,
+  });
+}
+
+/**
+ * Press a key and keep it down until `keyUp` or the end of the script.
+ * @param tabId Target tab.
+ * @param name One key, not a chord.
+ */
+export async function keyDown(tabId: number, name: string): Promise<void> {
+  const { key: found } = parseChord(name);
+  const mask = heldMask(tabId) | (MODIFIERS[found.key] ?? 0) | (found.shift ? MODIFIERS.Shift : 0);
+  const key = mask & MODIFIERS.Shift ? withShift(found) : found;
+  const held = heldKeys.get(tabId) ?? [];
+  if (!held.some(({ code }) => code === key.code)) heldKeys.set(tabId, [...held, key]);
+  const typesText = key.text !== undefined && !(mask & ~MODIFIERS.Shift);
+  const text = typesText ? { text: key.text, unmodifiedText: key.text } : {};
+  await sendKey(tabId, typesText ? 'keyDown' : 'rawKeyDown', key, mask, text);
+}
+
+/**
+ * Release a key.
+ * @param tabId Target tab.
+ * @param name One key, not a chord.
+ */
+export async function keyUp(tabId: number, name: string): Promise<void> {
+  const { key } = parseChord(name);
+  const held = (heldKeys.get(tabId) ?? []).filter(({ code }) => code !== key.code);
+  heldKeys.set(tabId, held);
+  await sendKey(tabId, 'keyUp', key, heldMask(tabId));
+}
+
+/**
+ * Release everything a script still holds down, so that the user does not find Shift stuck.
+ * @param tabId Target tab.
+ */
+export async function releaseKeys(tabId: number): Promise<void> {
+  const held = heldKeys.get(tabId) ?? [];
+  heldKeys.delete(tabId);
+  await Promise.all(held.map((key) => sendKey(tabId, 'keyUp', key, 0))).catch(() => undefined);
+}
+
+/**
+ * Press and release a key or chord with real input events. Modifiers the script holds down count
+ * as a part of the chord.
  * @param tabId Target tab.
  * @param chord Key or chord.
  */
 export async function pressKey(tabId: number, chord: string): Promise<void> {
-  const { modifiers, key } = parseChord(chord);
-  const mask = modifierMask(modifiers) | (key.shift ? MODIFIERS.Shift : 0);
+  const { modifiers, key: named } = parseChord(chord);
+  const base = heldMask(tabId);
+  const mask = base | modifierMask(modifiers) | (named.shift ? MODIFIERS.Shift : 0);
+  const key = base & MODIFIERS.Shift ? withShift(named) : named;
   const typesText = key.text !== undefined && !(mask & ~MODIFIERS.Shift);
   const command = isMac
     ? MAC_COMMANDS[
@@ -188,15 +279,8 @@ export async function pressKey(tabId: number, chord: string): Promise<void> {
       ]
     : undefined;
   const held = modifiers.map((name) => NAMED[name]);
-  const event = (type: string, k: Key, m: number, extra: object = {}) =>
-    send(tabId, 'Input.dispatchKeyEvent', {
-      type,
-      key: k.key,
-      code: k.code,
-      windowsVirtualKeyCode: k.keyCode,
-      modifiers: m,
-      ...extra,
-    });
+  const event = (type: string, k: Key, m: number, extra?: object) =>
+    sendKey(tabId, type, k, base | m, extra);
   // Sent without waiting in between; the protocol keeps their order.
   await Promise.all([
     ...held.map((k, i) => event('rawKeyDown', k, modifierMask(modifiers.slice(0, i + 1)))),

@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { test } from 'node:test';
+import { repoRoot } from '../lib/chrome.mjs';
+import { McpClient } from '../lib/mcp.mjs';
+import { useBrowser } from '../lib/setup.mjs';
+
+/** Times at which the pages reported a step, by key. */
+const hits = {};
+const b = useBrowser(12431, {
+  '/count': '<title>Count</title><button id=x>x</button>',
+  '/hit': (url, _request, response) => {
+    (hits[url.searchParams.get('k')] ??= []).push(Date.now());
+    response.end('ok');
+  },
+  '/hangs': (_url, _request, response) => void setTimeout(() => response.end('late'), 8000),
+});
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A script that reports a step every 50 ms for five seconds. */
+const steps = (key) =>
+  `state.kept = (state.kept ?? 0) + 1; for (let i = 0; i < 100; i++) { await page.evaluate(() => fetch('/hit?k=${key}').then(() => 0)); await page.waitForTimeout(50); }`;
+
+/**
+ * Check that a script stops soon after an action, and that the client can go on.
+ * @param {string} key Key of the script's steps.
+ * @param {() => unknown} stop Gives up the call.
+ */
+async function assertStops(key, stop) {
+  while (!((hits[key]?.length ?? 0) >= 3)) await sleep(20);
+  await stop();
+  await sleep(400);
+  const count = hits[key].length;
+  await sleep(700);
+  assert.equal(hits[key].length, count, 'the script went on after it was cancelled');
+  assert.ok(count < 40, `${count} steps`);
+}
+
+const cancel = (client, requestId) =>
+  client.post({ method: 'notifications/cancelled', params: { requestId, reason: 'test' } });
+
+/** Open a tab for one client. */
+const openFor = async (client, page = '/count') => {
+  const url = b.site.origin + page;
+  const { text } = await client.call('tabs', { action: 'open', url, newTab: true });
+  return Number(/\[tab (\d+)\]/.exec(text)[1]);
+};
+
+test('a cancelled script stops at once and keeps the session usable', async () => {
+  const client = await new McpClient(b.port).connect();
+  const tab = await openFor(client);
+  const call = client.post({
+    id: 'a',
+    method: 'tools/call',
+    params: { name: 'run', arguments: { code: steps('a'), tab } },
+  });
+  await assertStops('a', () => cancel(client, 'a'));
+  // The specification forbids an answer, but the connection must not stay open for ever.
+  assert.equal(await call, undefined);
+  assert.equal(await client.run('return state.kept', { tab }), 1, 'state survives');
+});
+
+test('a script stops when its client is gone', async () => {
+  const client = await new McpClient(b.port).connect();
+  const tab = await openFor(client);
+  const connection = new AbortController();
+  const body = { name: 'run', arguments: { code: steps('b'), tab } };
+  fetch(client.url, {
+    method: 'POST',
+    signal: connection.signal,
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'mcp-session-id': client.session,
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: body }),
+  }).catch(() => undefined);
+  await assertStops('b', () => connection.abort());
+  assert.equal(await client.run('return state.kept', { tab }), 1);
+});
+
+test('a script that waits for its turn never starts, one that loops is terminated', async () => {
+  const client = await new McpClient(b.port).connect();
+  const tab = await openFor(client);
+  const start = (id, code) =>
+    client.post({
+      id,
+      method: 'tools/call',
+      params: { name: 'run', arguments: { code, tab, timeoutMs: 20_000 } },
+    });
+  const loop = start('loop', "await page.evaluate(() => fetch('/hit?k=loop')); for (;;) {}");
+  const waiting = start('waiting', "await page.evaluate(() => fetch('/hit?k=waiting'))");
+  while (!hits.loop) await sleep(20);
+  await cancel(client, 'waiting');
+  await cancel(client, 'loop');
+  await Promise.all([loop, waiting]);
+  const started = Date.now();
+  assert.equal(await client.run('return 1', { tab }), 1);
+  assert.ok(Date.now() - started < 3000);
+  assert.equal(hits.waiting, undefined);
+});
+
+test('a call that waits for a slow page does not hold up the next one', async () => {
+  const client = await new McpClient(b.port).connect();
+  const tab = await openFor(client);
+  const slow = client.post({
+    id: 'slow',
+    method: 'tools/call',
+    params: { name: 'run', arguments: { code: 'return 1', url: `${b.site.origin}/hangs` } },
+  });
+  await sleep(300);
+  await cancel(client, 'slow');
+  await slow;
+  const started = Date.now();
+  assert.equal(await client.run('return 2', { tab }), 2);
+  assert.ok(Date.now() - started < 3000);
+});
+
+test('the stdio command passes a cancellation on', async () => {
+  const cli = path.join(repoRoot, 'packages/bridge/dist/cli.js');
+  const child = spawn(process.execPath, [cli, 'stdio'], {
+    env: { ...process.env, MCP_CHROME_PRO_HOME: b.chrome.home, MCP_CHROME_PRO_PORT: `${b.port}` },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const replies = new Map();
+  let buffer = '';
+  child.stdout.on('data', (data) => {
+    buffer += data;
+    for (let end; (end = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(end + 1)) {
+      const message = JSON.parse(buffer.slice(0, end));
+      replies.set(message.id, message);
+    }
+  });
+  const send = (message) =>
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  const call = (id, args) =>
+    send({ id, method: 'tools/call', params: { name: 'run', arguments: args } });
+  const reply = async (id) => {
+    while (!replies.has(id)) await sleep(10);
+    return replies.get(id).result;
+  };
+  try {
+    const clientInfo = { name: 'e2e', version: '0' };
+    const params = { protocolVersion: '2025-03-26', capabilities: {}, clientInfo };
+    send({ id: 1, method: 'initialize', params });
+    await reply(1);
+    send({ method: 'notifications/initialized' });
+    const tab = await openFor(b.mcp);
+    call(2, { code: steps('stdio'), tab });
+    await assertStops('stdio', () =>
+      send({ method: 'notifications/cancelled', params: { requestId: 2 } }),
+    );
+    call(3, { code: 'return state.kept', tab });
+    assert.match((await reply(3)).content[0].text, /=> 1$/, 'the session is still the same');
+  } finally {
+    child.kill();
+  }
+});

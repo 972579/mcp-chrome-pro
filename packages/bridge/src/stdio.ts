@@ -19,7 +19,8 @@ const GOODBYE_MS = 500;
  * Serve MCP on stdin/stdout until the client disconnects. The bridge is contacted on the first
  * call and again after it restarted, so Chrome may be started later than the client. When the
  * bridge requires a token, it is taken from the settings, so the client needs to know nothing about
- * it. At the end the session is closed, which frees its tabs for other clients at once.
+ * it. Cancelled calls are cancelled in the bridge, too. At the end the session is closed, which
+ * frees its tabs for other clients at once.
  */
 export async function runStdio(): Promise<void> {
   const url = new URL(`http://127.0.0.1:${loadConfig().port}/mcp`);
@@ -41,11 +42,13 @@ export async function runStdio(): Promise<void> {
 
   const server = new Server({ name: 'mcp-chrome-pro', version }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-    const options = { timeout: RUN_LIMITS.queueMs + RUN_LIMITS.maxMs + 20_000 };
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    const options = { timeout: RUN_LIMITS.queueMs + RUN_LIMITS.maxMs + 20_000, signal };
     try {
       return (await (await connect()).callTool(params, undefined, options)) as CallToolResult;
     } catch (error) {
+      // The connection is fine, and nobody reads this answer.
+      if (signal.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       // Only repeat calls that cannot have reached the page: lost sessions and outdated tokens.
       const cause = (error as { cause?: { code?: string } }).cause?.code;

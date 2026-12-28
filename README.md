@@ -6,7 +6,7 @@ An MCP server that lets AI assistants work in the Chrome tabs you already have o
 
 - **Your tabs, as they are.** It uses the open tab that shows the page, with your sign-ins. If there is none, it opens one in the background. No tab groups, no stolen focus.
 - **Many steps per call.** The assistant writes a short script with Playwright's API: locate, act, wait, read, loop. One call replaces a dozen.
-- **Small.** Four tools, about 1,200 tokens of definitions. The extension is about 100 KB.
+- **Small.** Four tools, about 1,500 tokens of definitions. The extension is about 140 KB.
 - **Local.** Everything runs on your machine. The server listens on 127.0.0.1, refuses requests from web pages, and can require a token.
 
 ## Install
@@ -34,12 +34,12 @@ Click the extension's icon to see whether it is connected and to copy these sett
 
 ## Tools
 
-| Tool         | Purpose                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------ |
-| `run`        | Run a script against a tab                                                                 |
-| `snapshot`   | Read a page as an accessibility tree with element refs, optionally only the matching lines |
-| `screenshot` | Capture the viewport, the full page or one element, also in background tabs                |
-| `tabs`       | List, open, close and activate tabs                                                        |
+| Tool         | Purpose                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------- |
+| `run`        | Run a script against a tab                                                               |
+| `snapshot`   | Read a page as an accessibility tree with element refs; repeated, only what changed      |
+| `screenshot` | Capture the viewport, the full page or one element; optionally with refs on all controls |
+| `tabs`       | List, open, close and activate tabs                                                      |
 
 A script sees `page`, `tabs`, `state` (kept between calls) and `console`:
 
@@ -57,7 +57,24 @@ const response = await page.waitForResponse('/api/search', () => page.click('#se
 return response.json().total;
 ```
 
-It covers navigation, locators, mouse, keyboard, iframes (cross-origin too), shadow DOM, dialogs, popups, uploads and downloads. For web development there are console messages, network recording, requests with the page's cookies, performance traces, GIF recordings, and `page.pickElement()`, which asks you to click an element. `page.help()` lists the details.
+Playwright's assertions wait until they hold, and routes answer requests in place of the server:
+
+```js
+await page.route('**/api/orders', (route) => route.fulfill({ json: [] }));
+await page.reload();
+await expect(page.getByText('No orders yet')).toBeVisible();
+```
+
+It covers navigation, locators, mouse, keyboard, iframes (cross-origin too), shadow DOM, dialogs, popups, uploads, downloads and page events. `page.markdown()` reads an article without menus and forms. For web development there are console messages, network recording, requests with the page's cookies, performance traces and GIF recordings. `page.help()` lists the details, and Playwright methods that do not exist here say what to use instead.
+
+Two steps involve you:
+
+- `page.handoff('Sign in, then press Done')` brings the tab to the front, shows the message there and waits until you press **Done**. Passwords, codes and captchas stay with you.
+- `page.pickElement()` asks you to click an element.
+
+### Stopping a script
+
+When you cancel a call in your AI client, or close the client, its script stops at once. A script that was still waiting for its turn does not start.
 
 ### Which tab is used
 
@@ -113,8 +130,8 @@ An assistant connected to this server can do in your browser what you can do. Us
 - Local files (`file://`) and extension pages can be neither opened nor read, also in tabs you opened yourself. To work on a local page, serve it over `http://localhost`.
 - Files are uploaded only from `~/.mcp-chrome-pro/files` and your Downloads folder, see [Settings](#settings) to allow more. Files given as URLs are downloaded only from public addresses.
 - Screenshots and recordings never replace an existing file.
-- A recording belongs to the client that started it and ends when that client disconnects.
-- Network recordings show passwords, tokens and cookies as `[hidden]`: in headers, addresses, JSON and form data. This goes by the names of the fields, so a secret under an unusual name stays visible, and a script can still read whatever the page can.
+- A recording belongs to the client that started it and ends when that client disconnects. Routes and event listeners end with the script.
+- Network recordings show passwords, tokens and cookies as `[hidden]`: in headers, addresses, JSON and form data. Events and routes hide them in headers only. This goes by the names of the fields, so a secret under an unusual name stays visible, and a script can still read whatever the page can.
 
 ### Requiring a token
 

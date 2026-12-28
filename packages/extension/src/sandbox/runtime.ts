@@ -13,10 +13,16 @@ import {
   getByTitleSelector,
   type ByRoleOptions,
 } from '@mcp-chrome-pro/engine/locators';
-import type { PageInfo } from '../background/page-api';
+import type { FrameData } from '../background/engine-client';
 import type { FromSandbox, ToSandbox } from '../background/script-runner';
+import type { PageInfo } from '../background/tabs';
 import type { ResponseData } from '../background/traffic';
+import { PAGE_EVENTS } from '../page-events';
+import { urlMatcher, type UrlPattern } from '../url-pattern';
+import { createExpect, type Subject } from './assertions';
 import { help } from './help';
+import { LiveResponse, PageRequest, PageResponse, Route } from './network-objects';
+import { explainUnsupported } from './unsupported';
 
 declare const self: {
   postMessage(message: unknown): void;
@@ -28,8 +34,30 @@ type TextMatch = string | RegExp;
 
 const pending = new Map<
   number,
-  { resolve: (value: any) => void; reject: (error: Error) => void }
+  { tabId: number; resolve: (value: any) => void; reject: (error: Error) => void }
 >();
+/** Latest known address of each tab, so that `page.url()` can answer at once. */
+const urls = new Map<number, string>();
+
+/** A function that waits for events from the extension. */
+interface Listener {
+  tabId: number;
+  /** Event name; undefined for routes. */
+  name?: string;
+  /** What the script passed, to find the listener again. */
+  key?: unknown;
+  receive: (data: any) => unknown;
+  /**
+   * Time after which a question counts as undecided, when `receive` has finished without a
+   * decision. Decisions may come later, for example from a timer.
+   */
+  graceMs: number;
+}
+
+/** Listeners of the current run, by id. */
+const listeners = new Map<string, Listener>();
+/** Ends the waits of the current run that no page call would end. */
+const waits = new Set<(error: Error) => void>();
 let lastCallId = 0;
 let currentRun = 0;
 /** Set while a wait is being registered; later calls are held back until it is in place. */
@@ -48,6 +76,17 @@ function post(
   self.postMessage(message);
 }
 
+/** Calls that prepare a wait themselves, or that something else may be waiting for. */
+const IMMEDIATE = new Set([
+  'response.expect',
+  'download.expect',
+  'popup.expect',
+  'events.on',
+  'events.answer',
+  'route.add',
+  'route.fetch',
+]);
+
 /**
  * Call a page method in the extension.
  * @param tabId Target tab.
@@ -61,6 +100,7 @@ function call<T = any>(tabId: number, method: string, ...args: unknown[]): Promi
   const error = new Error();
   return new Promise((resolve, reject) => {
     pending.set(id, {
+      tabId,
       resolve,
       reject: (cause) => {
         error.message = cause.message;
@@ -75,7 +115,7 @@ function call<T = any>(tabId: number, method: string, ...args: unknown[]): Promi
       method,
       args: args.map((arg) => arg ?? null),
     };
-    if (barrier && method !== 'response.expect') void barrier.then(() => post(message));
+    if (barrier && !IMMEDIATE.has(method)) void barrier.then(() => post(message));
     else post(message);
   });
 }
@@ -85,14 +125,98 @@ function call<T = any>(tabId: number, method: string, ...args: unknown[]): Promi
  * @param registration Settles when the wait was registered, or could not be.
  */
 function holdBackUntil(registration: Promise<unknown>): void {
-  const settled = registration.then(
-    () => undefined,
-    () => undefined,
-  );
+  // An earlier wait may not be in place yet, either.
+  const settled = Promise.allSettled([barrier, registration]);
   barrier = settled;
   void settled.then(() => {
     if (barrier === settled) barrier = undefined;
   });
+}
+
+let lastListenerId = 0;
+
+/**
+ * Register a listener for events of the current run.
+ * @param listener The listener.
+ * @returns Its id, which the extension sends with every event.
+ */
+function listenFor(listener: Listener): string {
+  const id = `l${++lastListenerId}`;
+  listeners.set(id, listener);
+  return id;
+}
+
+/**
+ * Give an event to its listener. When the extension asks a question that the listener leaves
+ * open, it is told so, because the page stands still until then.
+ * @param id Listener id.
+ * @param data Event data; `question` is set when a decision is wanted.
+ */
+async function dispatch(id: string, data: any): Promise<void> {
+  const listener = listeners.get(id);
+  const question = data?.question as string | undefined;
+  try {
+    await listener?.receive(data);
+  } catch (error) {
+    const text = `Error in the listener for "${listener?.name ?? 'route'}": ${describe(error)}`;
+    post({ type: 'log', runId: currentRun, text });
+  }
+  if (question === undefined) return;
+  const tabId = listener?.tabId ?? 0;
+  const runId = currentRun;
+  setTimeout(() => {
+    if (runId === currentRun) call(tabId, 'events.answer', question, null).catch(() => undefined);
+  }, listener?.graceMs ?? 0);
+}
+
+/**
+ * Wait inside the worker, for something that is not a page call.
+ * @param start Starts waiting; receives the functions that end it and returns one that cleans up.
+ * @returns The value; rejects when the script is stopped.
+ */
+function wait<T>(
+  start: (resolve: (value: T) => void, reject: (error: Error) => void) => () => void,
+): Promise<T> {
+  // Captured here so the error points at the script line that waits.
+  const origin = new Error();
+  return new Promise<T>((resolve, reject) => {
+    const finish = () => {
+      waits.delete(fail);
+      cleanUp();
+    };
+    const fail = (error: Error) => {
+      finish();
+      origin.message = error.message;
+      reject(origin);
+    };
+    waits.add(fail);
+    const cleanUp = start((value) => {
+      finish();
+      resolve(value);
+    }, fail);
+  });
+}
+
+/**
+ * Pause between tries.
+ * @param ms Milliseconds.
+ */
+const pause = (ms: number) =>
+  wait<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    return () => clearTimeout(timer);
+  });
+
+/** What scripts pass to say which addresses they mean. */
+type UrlMatch<T> = string | RegExp | ((value: T) => unknown);
+
+/**
+ * Describe an address pattern for the extension.
+ * @param match Text, glob or regular expression; undefined and functions match every address.
+ */
+function toPattern(match: unknown): UrlPattern | undefined {
+  if (match instanceof RegExp) return { regex: match.source, flags: match.flags };
+  return typeof match === 'string' ? { text: match } : undefined;
 }
 
 /** Finds elements when it is used, like Playwright's Locator. */
@@ -228,6 +352,12 @@ class Locator {
   scrollIntoViewIfNeeded(options?: Options) {
     return this._call('scroll', options);
   }
+  selectText(options?: Options) {
+    return this._call('selectText', options);
+  }
+  blur() {
+    return this.evaluate('(element) => element.blur()');
+  }
   dispatchEvent(type: string, init?: object, options?: Options) {
     return this._call('dispatchEvent', type, init, options);
   }
@@ -236,6 +366,12 @@ class Locator {
   }
   snapshot(options?: Options): Promise<string> {
     return this._page.snapshot({ ...options, selector: this._selector });
+  }
+  ariaSnapshot(options?: Options): Promise<string> {
+    return this.snapshot(options);
+  }
+  markdown(options?: Options): Promise<string> {
+    return this._page.markdown({ ...options, selector: this._selector });
   }
 
   textContent(options?: Options) {
@@ -366,51 +502,128 @@ function toFunction(fn: Function | string): string {
     : source;
 }
 
-/** A response, with the methods of Playwright's Response. Its body has already arrived. */
-class PageResponse {
-  constructor(readonly _data: ResponseData) {}
+/** An iframe that was found by its address or name. */
+class Frame extends FrameLocator {
+  constructor(
+    page: Page,
+    readonly _data: FrameData,
+  ) {
+    super(page, _data.selector);
+  }
   url(): string {
     return this._data.url;
   }
-  method(): string {
-    return this._data.method;
+  name(): string {
+    return this._data.name;
   }
-  status(): number {
-    return this._data.status;
+  /** Run a function in the iframe, also when it shows another site. */
+  evaluate(fn: Function | string, arg?: unknown): Promise<any> {
+    const source =
+      typeof fn === 'function' || isFunctionText(fn) ? toFunction(fn) : `() => (${fn})`;
+    return call(this._page._id, 'evaluateInFrame', this._selector, source, arg);
   }
-  ok(): boolean {
-    return this._data.status >= 200 && this._data.status < 300;
+  content(): Promise<string> {
+    return this.evaluate('document.documentElement.outerHTML');
   }
-  headers(): Record<string, string> {
-    return this._data.headers;
+  waitForSelector(selector: string, options?: Options) {
+    return this.locator(selector).first().waitFor(options);
   }
-  text(): string {
-    return this._data.body;
+  click(selector: string, options?: Options) {
+    return this.locator(selector).click(options);
   }
-  json(): any {
-    try {
-      return JSON.parse(this._data.body);
-    } catch {
-      const start = this._data.body.slice(0, 200) || '(empty)';
-      throw new Error(`Response of ${this.url()} (${this.status()}) is not JSON: ${start}`);
-    }
+  fill(selector: string, value: string, options?: Options) {
+    return this.locator(selector).fill(value, options);
   }
-  /** What a script sees when it returns or logs the response itself. */
+  textContent(selector: string, options?: Options) {
+    return this.locator(selector).textContent(options);
+  }
   toJSON(): object {
-    const { url, method, status, body } = this._data;
-    try {
-      return { url, method, status, body: JSON.parse(body) };
-    } catch {
-      return { url, method, status, body };
-    }
+    return { url: this.url(), name: this.name() };
   }
 }
+
+/** A dialog that waits for an answer. */
+class Dialog {
+  /**
+   * @param _data Kind, message and default text.
+   * @param _decide Sends the answer; later ones are ignored.
+   */
+  constructor(
+    readonly _data: { type: string; message: string; defaultValue: string },
+    readonly _decide: (decision: object) => Promise<void>,
+  ) {}
+  type(): string {
+    return this._data.type;
+  }
+  message(): string {
+    return this._data.message;
+  }
+  defaultValue(): string {
+    return this._data.defaultValue;
+  }
+  accept(text?: string): Promise<void> {
+    return this._decide({ action: 'accept', text });
+  }
+  dismiss(): Promise<void> {
+    return this._decide({ action: 'dismiss' });
+  }
+  toJSON(): object {
+    return this._data;
+  }
+}
+
+/** A message the page wrote to the console. */
+class ConsoleMessage {
+  constructor(readonly _data: { type: string; text: string; source?: string }) {}
+  type(): string {
+    return this._data.type;
+  }
+  text(): string {
+    return this._data.text;
+  }
+  location(): { url: string; lineNumber: number } {
+    const [, url, line] = /^(.*):(\d+)$/.exec(this._data.source ?? '') ?? [];
+    return { url: url ?? '', lineNumber: line ? Number(line) - 1 : 0 };
+  }
+  toJSON(): object {
+    return this._data;
+  }
+}
+
+/** A finished download, with the methods of Playwright's Download. */
+class Download {
+  constructor(readonly _data: { path: string; url: string; size: number }) {}
+  async path(): Promise<string> {
+    return this._data.path;
+  }
+  url(): string {
+    return this._data.url;
+  }
+  suggestedFilename(): string {
+    return this._data.path.split(/[\\/]/).at(-1)!;
+  }
+  async failure(): Promise<null> {
+    return null;
+  }
+  async saveAs(): Promise<never> {
+    throw new Error(`download.saveAs is not available here. The file is ${this._data.path}`);
+  }
+  toJSON(): object {
+    return this._data;
+  }
+}
+
+/** How long a page may stand still because a script has not decided about a dialog or request. */
+const DIALOG_GRACE_MS = 5000;
+const ROUTE_GRACE_MS = 10_000;
+
+/** Whether a text given to evaluate is a function rather than an expression. */
+const isFunctionText = (text: string) =>
+  /^\s*(async\s*)?(\([^)]*\)|[\w$]+)\s*=>|^\s*(async\s+)?function\b/.test(text);
 
 /** One browser tab. */
 class Page {
   _id: number;
-  _url: string;
-  _title: string;
   readonly mouse: Record<string, Function>;
   readonly keyboard: Record<string, Function>;
   readonly network: Record<string, Function>;
@@ -419,8 +632,7 @@ class Page {
 
   constructor(info: PageInfo) {
     this._id = info.id;
-    this._url = info.url;
-    this._title = info.title;
+    urls.set(info.id, info.url);
     const position = { x: 0, y: 0, pressed: false };
     this.mouse = {
       move: async (x: number, y: number) => {
@@ -446,6 +658,8 @@ class Page {
     };
     this.keyboard = {
       press: (key: string) => this._call('pressKey', key),
+      down: (key: string) => this._call('keyDown', key),
+      up: (key: string) => this._call('keyUp', key),
       type: (text: string, options?: Options) => this._call('type', null, text, options),
       insertText: (text: string) => this._call('insertText', text),
     };
@@ -469,20 +683,22 @@ class Page {
   }
   async _navigate(method: string, ...args: unknown[]): Promise<void> {
     const info = await this._call<PageInfo>(method, ...args);
-    this._url = info.url;
-    this._title = info.title;
+    urls.set(this._id, info.url);
   }
 
   get id() {
     return this._id;
   }
-  /** Address known from the last navigation call; use `await page.info()` for the live one. */
+  /**
+   * Address after the last step of the script. A page that navigates by itself later is noticed
+   * with the next step; `await page.info()` asks for the address of this moment.
+   */
   url(): string {
-    return this._url;
+    return urls.get(this._id) ?? '';
   }
   async info(): Promise<PageInfo> {
     const info = await this._call<PageInfo>('info');
-    this._url = info.url;
+    urls.set(this._id, info.url);
     return info;
   }
   async title(): Promise<string> {
@@ -524,19 +740,13 @@ class Page {
    * @returns The first matching response; rejects when the action fails or nothing matches in time.
    */
   waitForResponse(
-    match?: string | RegExp | ((response: PageResponse) => unknown),
+    match?: UrlMatch<PageResponse>,
     actionOrOptions?: (() => unknown) | Options,
     maybeOptions?: Options,
   ): Promise<PageResponse> {
     const action = typeof actionOrOptions === 'function' ? actionOrOptions : undefined;
     const options = action ? maybeOptions : (actionOrOptions as Options | undefined);
-    const pattern =
-      match instanceof RegExp
-        ? { regex: match.source, flags: match.flags }
-        : typeof match === 'string'
-          ? { text: match }
-          : undefined;
-    const token = this._call<string>('response.expect', pattern);
+    const token = this._call<string>('response.expect', toPattern(match));
     holdBackUntil(token);
     const result = (async () => {
       const id = await token;
@@ -556,6 +766,232 @@ class Page {
     result.catch(() => undefined);
     return result;
   }
+  /**
+   * Wait for a request, like `waitForResponse` does for its answer.
+   * @param match Part of the address, glob, regular expression or predicate.
+   * @param actionOrOptions Step that causes the request, or the options.
+   * @param maybeOptions Options when an action is given; `timeout` in milliseconds.
+   * @returns The first matching request.
+   */
+  waitForRequest(
+    match?: UrlMatch<PageRequest>,
+    actionOrOptions?: (() => unknown) | Options,
+    maybeOptions?: Options,
+  ): Promise<PageRequest> {
+    const action = typeof actionOrOptions === 'function' ? actionOrOptions : undefined;
+    const options = action ? maybeOptions : (actionOrOptions as Options | undefined);
+    const matches = urlMatcher(toPattern(match));
+    const predicate = (request: PageRequest) =>
+      typeof match === 'function' ? match(request) : matches(request.url());
+    const result = this._nextEvent<PageRequest>('request', { ...options, predicate });
+    // The script may fail before it awaits this; that must not surface as a second error.
+    result.catch(() => undefined);
+    return action ? Promise.all([result, action()]).then(([request]) => request) : result;
+  }
+
+  /**
+   * Turn event data into the object Playwright's listeners get.
+   * @param name Event name.
+   * @param data Data from the extension.
+   */
+  _eventObject(name: string, data: any): unknown {
+    switch (name) {
+      case 'response':
+        return new LiveResponse(data, () => this._call('response.body', data.key));
+      case 'console':
+        return new ConsoleMessage(data);
+      case 'pageerror': {
+        const [, type, message] = /^(\w*Error): ([^\n]*)/.exec(data.text) ?? [];
+        return Object.assign(new Error(message ?? data.text), {
+          name: type ?? 'Error',
+          stack: data.text,
+        });
+      }
+      case 'dialog':
+        return new Dialog(data, (decision) => this._call('events.answer', data.question, decision));
+      case 'popup':
+        return new Page(data);
+      default:
+        return new PageRequest(data.request, data.failure);
+    }
+  }
+
+  /**
+   * Listen to an event from now on. Later steps are held back until nothing can be missed.
+   * @param name Event name.
+   * @param receive Gets the event object.
+   * @param key Function to find the listener with.
+   * @param graceMs See `Listener`.
+   * @returns Listener id.
+   */
+  _listen(
+    name: string,
+    receive: (event: any) => unknown,
+    key: unknown = receive,
+    graceMs = 0,
+  ): string {
+    if (!PAGE_EVENTS.includes(name))
+      throw new Error(
+        `The event "${name}" is not available. Use one of: ${PAGE_EVENTS.join(', ')}. For downloads use page.waitForDownload(fn), for loading page.waitForLoadState().`,
+      );
+    const id = listenFor({
+      tabId: this._id,
+      name,
+      key,
+      graceMs,
+      receive: (data) => receive(this._eventObject(name, data)),
+    });
+    const registration = this._call('events.on', id, name);
+    holdBackUntil(registration);
+    registration.catch((error) => {
+      listeners.delete(id);
+      post({ type: 'log', runId: currentRun, text: `page.on("${name}") failed: ${error.message}` });
+    });
+    return id;
+  }
+
+  /**
+   * Stop listening.
+   * @param id Listener id.
+   */
+  _unlisten(id: string): void {
+    if (listeners.delete(id)) this._call('events.off', id).catch(() => undefined);
+  }
+
+  /**
+   * Wait for the next event that satisfies a predicate.
+   * @param name Event name.
+   * @param options `predicate`, and `timeout` in milliseconds.
+   */
+  _nextEvent<T>(name: string, options: Options = {}): Promise<T> {
+    const { predicate, timeout = 20_000 } = options;
+    return wait<T>((resolve, reject) => {
+      const receive = async (event: T) => {
+        if (!predicate || (await predicate(event))) resolve(event);
+      };
+      const id = this._listen(name, receive, receive, DIALOG_GRACE_MS);
+      const timer = setTimeout(() => {
+        reject(new Error(`waitForEvent("${name}"): no such event within ${timeout}ms`));
+      }, timeout);
+      return () => {
+        clearTimeout(timer);
+        this._unlisten(id);
+      };
+    });
+  }
+
+  /**
+   * Call a function for every event of a kind until the script ends.
+   * @param name One of PAGE_EVENTS.
+   * @param listener Receives Playwright's object for the event.
+   */
+  on(name: string, listener: (event: any) => unknown): this {
+    this._listen(name, listener);
+    return this;
+  }
+  addListener(name: string, listener: (event: any) => unknown): this {
+    return this.on(name, listener);
+  }
+  /** Like `on`, for the first event only. */
+  once(name: string, listener: (event: any) => unknown): this {
+    const id = this._listen(
+      name,
+      (event) => {
+        this._unlisten(id);
+        return listener(event);
+      },
+      listener,
+    );
+    return this;
+  }
+  /** Stop calling a function, or all functions of an event when none is given. */
+  off(name: string, listener?: (event: any) => unknown): this {
+    for (const [id, entry] of [...listeners])
+      if (entry.tabId === this._id && entry.name === name && (!listener || entry.key === listener))
+        this._unlisten(id);
+    return this;
+  }
+  removeListener(name: string, listener: (event: any) => unknown): this {
+    return this.off(name, listener);
+  }
+  removeAllListeners(name?: string): this {
+    (name === undefined ? PAGE_EVENTS : [name]).forEach((event) => this.off(event));
+    return this;
+  }
+  /**
+   * Wait for an event. Watching starts at once, so the step that causes it can come afterwards.
+   * @param name One of PAGE_EVENTS, or `download`.
+   * @param optionsOrPredicate `timeout` and `predicate`, or the predicate alone.
+   */
+  waitForEvent(
+    name: string,
+    optionsOrPredicate?: Options | ((event: any) => unknown),
+  ): Promise<any> {
+    const options: Options =
+      typeof optionsOrPredicate === 'function'
+        ? { predicate: optionsOrPredicate }
+        : (optionsOrPredicate ?? {});
+    let result: Promise<unknown>;
+    if (name === 'popup') result = this.waitForPopup(undefined, options);
+    else if (name === 'download')
+      result = this.waitForDownload(undefined, options).then((data) => new Download(data));
+    else result = this._nextEvent(name, options);
+    result.catch(() => undefined);
+    return result;
+  }
+
+  /**
+   * Decide about requests before they are sent, until the script ends. A later route comes first.
+   * @param match Part of the address, glob, regular expression, or predicate that gets a URL.
+   * @param handler Receives the route and its request; it must call one of the route's methods.
+   */
+  route(
+    match: UrlMatch<URL>,
+    handler: (route: Route, request: PageRequest) => unknown,
+  ): Promise<void> {
+    const receive = (data: any) => {
+      const request = new PageRequest(data.request);
+      const route = new Route(request, {
+        decide: (decision) => this._call('events.answer', data.question, decision),
+        fetch: (overrides) => this._call('route.fetch', data.question, overrides),
+      });
+      if (typeof match === 'function' && !match(new URL(request.url()))) return route.fallback();
+      return handler(route, request);
+    };
+    const id = listenFor({
+      tabId: this._id,
+      key: [String(match), handler],
+      receive,
+      graceMs: ROUTE_GRACE_MS,
+    });
+    const registration = this._call<void>('route.add', id, toPattern(match));
+    holdBackUntil(registration);
+    return registration;
+  }
+  /** Remove the routes for an address pattern, or only the one with a certain handler. */
+  async unroute(match: UrlMatch<URL>, handler?: Function): Promise<void> {
+    await this._removeRoutes(
+      ([text, fn]) => text === String(match) && (!handler || fn === handler),
+    );
+  }
+  /** Remove all routes of this page. */
+  async unrouteAll(): Promise<void> {
+    await this._removeRoutes(() => true);
+  }
+  /**
+   * Remove routes.
+   * @param selects Chooses them by address pattern and handler.
+   */
+  async _removeRoutes(selects: (key: [string, Function]) => boolean): Promise<void> {
+    const ids = [...listeners]
+      .filter(([, { tabId, name, key }]) => {
+        return tabId === this._id && name === undefined && selects(key as [string, Function]);
+      })
+      .map(([id]) => id);
+    await this._call('route.remove', ids);
+    ids.forEach((id) => listeners.delete(id));
+  }
+
   waitForSelector(selector: string, options?: Options) {
     return this.locator(selector).first().waitFor(options);
   }
@@ -575,6 +1011,30 @@ class Page {
   }
   frameLocator(selector: string): FrameLocator {
     return new FrameLocator(this, selector);
+  }
+  /** The page itself and its iframes, nested ones included. Unlike in Playwright, a promise. */
+  async frames(): Promise<(Page | Frame)[]> {
+    const frames = await this._call<FrameData[]>('frames');
+    return [this, ...frames.map((data) => new Frame(this, data))];
+  }
+  /**
+   * Find an iframe. Unlike in Playwright, a promise.
+   * @param which Its name, or `name` or `url`; `url` is a part of the address, glob or RegExp.
+   * @returns The frame, or null when there is none.
+   */
+  async frame(which: string | { name?: string; url?: string | RegExp }): Promise<Frame | null> {
+    const { name, url } = typeof which === 'string' ? { name: which, url: undefined } : which;
+    const matches = urlMatcher(toPattern(url));
+    const frames = (await this.frames()).filter((frame) => frame instanceof Frame);
+    return (
+      frames.find((f) => (name === undefined || f.name() === name) && matches(f.url())) ?? null
+    );
+  }
+  mainFrame(): Page {
+    return this;
+  }
+  name(): string {
+    return '';
   }
   getByRole(role: string, options?: ByRoleOptions) {
     return this.locator(getByRoleSelector(role, options));
@@ -657,9 +1117,7 @@ class Page {
   }
 
   evaluate(fn: Function | string, arg?: unknown): Promise<any> {
-    const isFunction =
-      typeof fn === 'function' ||
-      /^\s*(async\s*)?(\([^)]*\)|[\w$]+)\s*=>|^\s*(async\s+)?function\b/.test(fn);
+    const isFunction = typeof fn === 'function' || isFunctionText(fn);
     return this._call('evaluate', isFunction ? toFunction(fn) : String(fn), isFunction, arg);
   }
   text(selector = 'body'): Promise<string> {
@@ -667,6 +1125,34 @@ class Page {
   }
   content(): Promise<string> {
     return this._call('evaluate', 'document.documentElement.outerHTML', false);
+  }
+  /** Main content of the page as Markdown, without menus and forms. */
+  markdown(options?: Options): Promise<string> {
+    return this._call('markdown', options);
+  }
+  addStyleTag({ content, url }: Options): Promise<void> {
+    const add = (style: { content?: string; url?: string }) => {
+      const tag = document.createElement(style.url ? 'link' : 'style') as HTMLLinkElement;
+      if (style.url) Object.assign(tag, { rel: 'stylesheet', href: style.url });
+      else tag.textContent = style.content ?? '';
+      document.head.append(tag);
+    };
+    return this.evaluate(add, { content, url });
+  }
+  addScriptTag({ content, url, type }: Options): Promise<void> {
+    const add = (script: { content?: string; url?: string; type?: string }) =>
+      new Promise<void>((resolve, reject) => {
+        const tag = document.createElement('script');
+        if (script.type) tag.type = script.type;
+        if (script.url) {
+          tag.onload = () => resolve();
+          tag.onerror = () => reject(new Error(`Cannot load ${script.url}`));
+          tag.src = script.url;
+        } else tag.textContent = script.content ?? '';
+        document.head.append(tag);
+        if (!script.url) resolve();
+      });
+    return this.evaluate(add, { content, url, type });
   }
   snapshot(options?: Options): Promise<string> {
     return this._call('snapshot', options);
@@ -708,12 +1194,26 @@ class Page {
   }
   /** Run `action` and return the page it opens. */
   async waitForPopup(action?: () => unknown, options?: Options): Promise<Page> {
-    const token = await this._call('popup.expect');
+    const expected = this._call('popup.expect');
+    if (!action) holdBackUntil(expected);
+    const token = await expected;
     await action?.();
     return new Page(await this._call('popup.wait', token, options));
   }
   pickElement(prompt?: string, options?: Options) {
     return this._call('pickElement', prompt, options);
+  }
+  /**
+   * Bring the tab to the front, ask the user to do something there, such as signing in, and wait
+   * until they press Done.
+   * @param message What to do, in the user's language.
+   * @param options `selector` of an element to point at.
+   */
+  handoff(message: string, options?: Options): Promise<void> {
+    return this._call('handoff', message, options);
+  }
+  emulateMedia(options?: Options) {
+    return this._call('emulateMedia', options);
   }
   setViewportSize(size: Options | null) {
     return this._call('setViewportSize', size);
@@ -729,6 +1229,26 @@ class Page {
   }
 }
 
+explainUnsupported(Page.prototype, Locator.prototype);
+
+/**
+ * Recognize what `expect` can wait for.
+ * @param value Argument of `expect`.
+ */
+function subjectOf(value: unknown): Subject | undefined {
+  const isPage = value instanceof Page;
+  if (!isPage && !(value instanceof Locator)) return undefined;
+  const page = isPage ? value : value._page;
+  const selector = isPage ? 'html' : value._selector;
+  return {
+    name: isPage ? 'page' : value.toString(),
+    kind: isPage ? 'page' : 'locator',
+    check: (expectation, what, options) =>
+      page._call('expect', { ...expectation, selector }, what, options),
+  };
+}
+const expect = createExpect(subjectOf, pause);
+
 /**
  * Convert a value to text for logs and results.
  * @param value Anything a script can produce.
@@ -739,7 +1259,7 @@ function format(value: unknown): string {
   if (value instanceof Error) return value.stack ?? value.message;
   const seen = new WeakSet();
   const text = JSON.stringify(value, (_key, item) => {
-    if (item instanceof Page) return `Page(${item._id} ${item._url})`;
+    if (item instanceof Page) return `Page(${item._id} ${item.url()})`;
     if (item instanceof Locator) return item.toString();
     if (item instanceof Map) return Object.fromEntries(item);
     if (item instanceof Set) return [...item];
@@ -765,7 +1285,11 @@ function describe(error: unknown): string {
     .map((m) => Number(m[1]) - 2)
     .filter((n) => n > 0);
   const name = error.name === 'Error' ? '' : `${error.name}: `;
-  return `${name}${error.message}${lines.length ? ` (script line ${lines[0]})` : ''}`;
+  const missing = /\b(?:page|tabs|expect|locator|getBy\w+|frameLocator)\b.* is not a function/;
+  const advice = missing.test(error.message)
+    ? '. Not every Playwright method exists here; page.help() lists what does'
+    : '';
+  return `${name}${error.message}${advice}${lines.length ? ` (script line ${lines[0]})` : ''}`;
 }
 
 const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
@@ -781,6 +1305,8 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
   const runId = message.runId;
   currentRun = runId;
   barrier = undefined;
+  listeners.clear();
+  waits.clear();
   const page = new Page(message.page);
   const log = (...values: unknown[]) =>
     post({ type: 'log', runId, text: values.map(format).join(' ') });
@@ -792,8 +1318,8 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
     use: async (tab: number | string) => new Page(await call(page._id, 'tabs.use', tab)),
   };
   try {
-    const script = new AsyncFunction('page', 'tabs', 'state', 'console', message.code);
-    const value = await script(page, tabs, state, console);
+    const script = new AsyncFunction('page', 'tabs', 'state', 'console', 'expect', message.code);
+    const value = await script(page, tabs, state, console, expect);
     post({ type: 'done', runId, output: value === undefined ? undefined : format(value) });
   } catch (error) {
     post({ type: 'done', runId, error: describe(error) });
@@ -803,9 +1329,14 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
 self.addEventListener('message', (event: MessageEvent) => {
   const message = event.data as ToSandbox;
   if (message.type === 'run') void run(message);
-  else if (message.type === 'reply') {
+  else if (message.type === 'event') {
+    if (message.runId === currentRun) void dispatch(message.listener, message.data);
+  } else if (message.type === 'abort') {
+    if (message.runId === currentRun) [...waits].forEach((fail) => fail(new Error(message.reason)));
+  } else if (message.type === 'reply') {
     const entry = pending.get(message.id);
     pending.delete(message.id);
+    if (entry && message.url !== undefined) urls.set(entry.tabId, message.url);
     if (message.error !== undefined) entry?.reject(new Error(message.error));
     else entry?.resolve(message.value);
   }

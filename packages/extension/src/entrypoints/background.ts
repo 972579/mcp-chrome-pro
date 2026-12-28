@@ -4,16 +4,19 @@ import { connectBridge, linkState, reconnectBridge } from '../background/bridge-
 import { trackNavigations } from '../background/navigation';
 import { Recordings } from '../background/recordings';
 import { closeSandbox, warmUp } from '../background/script-runner';
+import { forgetShown } from '../background/snapshot-diff';
 import { forgetSession } from '../background/tabs';
-import { callTool } from '../background/tools';
+import { callTool, cancelCall } from '../background/tools';
 
 export default defineBackground(() => {
   trackNavigations();
   connectBridge(
     {
       tool: (call: ToolCall) => callTool(call),
+      cancel: async ({ id }: { id: string }) => cancelCall(id),
       async sessionClosed({ session }: { session: string }) {
         forgetSession(session);
+        forgetShown(session);
         // Stops the session's script first, so it cannot start another recording afterwards.
         const closed = closeSandbox(session);
         Recordings.end(session);

@@ -19,6 +19,8 @@ export interface ToolResult {
 
 /** One tool call, tagged with the MCP session that made it. */
 export interface ToolCall {
+  /** Names this call in a later `cancel`; unique among all sessions. */
+  id: string;
   session: string;
   name: string;
   args: Record<string, unknown>;
@@ -27,6 +29,8 @@ export interface ToolCall {
 /** Requests the bridge sends to the extension. */
 export interface ExtensionRequests {
   tool: { params: ToolCall; result: ToolResult };
+  /** Nobody waits for a call any more. Its script is stopped; unknown ids are ignored. */
+  cancel: { params: { id: string }; result: null };
   /** An MCP session ended; its sandbox and state can be dropped. */
   sessionClosed: { params: { session: string }; result: null };
 }

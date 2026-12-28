@@ -6,6 +6,21 @@ import { endUses, noteUse, whoUses } from './tab-use';
 
 export type TabSpec = number | string | undefined;
 
+/** How a tab is described to the sandbox. */
+export interface PageInfo {
+  id: number;
+  url: string;
+  title: string;
+}
+
+/**
+ * Describe a tab for the sandbox.
+ * @param tab Chrome tab.
+ */
+export function pageInfo(tab: chrome.tabs.Tab): PageInfo {
+  return { id: tab.id!, url: tab.url || tab.pendingUrl || '', title: tab.title ?? '' };
+}
+
 /** The parts of a tab that matter for choosing one. */
 export interface TabInfo {
   id?: number;

@@ -106,9 +106,11 @@ test('screenshots of the viewport, the full page and an element, in the backgrou
       `${width}x${height}, expected ${w}x${h}`,
     );
   isViewport(size((await b.mcp.call('screenshot', { tab })).images[0].data));
-  assert.equal(
-    size((await b.mcp.call('screenshot', { tab, fullPage: true })).images[0].data)[1],
-    2580,
+  // Too high for one image that a model can read, so it comes in two.
+  const { images } = await b.mcp.call('screenshot', { tab, fullPage: true });
+  assert.deepEqual(
+    images.map(({ data }) => size(data)[1]),
+    [1290, 1290],
   );
   assert.deepEqual(
     size((await b.mcp.call('screenshot', { tab, selector: '#box' })).images[0].data),

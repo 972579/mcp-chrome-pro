@@ -49,7 +49,7 @@ function frameNumber(tabId: number, frameId: number): number {
  * @param arg Operation arguments.
  * @param seq Frame number.
  */
-function invoke(op: string, arg: unknown, seq: number): EngineReply {
+function invoke(op: string, arg: unknown, seq: number): EngineReply | Promise<EngineReply> {
   const engine = globalThis.__mcpEngine;
   return engine ? engine.call(op as never, arg as never, seq) : { s: 'missing' };
 }
@@ -201,6 +201,50 @@ async function resolveOnce(tabId: number, selector: string): Promise<Attempt<Fra
     frameId = child.value;
   }
   return { done: true, value: { frameId, selector: parts.at(-1)!, path } };
+}
+
+/** An iframe as the sandbox receives it. */
+export interface FrameData {
+  url: string;
+  name: string;
+  /** Selectors of the iframe elements on the way to it, joined for entering them. */
+  selector: string;
+}
+
+/** Selector step from an iframe element to its document. */
+const ENTER = ' >> internal:control=enter-frame >> ';
+const MAX_LISTED_FRAMES = 50;
+
+/**
+ * List the iframes of a tab that have loaded, nested ones included.
+ * @param tabId Tab id.
+ * @returns At most 50 iframes; each parent comes before its children.
+ */
+export async function listFrames(tabId: number): Promise<FrameData[]> {
+  const urls = new Map(
+    ((await chrome.webNavigation.getAllFrames({ tabId })) ?? []).map((f) => [f.frameId, f.url]),
+  );
+  const result: FrameData[] = [];
+  const visit = async (frameId: number, prefix: string): Promise<void> => {
+    const all = 'iframe, frame';
+    const reply = await callEngine(tabId, frameId, 'read', { selector: all, kind: 'count' });
+    const count = reply.s === 'ok' ? (reply.v as number) : 0;
+    for (let i = 0; i < count && result.length < MAX_LISTED_FRAMES; i += 1) {
+      const selector = `${all} >> nth=${i}`;
+      const child = await childFrame(tabId, frameId, selector).catch(() => undefined);
+      if (!child?.done) continue;
+      const attribute = { selector, kind: 'attribute', name: 'name' } as const;
+      const name = await callEngine(tabId, frameId, 'read', attribute);
+      result.push({
+        url: urls.get(child.value) ?? '',
+        name: name.s === 'ok' ? String(name.v ?? '') : '',
+        selector: prefix + selector,
+      });
+      await visit(child.value, prefix + selector + ENTER);
+    }
+  };
+  await visit(0, '');
+  return result;
 }
 
 /** How each frame seen in a snapshot was reached, so its refs can be clicked later. */

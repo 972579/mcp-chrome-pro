@@ -28,6 +28,8 @@ export interface ServerOptions {
   token: () => string | undefined;
   /** Runs a tool in the extension. */
   callTool: (call: ToolCall) => Promise<ToolResult>;
+  /** Called when the client gave up a call that is still running, so that it can be stopped. */
+  onCallCancelled: (id: string) => void;
   /** Called when a session ended or expired. */
   onSessionClosed: (session: string) => void;
   isExtensionConnected: () => boolean;
@@ -37,6 +39,21 @@ interface Session {
   transport: StreamableHTTPServerTransport;
   server: Server;
   lastUsed: number;
+  /** Open HTTP responses by the id of the JSON-RPC request they will answer. */
+  responses: Map<RequestId, http.ServerResponse>;
+}
+
+type RequestId = string | number;
+
+/**
+ * Id of the JSON-RPC request in a body.
+ * @param body Parsed body of a POST request.
+ * @returns The id; undefined for notifications, responses and batches, which have no single answer.
+ */
+function requestIdOf(body: unknown): RequestId | undefined {
+  const { id, method } = (body ?? {}) as { id?: unknown; method?: unknown };
+  const isId = typeof id === 'string' || typeof id === 'number';
+  return isId && typeof method === 'string' ? id : undefined;
 }
 
 /**
@@ -89,26 +106,65 @@ async function readBody(request: http.IncomingMessage): Promise<unknown> {
 }
 
 /**
- * Create the MCP server for one session.
+ * Create the MCP server for one session. When the client cancels a call, the extension is told to
+ * stop it: a script that nobody waits for must not go on clicking in the user's browser.
  * @param options Server options.
  * @param session Session id used to tag tool calls.
+ * @param endResponse Ends the HTTP response of a cancelled request, which gets no JSON-RPC answer.
  */
-function createMcpServer(options: ServerOptions, session: string): Server {
+function createMcpServer(
+  options: ServerOptions,
+  session: string,
+  endResponse: (id: RequestId) => void,
+): Server {
   const server = new Server(
     { name: 'mcp-chrome-pro', version: options.version },
     { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal, requestId }) => {
+    const id = randomUUID();
+    const onAbort = () => {
+      options.onCallCancelled(id);
+      endResponse(requestId);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
     const result = await options
-      .callTool({ session, name: params.name, args: params.arguments ?? {} })
+      .callTool({ id, session, name: params.name, args: params.arguments ?? {} })
       .catch((error: Error): ToolResult => ({
         content: [{ type: 'text', text: `Error: ${error.message}` }],
         isError: true,
-      }));
+      }))
+      .finally(() => signal.removeEventListener('abort', onAbort));
     return { ...result };
   });
   return server;
+}
+
+/**
+ * Treat a connection that closes before its answer as a cancelled request. The MCP specification
+ * keeps the two apart, because a client may resume an interrupted stream. Here answers are plain
+ * JSON over loopback: one that was not delivered is lost, and the client was usually killed.
+ * @param session Session of the request.
+ * @param id Id of the request; without one there is nothing to cancel.
+ * @param response Its HTTP response.
+ */
+function watchResponse(
+  session: Session,
+  id: RequestId | undefined,
+  response: http.ServerResponse,
+): void {
+  if (id === undefined) return;
+  session.responses.set(id, response);
+  response.on('close', () => {
+    if (session.responses.get(id) === response) session.responses.delete(id);
+    if (response.writableFinished) return;
+    session.transport.onmessage?.({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: id, reason: 'The client disconnected' },
+    });
+  });
 }
 
 /**
@@ -177,13 +233,18 @@ export function createHttpServer(options: ServerOptions): http.Server {
         sessionIdGenerator: () => newId,
         enableJsonResponse: true,
       });
-      const server = createMcpServer(options, newId);
-      session = { transport, server, lastUsed: Date.now() };
+      const responses: Session['responses'] = new Map();
+      const server = createMcpServer(options, newId, (requestId) => {
+        const open = responses.get(requestId);
+        if (open && !open.headersSent) open.writeHead(202).end();
+      });
+      session = { transport, server, lastUsed: Date.now(), responses };
       sessions.set(newId, session);
       transport.onclose = () => closeSession(newId);
       await server.connect(transport as Parameters<Server['connect']>[0]);
     }
     session.lastUsed = Date.now();
+    watchResponse(session, requestIdOf(body), response);
     await session.transport.handleRequest(request, response, body);
   };
 

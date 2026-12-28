@@ -31,23 +31,37 @@ export function findChrome() {
 
 /**
  * Launch Chrome in a temporary profile and load unpacked extensions through the debugging pipe.
- * @param {{port: number, extensions?: string[], headless?: boolean}} options MCP port and
- *   additional extension folders. Set HEADED=1 to see the browser.
+ * @param {{port: number, extensions?: string[], headless?: boolean, packageRoot?: string, managed?: boolean}} options
+ *   MCP port and additional extension folders. `packageRoot` is another copy of the npm package to
+ *   take the bridge from. With `managed` the extension is loaded from the folder that the bridge
+ *   keeps up to date, as after a normal installation. Set HEADED=1 to see the browser.
  * @returns {Promise<object>} `cdp(method, params, sessionId)`, `profile`, `home`, `close()`. The
  *   bridge's process id is in `host.pid` in `home`.
  */
-export async function launch({ port, extensions = [], headless = !process.env.HEADED }) {
+export async function launch({
+  port,
+  extensions = [],
+  headless = !process.env.HEADED,
+  packageRoot = path.join(repoRoot, 'packages/bridge'),
+  managed = false,
+}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chrome-pro-e2e-'));
   const home = path.join(profile, 'bridge-home');
   fs.mkdirSync(home);
   const launcher = path.join(home, 'host.sh');
-  const cli = path.join(repoRoot, 'packages/bridge/dist/cli.js');
+  const cli = path.join(packageRoot, 'dist/cli.js');
+  // The popup looks for updates; npm must not go online for that in a test.
   fs.writeFileSync(
     launcher,
-    `#!/bin/sh\necho $$ >'${home}/host.pid'\nexport MCP_CHROME_PRO_HOME='${home}' MCP_CHROME_PRO_PORT=${port}\nexec '${process.execPath}' '${cli}' host 2>>'${home}/host.log'\n`,
+    `#!/bin/sh\necho $$ >'${home}/host.pid'\nexport npm_config_offline=true MCP_CHROME_PRO_HOME='${home}' MCP_CHROME_PRO_PORT=${port}\nexec '${process.execPath}' '${cli}' host 2>>'${home}/host.log'\n`,
     { mode: 0o755 },
   );
-  const extension = path.join(repoRoot, 'packages/extension/.output/chrome-mv3');
+  let extension = path.join(repoRoot, 'packages/extension/.output/chrome-mv3');
+  if (managed) {
+    extension = path.join(home, 'extension');
+    fs.cpSync(path.join(packageRoot, 'dist/extension'), extension, { recursive: true });
+    fs.writeFileSync(path.join(extension, 'managed.json'), '{}');
+  }
   const identity = fs.readFileSync(
     path.join(repoRoot, 'packages/protocol/src/identity.ts'),
     'utf8',
@@ -64,7 +78,8 @@ export async function launch({ port, extensions = [], headless = !process.env.HE
       allowed_origins: [`chrome-extension://${extensionId}/`],
     }),
   );
-  // Unpacked extensions are disabled unless developer mode is on.
+  // Unpacked extensions are disabled unless developer mode is on. This is enough to load one, but
+  // not for one that reloads itself, see `allowReload`.
   fs.mkdirSync(path.join(profile, 'Default'));
   fs.writeFileSync(
     path.join(profile, 'Default', 'Preferences'),
@@ -122,6 +137,7 @@ export async function launch({ port, extensions = [], headless = !process.env.HE
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
   try {
+    if (managed || packageRoot !== path.join(repoRoot, 'packages/bridge')) await allowReload(cdp);
     for (const folder of [extension, ...extensions])
       await cdp('Extensions.loadUnpacked', { path: folder });
     await waitForBridge(port);
@@ -132,6 +148,29 @@ export async function launch({ port, extensions = [], headless = !process.env.HE
     throw error;
   }
   return { cdp, profile, home, extensionId, close };
+}
+
+/**
+ * Switch developer mode on in chrome://extensions, like a user does. Chrome does not trust the
+ * setting in a file that was written by somebody else, and disables an extension that reloads.
+ * @param {(method: string, params?: object, sessionId?: string) => Promise<any>} cdp Sends a command.
+ */
+async function allowReload(cdp) {
+  const { targetId } = await cdp('Target.createTarget', { url: 'chrome://extensions/' });
+  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+  const expression =
+    'chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }).then(() => true)';
+  for (const end = Date.now() + 10_000; ;) {
+    const reply = await cdp(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true },
+      sessionId,
+    );
+    if (reply.result?.value === true) break;
+    if (Date.now() > end) throw new Error('Developer mode could not be switched on');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await cdp('Target.closeTarget', { targetId });
 }
 
 /**

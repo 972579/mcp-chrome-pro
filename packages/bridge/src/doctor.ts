@@ -1,7 +1,10 @@
 /** `mcp-chrome-pro doctor`: checks each link of the chain and says how to fix the first broken one. */
 import fs from 'node:fs';
+import { version } from '../package.json';
 import { loadConfig, readToken } from './config';
+import { extensionVersion } from './extension-folder';
 import { knownBrowsers, manifestPath } from './install';
+import { extensionDir } from './paths';
 
 /**
  * Print the state of the installation.
@@ -36,6 +39,15 @@ export async function doctor(): Promise<number> {
     return 1;
   }
 
+  const present = extensionVersion();
+  if (present === version) report(true, `extension ${version} is in ${extensionDir}`);
+  else if (present) report(false, `${extensionDir} has extension ${present} instead of ${version}`);
+  else report(false, `the extension is missing in ${extensionDir}`);
+  if (present !== version) {
+    console.log('      Run: mcp-chrome-pro install');
+    return 1;
+  }
+
   let token: string | undefined;
   try {
     token = readToken();
@@ -53,6 +65,11 @@ export async function doctor(): Promise<number> {
     return 1;
   }
   report(true, `bridge ${health.version} is running, MCP address: http://127.0.0.1:${port}/mcp`);
+  if (health.version !== version) {
+    report(false, `version ${version} is installed, but the running bridge is another one`);
+    console.log('      Restart Chrome.');
+    return 1;
+  }
   if (token && !health.auth) {
     report(false, 'the running bridge does not ask for the token yet');
     console.log('      It was started by an older version. Restart Chrome.');

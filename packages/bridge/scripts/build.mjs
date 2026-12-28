@@ -1,4 +1,7 @@
-/** Bundle the command line tool and its dependencies, so the npm package installs nothing else. */
+/**
+ * Bundle the command line tool and its dependencies, so the npm package installs nothing else, and
+ * add the built extension, so both always have the same version.
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +27,10 @@ const { metafile } = await esbuild.build({
   logLevel: 'warning',
 });
 fs.chmodSync(path.join(root, 'dist/cli.js'), 0o755);
+const extension = path.join(root, '../extension/.output/chrome-mv3');
+if (!fs.existsSync(path.join(extension, 'manifest.json')))
+  throw new Error('The extension is not built yet. Run "pnpm build" in the main folder.');
+fs.cpSync(extension, path.join(root, 'dist/extension'), { recursive: true });
 writeNotices({
   files: Object.keys(metafile.inputs).map((file) => path.resolve(root, file)),
   output: path.join(root, 'THIRD_PARTY_NOTICES.md'),

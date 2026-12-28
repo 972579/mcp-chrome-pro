@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { textsFor } from '../packages/extension/src/entrypoints/popup/texts';
-import { viewOf } from '../packages/extension/src/entrypoints/popup/view';
+import type { UpdateState } from '../packages/extension/src/background/updater';
+import { updateViewOf, viewOf } from '../packages/extension/src/entrypoints/popup/view';
 
 const texts = textsFor('en-US');
 const status = { version: '1.0.0', port: 12400, listening: false };
@@ -55,6 +56,65 @@ describe('viewOf', () => {
     const view = viewOf({ connected: true, status, error }, texts);
     expect(view.title).toBe('Port in use');
     expect(view.steps![0].code).toBe('mcp-chrome-pro install --port 12401');
+  });
+});
+
+describe('updateViewOf', () => {
+  const info = { latest: '1.1.0', automatic: true, command: 'npm install -g mcp-chrome-pro@1.1.0' };
+  const byHand = [info.command, 'mcp-chrome-pro install'];
+  /** Describe an update while extension and bridge have version 1.0.0, unless told otherwise. */
+  const view = (update: Partial<UpdateState>, { asked = false, bridge = '1.0.0' } = {}) =>
+    updateViewOf(
+      {
+        connected: true,
+        status: { ...status, version: bridge, extensionDir: '/home/extension' },
+        update: { phase: 'idle', ...update },
+      },
+      '1.0.0',
+      asked,
+      texts,
+    );
+  const codes = (steps?: { code: string }[]) => steps?.map(({ code }) => code);
+
+  it('says nothing without news', () => {
+    expect(view({})).toBeUndefined();
+    expect(view({ phase: 'checking' })).toBeUndefined();
+    expect(view({ info: { ...info, latest: '1.0.0' } })).toBeUndefined();
+    const lost = { connected: false, update: { phase: 'idle' as const, info } };
+    expect(updateViewOf(lost, '1.0.0', true, texts)).toBeUndefined();
+  });
+  it('offers a newer version', () =>
+    expect(view({ info })?.button).toEqual({ label: 'Update to 1.1.0', force: false }));
+  it('shows the commands when the bridge cannot install it', () => {
+    const { button, steps } = view({ info: { ...info, automatic: false } })!;
+    expect(button).toBeUndefined();
+    expect(codes(steps)).toEqual(byHand);
+  });
+  it('asks before it stops scripts', () => {
+    expect(view({ info, running: 1 })).toEqual({
+      text: 'A script is running. The update would stop it.',
+      button: { label: 'Update anyway', force: true },
+    });
+    expect(view({ info, running: 2 })?.text).toContain('2 scripts');
+  });
+  it('offers nothing to press while it installs', () =>
+    expect(view({ phase: 'installing', info })).toEqual({ text: texts.installing }));
+  it('explains a failed update and how to do it by hand', () => {
+    const { detail, steps } = view({ info, failed: { step: 'install', reason: 'no space' } })!;
+    expect(detail).toBe('no space');
+    expect(codes(steps)).toEqual(byHand);
+  });
+  it('mentions a failed check only to someone who asked for it', () => {
+    const failed = { step: 'check' as const, reason: 'offline' };
+    expect(view({ failed })).toBeUndefined();
+    expect(view({ failed }, { asked: true })?.detail).toBe('offline');
+  });
+  it('says where to load the extension from when it stayed behind', () => {
+    const behind = { bridge: '1.1.0' };
+    expect(codes(view({ managed: false }, behind)?.steps)).toEqual(['/home/extension']);
+    expect(codes(view({ managed: true }, behind)?.steps)).toEqual(['mcp-chrome-pro doctor']);
+    // Loading the folder would bring an older version than the one in use.
+    expect(view({ managed: false }, { bridge: '0.9.0' })).toBeUndefined();
   });
 });
 

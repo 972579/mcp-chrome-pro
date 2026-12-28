@@ -28,6 +28,23 @@ export interface Texts {
   copied: string;
   extension: string;
   bridge: string;
+  checkUpdate: string;
+  checking: string;
+  upToDate: string;
+  checkFailed: string;
+  updateAvailable: (version: string) => string;
+  updateNow: (version: string) => string;
+  updateInterrupts: (running: number) => string;
+  updateAnyway: string;
+  installing: string;
+  updateFailed: string;
+  updateStep: string;
+  applyStep: string;
+  /** The bridge has this version, but Chrome loads the extension from another folder. */
+  otherFolder: (version: string) => string;
+  loadStep: string;
+  /** The extension is in the right folder, but still has the old version. */
+  notReplaced: string;
 }
 
 const en: Texts = {
@@ -58,6 +75,26 @@ const en: Texts = {
   copied: 'Copied',
   extension: 'Extension',
   bridge: 'Bridge',
+  checkUpdate: 'Check for updates',
+  checking: 'Checking…',
+  upToDate: 'Up to date',
+  checkFailed: 'Could not check for updates.',
+  updateAvailable: (version) => `Version ${version} is available.`,
+  updateNow: (version) => `Update to ${version}`,
+  updateInterrupts: (running) =>
+    running === 1
+      ? 'A script is running. The update would stop it.'
+      : `${running} scripts are running. The update would stop them.`,
+  updateAnyway: 'Update anyway',
+  installing: 'Updating… This window closes when it is done.',
+  updateFailed: 'The update did not work. The old version is still in use.',
+  updateStep: 'Update in a terminal',
+  applyStep: 'Then start using it',
+  otherFolder: (version) =>
+    `Version ${version} is installed, but Chrome loads this extension from another folder. Change that once, and updates work by themselves.`,
+  loadStep:
+    'Open chrome://extensions, click “Load unpacked” and choose this folder (on a Mac, press ⌘⇧G and paste the path)',
+  notReplaced: 'The files of this extension could not be replaced.',
 };
 
 const zh: Texts = {
@@ -88,6 +125,23 @@ const zh: Texts = {
   copied: '已复制',
   extension: '扩展',
   bridge: '本地程序',
+  checkUpdate: '检查更新',
+  checking: '正在检查…',
+  upToDate: '已是最新版本',
+  checkFailed: '检查更新失败。',
+  updateAvailable: (version) => `有新版本 ${version}。`,
+  updateNow: (version) => `更新到 ${version}`,
+  updateInterrupts: (running) => `有 ${running} 个脚本正在运行，更新会中断它们。`,
+  updateAnyway: '仍要更新',
+  installing: '正在更新…完成后此窗口会关闭。',
+  updateFailed: '更新没有成功，仍在使用旧版本。',
+  updateStep: '在终端里更新',
+  applyStep: '然后启用新版本',
+  otherFolder: (version) =>
+    `已安装 ${version}，但 Chrome 是从别的文件夹加载本扩展的。改一次，以后就能自动更新。`,
+  loadStep:
+    '打开 chrome://extensions，点“加载已解压的扩展程序”，选择这个文件夹（Mac 上按 ⌘⇧G 粘贴路径）',
+  notReplaced: '本扩展的文件没能替换成新版本。',
 };
 
 /**

@@ -226,7 +226,7 @@ h2 {
   line-height: 18px;
   overflow-wrap: anywhere;
 }
-.reconnect {
+.primary {
   width: 100%;
   margin-top: 16px;
   padding: 7px 12px;
@@ -235,19 +235,54 @@ h2 {
   color: var(--page);
   font-weight: 550;
 }
-.reconnect:hover {
+.primary:hover {
   opacity: 0.88;
 }
-.reconnect:disabled {
+.primary:disabled {
   opacity: 0.55;
   cursor: default;
 }
 
+#update {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--strip);
+  border-radius: 12px;
+}
+#update p {
+  text-wrap: pretty;
+}
+#update .detail {
+  margin-top: 4px;
+}
+#update h2 {
+  margin-top: 12px;
+}
+#update .primary {
+  margin-top: 10px;
+}
+
 footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
   margin-top: 16px;
   color: var(--muted);
   font-size: 11px;
   line-height: 16px;
+}
+#check-update {
+  flex: none;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+#check-update:hover {
+  color: var(--ink);
+}
+#check-update:disabled {
+  text-decoration: none;
+  cursor: default;
 }
 
 @media (prefers-reduced-motion: no-preference) {

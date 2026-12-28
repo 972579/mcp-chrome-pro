@@ -24,7 +24,12 @@
       </div>
     </header>
     <main id="content"></main>
-    <footer id="versions"></footer>
+    <!-- Filled by renderUpdate in main.ts while there is something to say about updates. -->
+    <section id="update" hidden></section>
+    <footer>
+      <span id="versions"></span>
+      <button type="button" id="check-update" hidden></button>
+    </footer>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

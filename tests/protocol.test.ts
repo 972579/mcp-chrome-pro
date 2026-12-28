@@ -4,6 +4,8 @@ import { help } from '../packages/extension/src/sandbox/help';
 import {
   EXTENSION_ID,
   EXTENSION_PUBLIC_KEY,
+  isNewer,
+  isRelease,
   RpcPeer,
   runTimeout,
   TOOLS,
@@ -43,6 +45,29 @@ describe('tool definitions', () => {
   it('are the four documented tools', () => {
     expect(TOOLS.map((tool) => tool.name)).toEqual(['run', 'snapshot', 'screenshot', 'tabs']);
   });
+});
+
+describe('versions', () => {
+  it.each([
+    ['0.1.10', '0.1.9', true],
+    ['0.2.0', '0.1.9', true],
+    ['1.0.0', '0.9.9', true],
+    ['0.1.9', '0.1.10', false],
+    ['0.9.9', '1.0.0', false],
+    ['1.0.0', '1.0.0', false],
+    ['2.0.0-beta.1', '1.0.0', false],
+    ['2.0.0', 'unknown', false],
+  ])('%s is newer than %s: %s', (version, than, expected) =>
+    expect(isNewer(version, than)).toBe(expected),
+  );
+  it('are three numbers', () =>
+    expect(['1.2.3', '1.2', '1.2.3-rc', ' 1.2.3', undefined].map(isRelease)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]));
 });
 
 it('clamps script time limits', () => {

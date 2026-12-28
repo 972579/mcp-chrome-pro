@@ -11,6 +11,11 @@ import {
   readToken,
   saveSettings,
 } from '../packages/bridge/src/config';
+import {
+  extensionVersion,
+  removeExtension,
+  syncExtension,
+} from '../packages/bridge/src/extension-folder';
 import { checkFile, checkTarget, safeName, saveFile } from '../packages/bridge/src/files';
 import { hostManifest, knownBrowsers } from '../packages/bridge/src/install';
 import { readMessages, writeMessage } from '../packages/bridge/src/native-messaging';
@@ -22,6 +27,13 @@ import {
 import { configPath, dataDir, downloadsDir, filesDir } from '../packages/bridge/src/paths';
 import { createHttpServer, isAuthorized, refuseReason } from '../packages/bridge/src/server';
 import { restoreBrowserEvents } from '../packages/bridge/src/trace';
+import {
+  findNpm,
+  installation,
+  installUpdate,
+  npmPrefix,
+  npmReason,
+} from '../packages/bridge/src/update';
 
 /** Runs before the imports, so that no test reads or changes the settings of this computer. */
 const home = vi.hoisted(() => {
@@ -386,5 +398,148 @@ describe('restoreBrowserEvents', () => {
   it('leaves complete traces alone', () => {
     const events = [{ name: 'TracingStartedInBrowser', ph: 'I', ts: 1 }, commit];
     expect(restoreBrowserEvents(events)).toBe(events);
+  });
+});
+
+describe('the folder of the extension', () => {
+  let folder: string;
+  let source: string;
+  let target: string;
+  /** Write an extension of a version, with one more file named after it. */
+  const extension = (at: string, version: string) => {
+    fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(path.join(at, 'manifest.json'), JSON.stringify({ version }));
+    fs.writeFileSync(path.join(at, `${version}.js`), '');
+  };
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-extension-'));
+    source = path.join(folder, 'package');
+    target = path.join(folder, 'home/extension');
+    extension(source, '1.1.0');
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+  /** Everything next to the folder; drafts and old versions must not stay. */
+  const around = () => fs.readdirSync(path.dirname(target));
+
+  it('is created, and left alone while the version is the same', () => {
+    expect(syncExtension(source, target)).toBe('created');
+    expect(extensionVersion(target)).toBe('1.1.0');
+    expect(syncExtension(source, target)).toBe('unchanged');
+    expect(around()).toEqual(['extension']);
+  });
+  it('is replaced as a whole by another version, older ones included', () => {
+    for (const version of ['1.0.0', '2.0.0']) {
+      fs.rmSync(target, { recursive: true, force: true });
+      extension(target, version);
+      expect(syncExtension(source, target)).toBe('updated');
+      expect(fs.readdirSync(target).sort()).toEqual(['1.1.0.js', 'managed.json', 'manifest.json']);
+    }
+    expect(around()).toEqual(['extension']);
+  });
+  it('keeps the old version when the new one cannot take its place', () => {
+    extension(target, '1.0.0');
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from).endsWith('.new')) throw new Error('locked');
+      rename(from, to);
+    });
+    expect(() => syncExtension(source, target)).toThrow('locked');
+    expect(extensionVersion(target)).toBe('1.0.0');
+    expect(around()).toEqual(['extension']);
+  });
+  it('is never put in place of something else', () => {
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'notes.txt'), 'mine');
+    expect(() => syncExtension(source, target)).toThrow('contains something else');
+    removeExtension(target);
+    expect(fs.readdirSync(target)).toEqual(['notes.txt']);
+  });
+  it('is only deleted when the bridge made it', () => {
+    extension(target, '1.0.0');
+    removeExtension(target);
+    expect(fs.existsSync(target)).toBe(true);
+    syncExtension(source, target);
+    removeExtension(target);
+    expect(fs.existsSync(target)).toBe(false);
+  });
+});
+
+describe('updates', () => {
+  let folder: string;
+  beforeEach(() => (folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-npm-'))));
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
+  /** Create files and folders below the test folder; a path that ends with a slash is a folder. */
+  const make = (...files: string[]) => {
+    for (const file of files) {
+      const full = path.join(folder, file);
+      fs.mkdirSync(file.endsWith('/') ? full : path.dirname(full), { recursive: true });
+      if (!file.endsWith('/')) fs.writeFileSync(full, '{}');
+    }
+  };
+  const place = (root: string, platform: NodeJS.Platform = 'darwin') => ({
+    root: path.join(folder, root),
+    node: path.join(folder, 'node/bin/node'),
+    platform,
+  });
+
+  it('are automatic for packages that npm installed globally', () => {
+    make('lib/node_modules/mcp-chrome-pro/', 'lib/node_modules/npm/bin/npm-cli.js');
+    const here = place('lib/node_modules/mcp-chrome-pro');
+    expect(npmPrefix(here)).toBe(folder);
+    expect(installation('1.2.3', here)).toEqual({
+      automatic: true,
+      command: 'npm install -g mcp-chrome-pro@1.2.3',
+    });
+    make('AppData/npm/node_modules/mcp-chrome-pro/');
+    expect(npmPrefix(place('AppData/npm/node_modules/mcp-chrome-pro', 'win32'))).toBe(
+      path.join(folder, 'AppData/npm'),
+    );
+  });
+  it.each([
+    ['a checkout', 'work/packages/bridge', []],
+    ['pnpm', 'g/5/.pnpm/mcp-chrome-pro@1.0.0/node_modules/mcp-chrome-pro', []],
+    ['yarn', 'yarn/global/node_modules/mcp-chrome-pro', ['yarn/global/package.json']],
+    ['a project called lib', 'lib/node_modules/mcp-chrome-pro', ['lib/package.json']],
+  ])('are left to the user for %s', (_name, root, files) => {
+    make(`${root}/`, 'node/lib/node_modules/npm/bin/npm-cli.js', ...files);
+    for (const platform of ['darwin', 'win32'] as const) {
+      if (platform === 'win32' && root.includes('.pnpm')) continue;
+      expect(npmPrefix(place(root, platform))).toBeUndefined();
+    }
+    const { automatic, command } = installation('1.2.3', place(root));
+    expect(automatic).toBe(false);
+    expect(command).toBe(
+      `${root.includes('.pnpm') ? 'pnpm add' : 'npm install'} -g mcp-chrome-pro@1.2.3`,
+    );
+  });
+  it('need the administrator when the folder is not writable', () => {
+    make('lib/node_modules/mcp-chrome-pro/', 'lib/node_modules/npm/bin/npm-cli.js');
+    fs.chmodSync(path.join(folder, 'lib/node_modules'), 0o500);
+    expect(installation('1.2.3', place('lib/node_modules/mcp-chrome-pro'))).toEqual({
+      automatic: false,
+      command: 'sudo npm install -g mcp-chrome-pro@1.2.3',
+    });
+    fs.chmodSync(path.join(folder, 'lib/node_modules'), 0o700);
+  });
+  it('use the npm next to the package, or else the one of Node.js', () => {
+    const here = place('lib/node_modules/mcp-chrome-pro');
+    expect(findNpm(here)).toBeUndefined();
+    make('node/lib/node_modules/npm/bin/npm-cli.js');
+    expect(findNpm(here)).toBe(path.join(folder, 'node/lib/node_modules/npm/bin/npm-cli.js'));
+    make('lib/node_modules/npm/bin/npm-cli.js');
+    expect(findNpm(here)).toBe(path.join(folder, 'lib/node_modules/npm/bin/npm-cli.js'));
+  });
+  it('are refused for anything but a newer version', async () => {
+    for (const version of ['0.0.1', 'latest', '99.0.0 --registry=http://evil.example', '--force'])
+      await expect(installUpdate(version), version).rejects.toThrow('is not newer than');
+  });
+  it('report the reason that npm gave', () => {
+    const output =
+      'npm warn old\nnpm error code ETARGET\nnpm error notarget No matching version\nnpm error A complete log of this run can be found in: /x/_logs/1.log\n';
+    expect(npmReason(output)).toBe('code ETARGET notarget No matching version');
+    expect(npmReason('Segmentation fault')).toBe('');
   });
 });

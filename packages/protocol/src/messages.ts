@@ -35,6 +35,16 @@ export interface ExtensionRequests {
   sessionClosed: { params: { session: string }; result: null };
 }
 
+/** What the bridge found out about newer versions. */
+export interface UpdateInfo {
+  /** Newest published version; may be the one that is installed. */
+  latest: string;
+  /** Whether the bridge can install it by itself. */
+  automatic: boolean;
+  /** Command that installs it, for the user when the bridge cannot or did not succeed. */
+  command: string;
+}
+
 /** Requests the extension sends to the bridge. */
 export interface BridgeRequests {
   /** Write bytes to a new file in the bridge's files folder or at the given absolute path. */
@@ -50,6 +60,14 @@ export interface BridgeRequests {
   checkFile: { params: { path: string }; result: { path: string } };
   /** Summarize a saved performance trace. */
   analyzeTrace: { params: { path: string; insight?: string }; result: { text: string } };
+  /** Ask npm for the newest version. Changes nothing. */
+  checkUpdate: { params: null; result: UpdateInfo };
+  /**
+   * Install a version of the npm package. Afterwards the bridge ends, to be started anew, and new
+   * tool calls are refused until then. While calls are running, nothing happens without `force`;
+   * the result then says how many there are.
+   */
+  update: { params: { version: string; force?: boolean }; result: { running: number } };
 }
 
 /** Bridge state shown in the extension popup. */
@@ -60,6 +78,8 @@ export interface BridgeStatus {
   error?: string;
   /** Token that clients must send, when the user switched authentication on. */
   token?: string;
+  /** Folder that Chrome should load the extension from; older bridges leave it out. */
+  extensionDir?: string;
 }
 
 export type WireMessage =

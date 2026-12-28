@@ -7,6 +7,14 @@ import { closeSandbox, warmUp } from '../background/script-runner';
 import { forgetShown } from '../background/snapshot-diff';
 import { forgetSession } from '../background/tabs';
 import { callTool, cancelCall } from '../background/tools';
+import {
+  checkForUpdate,
+  installUpdate,
+  onBridgeReady,
+  updateState,
+  type PopupRequest,
+  type PopupState,
+} from '../background/updater';
 
 export default defineBackground(() => {
   trackNavigations();
@@ -24,13 +32,17 @@ export default defineBackground(() => {
       },
     },
     () => Recordings.end(),
+    () => void onBridgeReady(),
   );
   warmUp();
 
-  // Requests of the popup. The state contains the token, so pages with injected code get no answer.
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return;
+  // The state contains the token and an update runs a program, so only the popup gets an answer:
+  // no page with injected code and no other page of the extension.
+  chrome.runtime.onMessage.addListener((message: PopupRequest, sender, sendResponse) => {
+    if (sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('popup.html')) return;
     if (message === 'reconnect') reconnectBridge();
-    if (message === 'reconnect' || message === 'link-state') sendResponse(linkState());
+    else if (message === 'check-update') void checkForUpdate();
+    else if (typeof message === 'object') void installUpdate(message.install, message.force);
+    sendResponse({ ...linkState(), update: updateState() } satisfies PopupState);
   });
 });

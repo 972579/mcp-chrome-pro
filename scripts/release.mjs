@@ -22,6 +22,9 @@ fs.mkdirSync(out);
 run('pnpm', ['build']);
 const built = path.join(root, 'packages/extension/.output/chrome-mv3');
 const { key } = JSON.parse(fs.readFileSync(path.join(built, 'manifest.json'), 'utf8'));
+// The bridge updates the extension from its own copy, so an old one would never reach anybody.
+const bundled = version('packages/bridge/dist/extension/manifest.json');
+if (bundled !== versions[0]) throw new Error(`The npm package contains extension ${bundled}`);
 // PKCS#8 private keys start with a version number, public keys with an algorithm sequence.
 if (Buffer.from(key, 'base64')[4] !== 0x30) throw new Error('manifest.key is not a public key');
 run('zip', ['-qr', path.join(out, `mcp-chrome-pro-extension-${versions[0]}.zip`), '.'], built);

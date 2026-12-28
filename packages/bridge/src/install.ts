@@ -1,9 +1,10 @@
 /** Registers the native messaging host with Chromium browsers, for the current user only. */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EXTENSION_ID, HOST_NAME } from '@mcp-chrome-pro/protocol';
+import { removeExtension } from './extension-folder';
 import { dataDir } from './paths';
 
 interface Browser {
@@ -126,7 +127,7 @@ export function install(cliPath: string, only?: string): string[] {
 }
 
 /**
- * Remove the registrations and the launcher. Settings and saved files stay.
+ * Remove the registrations, the launcher and the extension's folder. Settings and saved files stay.
  * @returns Names of the browsers it was removed from.
  */
 export function uninstall(): string[] {
@@ -148,5 +149,23 @@ export function uninstall(): string[] {
     fs.rmSync(file, { force: true });
   }
   for (const name of ['host.sh', 'host.bat']) fs.rmSync(path.join(dataDir, name), { force: true });
+  removeExtension();
   return removed;
+}
+
+/**
+ * Show a folder in the file manager. The extension's folder is inside a hidden one, which file
+ * dialogs do not list. Does nothing on Linux, where no command for this is always there.
+ * @param folder Folder to show, selected in the one around it.
+ */
+export function showFolder(folder: string): void {
+  const [command, args] =
+    process.platform === 'darwin'
+      ? ['open', ['-R', folder]]
+      : process.platform === 'win32'
+        ? ['explorer.exe', [`/select,${folder}`]]
+        : [];
+  if (!command) return;
+  // Only a convenience: the path is printed, too.
+  execFile(command, args, () => undefined);
 }

@@ -2,9 +2,11 @@
  * Popup: shows whether AI clients can connect, how to add the server to them, and what to do when
  * they cannot. Follows the connection for as long as it is open.
  */
+import { isNewer, type UpdateInfo } from '@mcp-chrome-pro/protocol';
 import type { LinkState } from '../../background/bridge-link';
+import type { PopupRequest, PopupState } from '../../background/updater';
 import { textsFor } from './texts';
-import { viewOf, type Snippet, type View } from './view';
+import { updateViewOf, viewOf, type Snippet, type UpdateView, type View } from './view';
 
 const POLL_MS = 500;
 /** How long a copy button shows that it worked. */
@@ -13,9 +15,16 @@ const COPIED_MS = 1500;
 const RECONNECT_MS = 1500;
 /** Key that remembers the client the user chose last. */
 const CLIENT_KEY = 'client';
+/** Key that keeps the result of the last check for updates. */
+const UPDATE_KEY = 'update';
+/** How long that result counts before opening the popup asks npm again. */
+const CHECK_AGAIN_MS = 24 * 60 * 60 * 1000;
 
 const texts = textsFor(chrome.i18n.getUILanguage());
+const own = chrome.runtime.getManifest().version;
 const byId = (id: string) => document.getElementById(id)!;
+/** Ask the background worker for something; the answer is always the current state. */
+const ask = (request: PopupRequest): Promise<PopupState> => chrome.runtime.sendMessage(request);
 
 /**
  * Create an element.
@@ -130,19 +139,31 @@ function clientTabs(clients: Snippet[]): HTMLElement {
 function reconnectButton(): HTMLButtonElement {
   const button = create('button', {
     type: 'button',
-    className: 'reconnect',
+    className: 'primary reconnect',
     textContent: texts.reconnect,
   });
   button.addEventListener('click', async () => {
     button.disabled = true;
     button.textContent = texts.reconnecting;
-    await chrome.runtime.sendMessage('reconnect');
+    await ask('reconnect');
     setTimeout(() => {
       button.disabled = false;
       button.textContent = texts.reconnect;
     }, RECONNECT_MS);
   });
   return button;
+}
+
+/**
+ * Create the list of things the user can do, each with something to copy.
+ * @param steps What to show; several steps get numbers.
+ */
+function stepList(steps: Snippet[]): HTMLElement {
+  const items = steps.map(({ label, code }, i) => {
+    const title = steps.length > 1 ? `${i + 1}. ${label}` : label;
+    return create('li', {}, create('h2', { textContent: title }), snippetBox(code));
+  });
+  return create('ol', { className: 'steps' }, ...items);
 }
 
 /**
@@ -160,42 +181,123 @@ function render(view: View, { status }: LinkState): void {
   if (view.clients) {
     content.push(create('h2', { textContent: texts.addTo }), clientTabs(view.clients));
   }
-  if (view.steps) {
-    const numbered = view.steps.length > 1;
-    const steps = view.steps.map(({ label, code }, i) =>
-      create(
-        'li',
-        {},
-        create('h2', { textContent: numbered ? `${i + 1}. ${label}` : label }),
-        snippetBox(code),
-      ),
-    );
-    content.push(create('ol', { className: 'steps' }, ...steps));
-  }
+  if (view.steps) content.push(stepList(view.steps));
   if (view.detail) content.push(create('p', { className: 'detail', textContent: view.detail }));
   if (view.canReconnect) content.push(reconnectButton());
   byId('content').replaceChildren(...content);
-  const versions = [`${texts.extension} ${chrome.runtime.getManifest().version}`];
+  const versions = [`${texts.extension} ${own}`];
   if (status) versions.push(`${texts.bridge} ${status.version}`);
   byId('versions').textContent = versions.join(' · ');
 }
 
-let shown = '';
+/** Whether the user pressed the button for a check since the popup opened. */
+let asked = false;
+/** Whether the user pressed the button for an update since the popup opened. */
+let pressed = false;
+/** Whether opening the popup had its chance to start the daily check. */
+let checkedToday = false;
 
 /**
- * Ask for the connection state and show it when it changed. An unchanged popup is left alone, so
- * the focus and a copy button's feedback survive.
+ * Read the result of the last check, which outlives the background worker.
+ * @returns The result while it still counts, otherwise undefined.
+ */
+function rememberedUpdate(): UpdateInfo | undefined {
+  try {
+    const { at, info } = JSON.parse(localStorage.getItem(UPDATE_KEY) ?? '');
+    return Date.now() - at < CHECK_AGAIN_MS ? info : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Replace the part about updates, and hide it when there is nothing to say.
+ * @param view What to show.
+ * @param info Version that the button installs.
+ */
+function renderUpdate(view: UpdateView | undefined, info: UpdateInfo | undefined): void {
+  const content: HTMLElement[] = [];
+  if (view) content.push(create('p', { textContent: view.text }));
+  if (view?.detail) content.push(create('p', { className: 'detail', textContent: view.detail }));
+  if (view?.steps) content.push(stepList(view.steps));
+  if (view?.button && info) {
+    const { label, force } = view.button;
+    const button = create('button', { type: 'button', className: 'primary', textContent: label });
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      pressed = true;
+      await ask({ install: info, force });
+      await refresh();
+    });
+    content.push(button);
+  }
+  byId('update').hidden = !content.length;
+  byId('update').replaceChildren(...content);
+}
+
+/**
+ * Show the button for a check next to the versions, or what became of the check.
+ * @param state State from the background worker.
+ */
+function renderCheck({ connected, status, update }: PopupState): void {
+  const button = byId('check-update') as HTMLButtonElement;
+  button.hidden = !connected || update.phase === 'installing';
+  button.disabled = update.phase === 'checking';
+  const current = update.info && status && !isNewer(update.info.latest, status.version);
+  button.textContent = button.disabled
+    ? texts.checking
+    : asked && current
+      ? texts.upToDate
+      : texts.checkUpdate;
+}
+
+/** What each part of the popup was last made from. */
+const shown: Record<string, string> = {};
+
+/**
+ * Whether a part of the popup has to be made anew. An unchanged one is left alone, so the focus
+ * and a copy button's feedback survive.
+ * @param part Name of the part.
+ * @param from Everything it is made from.
+ */
+function hasChanged(part: string, from: unknown): boolean {
+  const next = JSON.stringify(from);
+  if (shown[part] === next) return false;
+  shown[part] = next;
+  return true;
+}
+
+/**
+ * Ask for the current state and show what changed. The first time the bridge is connected, this
+ * also starts the check for updates, unless there was one in the last 24 hours.
  */
 async function refresh(): Promise<void> {
-  const state = (await chrome.runtime.sendMessage('link-state')) as LinkState;
-  const next = JSON.stringify(state);
-  if (next === shown) return;
-  shown = next;
-  render(viewOf(state, texts), state);
+  const { update, ...link } = await ask('link-state');
+  if (hasChanged('link', link)) render(viewOf(link, texts), link);
+
+  if (update.info && update.checkedAt)
+    localStorage.setItem(UPDATE_KEY, JSON.stringify({ at: update.checkedAt, info: update.info }));
+  const info = update.info ?? rememberedUpdate();
+  // The number of running scripts belongs to a click; for an earlier one it is out of date.
+  const running = pressed ? update.running : undefined;
+  const state: PopupState = { ...link, update: { ...update, info, running } };
+  if (hasChanged('update', [state, asked])) {
+    renderUpdate(updateViewOf(state, own, asked, texts), info);
+    renderCheck(state);
+  }
+  if (!link.connected || checkedToday) return;
+  checkedToday = true;
+  if (!info) void ask('check-update');
 }
+
+byId('check-update').addEventListener('click', async () => {
+  asked = true;
+  await ask('check-update');
+  await refresh();
+});
 
 document.documentElement.lang = chrome.i18n.getUILanguage();
 // The next automatic attempt can be half a minute away; someone who looks here wants it now.
-void chrome.runtime.sendMessage('reconnect');
+void ask('reconnect');
 void refresh();
 setInterval(() => void refresh(), POLL_MS);

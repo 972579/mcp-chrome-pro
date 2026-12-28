@@ -1,5 +1,8 @@
 /** Names that tie the extension, the native messaging host and the npm package together. */
 
+/** Name of the npm package, which is also the name of its command. */
+export const PACKAGE_NAME = 'mcp-chrome-pro';
+
 /** Native messaging host name; different from the old mcp-chrome bridge so both can be installed. */
 export const HOST_NAME = 'com.mcp_chrome_pro.bridge';
 

@@ -6,11 +6,14 @@ import { version } from '../package.json';
 import path from 'node:path';
 import { createToken, loadConfig, parsePort, readToken, saveSettings } from './config';
 import { askHealth, doctor } from './doctor';
-import { install, uninstall } from './install';
+import { syncExtension } from './extension-folder';
+import { install, showFolder, uninstall } from './install';
+import { extensionDir } from './paths';
 
 const USAGE = `mcp-chrome-pro ${version}
 
-  mcp-chrome-pro install                Register with every installed Chromium browser
+  mcp-chrome-pro install                Register with every installed Chromium browser and
+                                        put the extension into its folder
       --browser <name>                  only with this one, e.g. chrome or edge
       --port <n>                        and set the MCP port
       --upload-dir <folder>             and allow uploads from this folder, too; repeatable
@@ -50,6 +53,22 @@ function allowUploads(folders: (string | undefined)[]): void {
     return absolute;
   });
   saveSettings({ uploadDirs: [...new Set([...loadConfig().uploadDirs, ...added])] });
+}
+
+/**
+ * Put the extension into its folder and say how to load it, which only the user can do. The first
+ * time the folder is also shown in the file manager, but not when a script runs the command.
+ * Throws when the files cannot be written.
+ */
+function placeExtension(): void {
+  const done = syncExtension();
+  console.log(`Extension: ${extensionDir}`);
+  console.log(
+    '  Once per browser profile: open chrome://extensions, turn on "Developer mode", click "Load unpacked" and choose this folder. Updates then need one click in the extension\'s popup.',
+  );
+  if (process.platform === 'darwin')
+    console.log('  To get to the folder in the file dialog, press Cmd+Shift+G and paste the path.');
+  if (done === 'created' && process.stdout.isTTY) showFolder(extensionDir);
 }
 
 /**
@@ -128,8 +147,9 @@ async function main(args: string[]): Promise<number | undefined> {
         return 1;
       }
       console.log(`Registered with: ${browsers.join(', ')}`);
+      placeExtension();
       console.log(
-        `Load the extension, then add this MCP server to your client: http://127.0.0.1:${loadConfig().port}/mcp`,
+        `Then add this MCP server to your client: http://127.0.0.1:${loadConfig().port}/mcp`,
       );
       console.log(
         readToken()

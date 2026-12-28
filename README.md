@@ -6,21 +6,21 @@ An MCP server that lets AI assistants work in the Chrome tabs you already have o
 
 - **Your tabs, as they are.** It uses the open tab that shows the page, with your sign-ins. If there is none, it opens one in the background. No tab groups, no stolen focus.
 - **Many steps per call.** The assistant writes a short script with Playwright's API: locate, act, wait, read, loop. One call replaces a dozen.
-- **Small.** Four tools, about 1,500 tokens of definitions. The extension is about 140 KB.
+- **Small.** Four tools, about 1,500 tokens of definitions. The extension is about 150 KB.
 - **Local.** Everything runs on your machine. The server listens on 127.0.0.1, refuses requests from web pages, and can require a token.
 
 ## Install
 
 You need Node.js 20 or later and Chrome 120 or later (or another Chromium browser).
 
-1. Install the bridge:
+1. Install the bridge. It brings the extension with it:
 
    ```bash
    npm install -g mcp-chrome-pro
    mcp-chrome-pro install
    ```
 
-2. Download `mcp-chrome-pro-extension-<version>.zip` from the [latest release](https://github.com/972579/mcp-chrome-pro/releases/latest) and unzip it. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder.
+2. Load the extension. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the folder `~/.mcp-chrome-pro/extension`. File dialogs hide this folder: on a Mac press ⌘⇧G and paste the path. Chrome leaves this step to you, once per browser profile.
 
 3. Add the server to your AI client:
 
@@ -31,6 +31,16 @@ You need Node.js 20 or later and Chrome 120 or later (or another Chromium browse
    Other clients: use the address `http://127.0.0.1:12307/mcp`, or the command `mcp-chrome-pro stdio` if they only support stdio.
 
 Click the extension's icon to see whether it is connected and to copy these settings. If something does not work, run `mcp-chrome-pro doctor`.
+
+### Updating
+
+Click the extension's icon. When there is a new version, press **Update**: this updates the bridge and the extension and reloads both. Leave Developer mode on, because Chrome disables the extension without it. Only you can start an update, an assistant cannot.
+
+- When you open the popup, it asks npm for the newest version, at most once a day. **Check for updates** asks again. It uses the registry your npm is set up for; nothing about you or your tabs is sent.
+- When the bridge cannot update itself, for example because npm needs administrator rights or you installed it with pnpm, the popup shows the commands to run instead.
+- **From 0.1.2 or earlier**, update by hand one last time: run the two commands of step 1, restart Chrome, and load the extension from the folder in step 2. It takes the place of the old one, and you can delete the folder you unzipped.
+
+Releases still contain the extension as a zip file. Loaded from there, it does not update.
 
 ## Tools
 

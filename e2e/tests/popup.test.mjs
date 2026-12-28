@@ -2,48 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { openPopup } from '../lib/popup.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
 const b = useBrowser(12423);
 
-/**
- * Open the popup's page in a tab, in English whatever the computer's language is.
- * @returns {Promise<{evaluate: (code: string) => Promise<any>, until: (code: string) => Promise<void>}>}
- *   `evaluate` runs an expression in the page like a click of the user would; `until` waits for one
- *   to become true.
- */
-async function openPopup() {
-  const { targetId } = await b.chrome.cdp('Target.createTarget', { url: 'about:blank' });
-  const attached = await b.chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
-  const cdp = (method, params) => b.chrome.cdp(method, params, attached.sessionId);
-  await cdp('Page.enable');
-  await cdp('Page.addScriptToEvaluateOnNewDocument', {
-    source: "if (globalThis.chrome?.i18n) chrome.i18n.getUILanguage = () => 'en-US'",
-  });
-  await cdp('Page.navigate', { url: `chrome-extension://${b.chrome.extensionId}/popup.html` });
-  const evaluate = async (expression) => {
-    const { result, exceptionDetails } = await cdp('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-      userGesture: true,
-    });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description);
-    return result.value;
-  };
-  const until = async (expression) => {
-    for (const end = Date.now() + 8000; Date.now() < end;) {
-      if (await evaluate(expression).catch(() => false)) return;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    assert.fail(`${expression}\n${await evaluate('document.body.innerText')}`);
-  };
-  return { evaluate, until };
-}
 const status = (text) => `document.getElementById('status').textContent === '${text}'`;
 
 test('the popup offers the settings of each client and copies them', async () => {
-  const popup = await openPopup();
+  const popup = await openPopup(b.chrome);
   await popup.until(status('Ready'));
   const address = `http://127.0.0.1:${b.port}/mcp`;
   await popup.evaluate(
@@ -69,7 +36,7 @@ test('the popup offers the settings of each client and copies them', async () =>
 });
 
 test('an open popup notices a lost bridge and connects again on request', async () => {
-  const popup = await openPopup();
+  const popup = await openPopup(b.chrome);
   await popup.until(status('Ready'));
   const folder = path.join(b.chrome.profile, 'NativeMessagingHosts');
   const [manifest] = fs.readdirSync(folder);

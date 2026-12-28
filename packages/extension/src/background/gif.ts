@@ -1,9 +1,10 @@
 /** Animated GIF recordings of a tab. */
 import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { askBridge } from './bridge-link';
-import { hold, release, send } from './debugger';
+import { hold, release } from './debugger';
 import { ToolError } from './errors';
 import { Recordings, type RecordingRun } from './recordings';
+import { captureImage } from './screenshot';
 
 export interface GifOptions {
   /** Frames per second, 1 to 10. */
@@ -50,12 +51,12 @@ export async function startGif(
   const capture = async () => {
     if (recording.capturing || recording.frames.length >= MAX_FRAMES) return;
     const at = Date.now();
-    recording.capturing = send(tabId, 'Page.captureScreenshot', {
+    recording.capturing = captureImage(tabId, {
       format: 'jpeg',
       quality: 70,
       optimizeForSpeed: true,
     })
-      .then(({ data }) => {
+      .then((data) => {
         // An unchanged page only makes the previous frame last longer.
         if (recording.frames.at(-1)?.data !== data) recording.frames.push({ data, at });
       })

@@ -2,6 +2,7 @@
 import type { Point } from '@mcp-chrome-pro/engine';
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
 import { read } from './actions';
+import { sleep } from './clock';
 import { hold, release, send, steady } from './debugger';
 import { runEngine, toPagePoint, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
@@ -40,6 +41,32 @@ const MAX_SIDE = 16_000;
 export const MAX_IMAGE_SIDE = 2500;
 /** Most images one screenshot turns into. */
 export const MAX_PARTS = 4;
+/** After this time without an image, Chrome is made to draw. An image normally takes 50ms. */
+const FRAME_LOST_MS = 250;
+
+/**
+ * Capture a tab, also one in the background. Chrome sends the image once a frame of the tab was
+ * shown, but the frame of a background tab only counts as shown when the window draws, too. A
+ * window without anything new to draw does not do that in headless Chrome on Linux, and the image
+ * never comes. A screencast makes the window draw, and neither the page nor its size notices.
+ * Asking for a second image would also help, but two that overlap leave the tab with a wrong size.
+ * @param tabId Tab whose connection the caller holds.
+ * @param params Parameters of `Page.captureScreenshot`.
+ * @returns The image in base64; rejects when Chrome refuses.
+ */
+export async function captureImage(tabId: number, params: object): Promise<string> {
+  const image = send<{ data: string }>(tabId, 'Page.captureScreenshot', params);
+  const quick = await Promise.race([image, sleep(FRAME_LOST_MS)]);
+  if (quick) return quick.data;
+  // Nobody looks at the frames of the screencast, so they are as small as possible.
+  const tiny = { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16 };
+  await send(tabId, 'Page.startScreencast', tiny).catch(() => undefined);
+  try {
+    return (await image).data;
+  } finally {
+    await send(tabId, 'Page.stopScreencast').catch(() => undefined);
+  }
+}
 
 /**
  * Divide an area into images that a model can read. Wide areas are scaled down, high ones cut into
@@ -136,7 +163,7 @@ export async function takeScreenshot(
     else if (clip) area = { ...clip, x: clip.x + viewport.pageX, y: clip.y + viewport.pageY };
     const format = options.type ?? 'jpeg';
     const capture = async (part: Area, scale: number): Promise<ImageContent> => {
-      const { data } = await send(tabId, 'Page.captureScreenshot', {
+      const data = await captureImage(tabId, {
         format,
         ...(format === 'jpeg' ? { quality: 80 } : {}),
         clip: { ...part, scale: scale / pixelRatio },

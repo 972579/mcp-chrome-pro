@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.output/
+.wxt/
+*.log
+*.pem
+.env
+.env.*
+!.env.example
+e2e/.tmp/
+.DS_Store
+packages/bridge/LICENSE
+packages/bridge/README.md
+packages/bridge/THIRD_PARTY_NOTICES.md
+release/
+benchmarks/

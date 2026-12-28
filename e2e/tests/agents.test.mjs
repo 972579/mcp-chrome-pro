@@ -1,0 +1,202 @@
+/** Several clients in one browser. Every test uses pages of its own, told apart by their query. */
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { test } from 'node:test';
+import { repoRoot } from '../lib/chrome.mjs';
+import { McpClient } from '../lib/mcp.mjs';
+import { useBrowser } from '../lib/setup.mjs';
+
+const page = `<title>Page</title><input id=a><input id=b><button id=go onclick="log.push(a.value+'/'+b.value)">Go</button><button id=late disabled onclick="log.push('late')">Late</button><script>window.log=[]</script>`;
+const b = useBrowser(12424, {
+  ...Object.fromEntries(
+    ['same', 'query', 'shared', 'leftover', 'gone', 'back', 'stdio', 'read'].map((name) => [
+      `/${name}`,
+      page,
+    ]),
+  ),
+  '/export': '<title>Export</title><a id=get download>Export</a>',
+  // The first client's file takes longer to start, so without turns it would get the other one.
+  '/file': (url, _request, response) => {
+    const name = url.searchParams.get('name');
+    const send = () => {
+      response.setHeader('content-disposition', `attachment; filename="${name}.txt"`);
+      response.end(name);
+    };
+    setTimeout(send, name === 'first' ? 300 : 0);
+  },
+});
+
+const agent = () => new McpClient(b.port).connect();
+const tabIn = (text) => Number(/\[tab (\d+)\]/.exec(text)[1]);
+/** Open a page as one client. @returns {Promise<{tab: number, text: string}>} */
+const open = async (client, address, more) => {
+  const url = b.site.origin + address;
+  const { text } = await client.call('tabs', { action: 'open', url, ...more });
+  return { tab: tabIn(text), text };
+};
+/** Script that submits a name ten times and returns everything the page received. */
+const submit = (name) => `for (let i = 0; i < 10; i++) {
+    await page.fill('#a', '${name}'); await page.fill('#b', '${name}'); await page.click('#go');
+  }
+  return await page.evaluate(() => log)`;
+
+test('clients that ask for the same page get a tab each', async () => {
+  const [one, two] = await Promise.all([agent(), agent()]);
+  const url = `${b.site.origin}/same`;
+  const results = await Promise.all([
+    one.run(submit('one'), { url }),
+    two.run(submit('two'), { url }),
+  ]);
+  assert.deepEqual(results, [Array(10).fill('one/one'), Array(10).fill('two/two')]);
+  // Each one comes back to its own tab, and a third client is told why it gets a new one.
+  assert.deepEqual(await one.run('return await page.evaluate(() => log[0])', { url }), 'one/one');
+  const { text } = await open(await agent(), '/same');
+  assert.match(text, /\(opened\)\nNote: .*another client is using tab \d+/);
+});
+
+test('a tab in use is not navigated to another query', async () => {
+  const [one, two] = [await agent(), await agent()];
+  await one.run("await page.fill('#a', 'draft')", { url: `${b.site.origin}/query?id=1` });
+  const other = await open(two, '/query?id=2');
+  assert.match(other.text, /\(opened\)/);
+  assert.equal(
+    await one.run("return new URL(page.url()).search + await page.inputValue('#a')"),
+    '?id=1draft',
+  );
+  // For the client itself nothing changes: its own tab is navigated.
+  const { tab, text } = await open(two, '/query?id=3');
+  assert.equal(tab, other.tab);
+  assert.match(text, /\(navigated\)/);
+});
+
+test('scripts on a shared tab run one after another', async () => {
+  const [one, two] = [await agent(), await agent()];
+  const { tab } = await open(one, '/shared');
+  await Promise.all([one.run(submit('one'), { tab }), two.run(submit('two'), { tab })]);
+  const log = await one.run('return await page.evaluate(() => log)', { tab });
+  assert.equal(log.length, 20);
+  assert.deepEqual([...new Set(log)].sort(), ['one/one', 'two/two']);
+  assert.equal(log.lastIndexOf(log[0]), 9, `interleaved: ${log.join(' ')}`);
+});
+
+test('reading a tab does not wait for the script of another client', async () => {
+  const [one, two] = [await agent(), await agent()];
+  const { tab } = await open(one, '/read');
+  const script = one.run("await page.waitForTimeout(1500); return 'done'", { tab });
+  const started = Date.now();
+  const { text } = await two.call('snapshot', { tab });
+  assert.match(text, /button "Go"/);
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(await script, 'done');
+});
+
+test('a step that a script did not wait for cannot act in the next script', async () => {
+  const [one, two] = [await agent(), await agent()];
+  const { tab } = await open(one, '/leftover');
+  await one.run("page.click('#late', { timeout: 5000 }).catch(() => {}); return 1", { tab });
+  const code = `await page.evaluate(() => void (late.disabled = false)); await page.waitForTimeout(300);
+    return await page.evaluate(() => log)`;
+  assert.deepEqual(await two.run(code, { tab }), []);
+});
+
+test('a client that disconnects frees its tab at once', async () => {
+  const [one, two] = [await agent(), await agent()];
+  const { tab } = await open(one, '/gone');
+  const abandoned = one.call('run', { tab, code: 'await page.waitForTimeout(20000)' });
+  abandoned.catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const started = Date.now();
+  const next = two.run('return page.id', { tab });
+  await one.close();
+  assert.equal(await next, tab);
+  assert.ok(Date.now() - started < 5000);
+  await two.close();
+  assert.equal((await open(await agent(), '/gone')).tab, tab);
+});
+
+test('a new conversation gets the tab back two minutes after the last step', async () => {
+  const { tab } = await open(await agent(), '/back');
+  const { targetInfos } = await b.chrome.cdp('Target.getTargets');
+  const worker = targetInfos.find(
+    (t) => t.type === 'service_worker' && t.url.includes(b.chrome.extensionId),
+  );
+  const { sessionId } = await b.chrome.cdp('Target.attachToTarget', {
+    targetId: worker.targetId,
+    flatten: true,
+  });
+  const inWorker = (expression) => b.chrome.cdp('Runtime.evaluate', { expression }, sessionId);
+  await inWorker('globalThis.realNow = Date.now; Date.now = () => realNow() + 121000');
+  try {
+    // The first client never said goodbye.
+    const { tab: again, text } = await open(await agent(), '/back');
+    assert.equal(again, tab);
+    assert.match(text, /\(reused\)/);
+  } finally {
+    await inWorker('Date.now = realNow');
+  }
+});
+
+test('a stdio client frees its tab when it exits', async () => {
+  const child = spawn(
+    process.execPath,
+    [path.join(repoRoot, 'packages/bridge/dist/cli.js'), 'stdio'],
+    {
+      env: { ...process.env, MCP_CHROME_PRO_PORT: String(b.port) },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    },
+  );
+  const answer = new Promise((resolve) => {
+    let output = '';
+    child.stdout.on('data', (data) => {
+      output += data;
+      const line = output.split('\n').find((text) => text.includes('"id":2'));
+      if (line) resolve(JSON.parse(line).result.content[0].text);
+    });
+  });
+  const send = (message) =>
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  const clientInfo = { name: 'e2e', version: '0' };
+  send({
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo },
+  });
+  send({ method: 'notifications/initialized' });
+  const url = `${b.site.origin}/stdio`;
+  send({
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'tabs', arguments: { action: 'open', url } },
+  });
+  const tab = tabIn(await answer);
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.stdin.end();
+  await exited;
+  assert.equal((await open(await agent(), '/stdio')).tab, tab);
+});
+
+test('downloads that start at the same time are not mixed up', async () => {
+  const [one, two] = [await agent(), await agent()];
+  const download = (name) => `await page.evaluate(() => void (get.href = '/file?name=${name}'));
+    return (await page.waitForDownload(() => page.click('#get'))).url.split('=').pop()`;
+  const tabs = [
+    (await open(one, '/export', { newTab: true })).tab,
+    (await open(two, '/export', { newTab: true })).tab,
+  ];
+  const got = await Promise.all([
+    one.run(download('first'), { tab: tabs[0] }),
+    two.run(download('second'), { tab: tabs[1] }),
+  ]);
+  assert.deepEqual(got, ['first', 'second']);
+  // A step that fails gives up its turn at once, and one script can start two downloads.
+  const both = `await page.waitForDownload(() => page.click('#none', { timeout: 100 })).catch(() => {});
+    const get = (name) => page.waitForDownload(async () => {
+      await page.evaluate((n) => void (document.getElementById('get').href = '/file?name=' + n), name);
+      await page.click('#get');
+    });
+    return (await Promise.all([get('first'), get('third')])).map((file) => file.url.split('=').pop())`;
+  const started = Date.now();
+  assert.deepEqual(await one.run(both, { tab: tabs[0] }), ['first', 'third']);
+  assert.ok(Date.now() - started < 5000);
+});

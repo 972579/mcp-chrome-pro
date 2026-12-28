@@ -1,0 +1,9 @@
+pnpm-lock.yaml
+packages/engine/vendor/
+packages/extension/public/
+packages/bridge/README.md
+**/THIRD_PARTY_NOTICES.md
+.output/
+.wxt/
+dist/
+release/

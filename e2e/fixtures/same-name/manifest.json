@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "MCP Chrome Pro",
+  "version": "1",
+  "permissions": ["debugger", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "copy.js"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "name": "mcp-chrome-pro",
+  "version": "0.1.0",
+  "description": "MCP server that works in the Chrome tabs you already have open",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "mcp-chrome-pro": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/972579/mcp-chrome-pro.git",
+    "directory": "packages/bridge"
+  },
+  "homepage": "https://github.com/972579/mcp-chrome-pro#readme",
+  "bugs": {
+    "url": "https://github.com/972579/mcp-chrome-pro/issues"
+  },
+  "keywords": [
+    "mcp",
+    "chrome",
+    "browser",
+    "automation",
+    "playwright"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "devDependencies": {
+    "@mcp-chrome-pro/protocol": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@paulirish/trace_engine": "0.0.72",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0"
+  }
+}

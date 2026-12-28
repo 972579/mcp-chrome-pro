@@ -1,0 +1,310 @@
+/**
+ * Shared chrome.debugger connections.
+ *
+ * Attaching shows Chrome's "is debugging this browser" bar and costs a round trip, so one
+ * connection per tab is shared by all users and kept for a few seconds after the last one.
+ */
+import { sleep } from './clock';
+import { DebuggerUnavailableError, messageOf } from './errors';
+
+const PROTOCOL_VERSION = '1.3';
+/**
+ * How long an unused connection stays attached. Long enough for the model to decide on the next
+ * step, because every new attach makes the debugging bar slide in and moves the page.
+ */
+const LINGER_MS = 10_000;
+/** How long Chrome keeps the bar after a detach. */
+const BAR_LINGER_MS = 4500;
+/** Until when the bar of this extension is certainly up; Infinity while something is attached. */
+let barUntil = 0;
+/**
+ * Chrome shows one debugging bar per extension name. While the bar of another extension with the
+ * same name is up, for example of a second copy of this one, Chrome accepts an attach but drops it
+ * at once, without an error or an event. The bar disappears five seconds after its detach.
+ */
+const SAME_NAME_BAR_MS = 6000;
+const RETRY_MS = 250;
+/** Do not wait again when the other copy turned out to keep its connection. */
+const REFUSED_MEMORY_MS = 20_000;
+let refusedAt = 0;
+
+type EventHandler = (method: string, params: any, sessionId?: string) => void;
+
+interface Connection {
+  ready: Promise<void>;
+  holders: Map<string, number>;
+  handlers: Set<EventHandler>;
+  detachTimer?: ReturnType<typeof setTimeout>;
+  /** The bar appeared with this connection, so the page is still moving when it is first used. */
+  cold: boolean;
+  /** Set once the page was told that it is focused. */
+  activated?: Promise<unknown>;
+  /** Pending while the bar may still be moving the page, see `steady`. */
+  moving?: Promise<void>;
+}
+
+const connections = new Map<number, Connection>();
+/**
+ * Whether any debugger is attached to a tab.
+ * @param tabId Tab to check.
+ */
+async function isDebugged(tabId: number): Promise<boolean> {
+  const targets = await chrome.debugger.getTargets();
+  return targets.some((target) => target.tabId === tabId && target.attached);
+}
+
+/**
+ * Attach to a tab and make sure that the connection works. The page does not notice this; see
+ * `activate` for what it can notice.
+ * @param tabId Tab to attach to.
+ * @returns Resolves when commands can be sent; rejects with DebuggerUnavailableError.
+ */
+async function connect(tabId: number): Promise<void> {
+  const patience = Date.now() - refusedAt < REFUSED_MEMORY_MS ? 0 : SAME_NAME_BAR_MS;
+  const deadline = Date.now() + patience;
+  for (let dropped = false; ;) {
+    try {
+      await chrome.debugger.attach({ tabId }, PROTOCOL_VERSION);
+      // Needed for dialogs, and the first command shows whether Chrome kept the connection.
+      await chrome.debugger.sendCommand({ tabId }, 'Page.enable');
+      refusedAt = 0;
+      return;
+    } catch (error) {
+      const message = messageOf(error);
+      const refused = /already attached/i.test(message);
+      if (!refused && !/is not attached/i.test(message)) {
+        throw new DebuggerUnavailableError(`Chrome does not allow debugging this tab: ${message}`);
+      }
+      await chrome.debugger.detach({ tabId }).catch(() => undefined);
+      // The message is the same when Chrome still counts our own dropped connection.
+      if (refused && (await isDebugged(tabId))) {
+        throw new DebuggerUnavailableError(
+          'Another tool (for example Playwriter) is debugging this tab. Stop it there first, or use another tab.',
+        );
+      }
+    }
+    if (Date.now() >= deadline) {
+      refusedAt = Date.now();
+      throw new DebuggerUnavailableError(
+        'Chrome dropped the debugger connection, because another copy of this extension is using it. Disable the other copy in chrome://extensions.',
+      );
+    }
+    await sleep(RETRY_MS);
+  }
+}
+
+/**
+ * Hold a debugger connection for a tab. Every call needs a matching `release`.
+ * @param tabId Tab to attach to.
+ * @param holder Name of the user, e.g. `run` or `network`.
+ * @returns Resolves when attached; rejects with DebuggerUnavailableError.
+ */
+export async function hold(tabId: number, holder: string): Promise<void> {
+  let connection = connections.get(tabId);
+  if (!connection) {
+    connection = {
+      ready: connect(tabId),
+      holders: new Map(),
+      handlers: new Set(),
+      cold: !connections.size && Date.now() > barUntil,
+    };
+    connections.set(tabId, connection);
+  }
+  clearTimeout(connection.detachTimer);
+  connection.holders.set(holder, (connection.holders.get(holder) ?? 0) + 1);
+  try {
+    await connection.ready;
+  } catch (error) {
+    if (connections.get(tabId) === connection) connections.delete(tabId);
+    throw error;
+  }
+}
+
+/**
+ * Give up one hold. The connection closes a few seconds after the last one is gone.
+ * @param tabId Tab the hold belongs to.
+ * @param holder Name used in `hold`.
+ */
+export function release(tabId: number, holder: string): void {
+  const connection = connections.get(tabId);
+  if (!connection) return;
+  const count = (connection.holders.get(holder) ?? 0) - 1;
+  if (count > 0) connection.holders.set(holder, count);
+  else connection.holders.delete(holder);
+  if (connection.holders.size) return;
+  clearTimeout(connection.detachTimer);
+  connection.detachTimer = setTimeout(() => {
+    if (connection.holders.size || connections.get(tabId) !== connection) return;
+    connections.delete(tabId);
+    barUntil = Date.now() + BAR_LINGER_MS;
+    chrome.debugger.detach({ tabId }).catch(() => undefined);
+  }, LINGER_MS);
+}
+
+/**
+ * Runs in the page: wait until its size has stopped changing. The debugging bar takes about 170ms
+ * to slide in above the visible tab and shrinks the page step by step; positions measured
+ * meanwhile are outdated by the time a click arrives.
+ * @returns Resolves after 100ms without a change, or after one second.
+ */
+function steadyViewport(): Promise<void> {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    let size = '';
+    let since = start;
+    let frames = 0;
+    const check = () => {
+      const now = performance.now();
+      const current = `${innerWidth}x${innerHeight}`;
+      if (current !== size) {
+        size = current;
+        since = now;
+        frames = 0;
+      } else frames += 1;
+      // Counting frames as well keeps a page that was busy for a while from passing at once.
+      if ((now - since >= 100 && frames >= 4) || now - start > 1000) resolve();
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
+}
+
+/** How often to look again when a navigation interrupts the look at the page's size. */
+const STEADY_ATTEMPTS = 5;
+
+/**
+ * Watch a tab until the debugging bar has stopped moving its page. Tabs in the background are not
+ * moved, because the bar belongs to the visible one.
+ * @param tabId Attached tab.
+ * @returns Resolves when the page is at rest, or cannot be watched; never rejects.
+ */
+async function barSettled(tabId: number): Promise<void> {
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (!tab?.active) return;
+  for (let attempt = 0; attempt < STEADY_ATTEMPTS; attempt += 1) {
+    // A navigation ends the evaluation with an error, while the bar goes on moving the new page.
+    const watched = await chrome.debugger
+      .sendCommand({ tabId }, 'Runtime.evaluate', {
+        expression: `(${steadyViewport})()`,
+        awaitPromise: true,
+      })
+      .then(
+        () => true,
+        () => false,
+      );
+    if (watched) return;
+    await sleep(50);
+  }
+}
+
+/**
+ * Wait until the debugging bar has stopped moving the page. Needed before positions are measured or
+ * used without a check of what the input hit; clicks have such a check and do not wait. Only the
+ * first action on a tab makes the page move, so before one there is nothing to wait for.
+ * @param tabId Tab whose connection the caller holds.
+ * @returns True when it had to wait, so that positions measured before are outdated.
+ */
+export async function steady(tabId: number): Promise<boolean> {
+  const moving = connections.get(tabId)?.moving;
+  if (!moving) return false;
+  await moving;
+  return true;
+}
+
+/**
+ * Make a background tab behave as if the user were looking at it, so its timers and animation
+ * frames run at full speed and it accepts keyboard input. The page receives focus and visibility
+ * events, to which it may react (a focused dropdown can open, for example), so this is only for
+ * steps that act or wait, never for reading. On a new connection it also starts to watch the
+ * debugging bar, without waiting for it; see `steady`.
+ * @param tabId Tab whose connection the caller holds; nothing happens without a connection.
+ */
+export async function activate(tabId: number): Promise<void> {
+  const connection = connections.get(tabId);
+  if (!connection) return;
+  await connection.ready;
+  if (!connection.activated) {
+    connection.activated = chrome.debugger.sendCommand(
+      { tabId },
+      'Emulation.setFocusEmulationEnabled',
+      { enabled: true },
+    );
+    if (connection.cold) {
+      connection.moving = barSettled(tabId).then(() => {
+        connection.moving = undefined;
+      });
+    }
+  }
+  await connection.activated;
+}
+
+/**
+ * Send a protocol command, attaching for the duration of the call when nobody holds the tab.
+ * @param tabId Target tab.
+ * @param method Protocol method.
+ * @param params Method parameters.
+ * @param sessionId Child session for out-of-process iframes.
+ * @returns The command's result.
+ */
+export async function send<T = any>(
+  tabId: number,
+  method: string,
+  params?: object,
+  sessionId?: string,
+): Promise<T> {
+  const connection = connections.get(tabId);
+  if (connection?.holders.size) {
+    await connection.ready;
+    return (await chrome.debugger.sendCommand(
+      { tabId, sessionId } as any,
+      method,
+      params as any,
+    )) as T;
+  }
+  await hold(tabId, 'command');
+  try {
+    return (await chrome.debugger.sendCommand(
+      { tabId, sessionId } as any,
+      method,
+      params as any,
+    )) as T;
+  } finally {
+    release(tabId, 'command');
+  }
+}
+
+/**
+ * Listen to protocol events of a tab. The caller must hold the connection.
+ * @param tabId Tab to listen to.
+ * @param handler Receives every event of the tab, child sessions included.
+ * @returns Function that stops listening.
+ */
+export function listen(tabId: number, handler: EventHandler): () => void {
+  const connection = connections.get(tabId);
+  connection?.handlers.add(handler);
+  return () => connection?.handlers.delete(handler);
+}
+
+/**
+ * Whether a tab currently has a connection.
+ * @param tabId Tab to check.
+ * @returns True while attached or attaching.
+ */
+export function isAttached(tabId: number): boolean {
+  return connections.has(tabId);
+}
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (source.tabId === undefined) return;
+  const handlers = connections.get(source.tabId)?.handlers;
+  handlers?.forEach((handler) =>
+    handler(method, params, (source as { sessionId?: string }).sessionId),
+  );
+});
+
+// The user pressed "Cancel" on the bar, the tab closed, or another client took over.
+chrome.debugger.onDetach.addListener((source) => {
+  if (source.tabId !== undefined && !(source as { sessionId?: string }).sessionId) {
+    connections.delete(source.tabId);
+  }
+});

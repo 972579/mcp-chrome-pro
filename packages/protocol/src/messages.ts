@@ -1,0 +1,153 @@
+/** Messages exchanged between the bridge process and the extension over native messaging. */
+
+export interface TextContent {
+  type: 'text';
+  text: string;
+}
+
+export interface ImageContent {
+  type: 'image';
+  data: string;
+  mimeType: string;
+}
+
+/** MCP tool result produced by the extension and passed through the bridge unchanged. */
+export interface ToolResult {
+  content: (TextContent | ImageContent)[];
+  isError?: boolean;
+}
+
+/** One tool call, tagged with the MCP session that made it. */
+export interface ToolCall {
+  session: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+/** Requests the bridge sends to the extension. */
+export interface ExtensionRequests {
+  tool: { params: ToolCall; result: ToolResult };
+  /** An MCP session ended; its sandbox and state can be dropped. */
+  sessionClosed: { params: { session: string }; result: null };
+}
+
+/** Requests the extension sends to the bridge. */
+export interface BridgeRequests {
+  /** Write bytes to a file in the bridge's temp folder or the given directory. */
+  saveFile: {
+    params: { name: string; base64: string; directory?: string };
+    result: { path: string };
+  };
+  /** Download a public URL to a temp file so it can be used as an upload. */
+  fetchFile: { params: { url: string; name?: string }; result: { path: string } };
+  /** Resolve and check a local path before Chrome is told to upload it. */
+  checkFile: { params: { path: string }; result: { path: string } };
+  /** Summarize a saved performance trace. */
+  analyzeTrace: { params: { path: string; insight?: string }; result: { text: string } };
+}
+
+/** Bridge state shown in the extension popup. */
+export interface BridgeStatus {
+  version: string;
+  port: number;
+  listening: boolean;
+  error?: string;
+}
+
+export type WireMessage =
+  | { kind: 'request'; id: number; method: string; params: unknown }
+  | { kind: 'response'; id: number; result?: unknown; error?: string }
+  | { kind: 'status'; status: BridgeStatus }
+  | { kind: 'hello'; version: string };
+
+type Methods = Record<string, { params: unknown; result: unknown }>;
+
+/**
+ * Request/response matching on top of a one-way message channel, used by both ends.
+ * `Out` are the requests this side sends.
+ */
+export class RpcPeer<Out extends Methods> {
+  private nextId = 0;
+  private pending = new Map<
+    number,
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  /**
+   * @param send Delivers one message to the other side.
+   * @param handlers Implementations for requests coming from the other side, by method name.
+   */
+  constructor(
+    private readonly send: (message: WireMessage) => void,
+    private readonly handlers: Record<string, (params: never) => Promise<unknown>>,
+  ) {}
+
+  /**
+   * Send a request and wait for its response.
+   * @param method Method name.
+   * @param params Method parameters.
+   * @param timeoutMs Time after which the promise rejects.
+   * @returns The other side's result; rejects with its error message, on timeout or on close.
+   */
+  request<M extends keyof Out & string>(
+    method: M,
+    params: Out[M]['params'],
+    timeoutMs: number,
+  ): Promise<Out[M]['result']> {
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.send({ kind: 'request', id, method, params });
+    });
+  }
+
+  /**
+   * Handle a request or response from the other side; other message kinds are ignored.
+   * @param message Message received from the channel.
+   */
+  receive(message: WireMessage): void {
+    if (message.kind === 'response') {
+      const entry = this.pending.get(message.id);
+      if (!entry) return;
+      this.pending.delete(message.id);
+      clearTimeout(entry.timer);
+      if (message.error !== undefined) entry.reject(new Error(message.error));
+      else entry.resolve(message.result);
+    } else if (message.kind === 'request') {
+      const { id, method, params } = message;
+      const handler = this.handlers[method];
+      const run = handler
+        ? handler(params as never)
+        : Promise.reject(new Error(`Unknown method ${method}`));
+      run.then(
+        (result) => this.send({ kind: 'response', id, result: result ?? null }),
+        (error: unknown) =>
+          this.send({
+            kind: 'response',
+            id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
+    }
+  }
+
+  /**
+   * Reject every waiting request because the channel is gone.
+   * @param reason Error message for the callers.
+   */
+  close(reason: string): void {
+    for (const { reject, timer } of this.pending.values()) {
+      clearTimeout(timer);
+      reject(new Error(reason));
+    }
+    this.pending.clear();
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Other debugger",
+  "version": "1",
+  "permissions": ["debugger", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "worker.js" }
+}

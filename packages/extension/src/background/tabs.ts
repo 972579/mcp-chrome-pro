@@ -1,0 +1,274 @@
+/** Choosing which tab a call works on. */
+import { ToolError } from './errors';
+import { mark, waitForNavigation } from './navigation';
+import { endUses, noteUse, whoUses } from './tab-use';
+
+export type TabSpec = number | string | undefined;
+
+/** The parts of a tab that matter for choosing one. */
+export interface TabInfo {
+  id?: number;
+  url?: string;
+  title?: string;
+  active?: boolean;
+  lastAccessed?: number;
+}
+
+/**
+ * Parse an address the way people write it.
+ * @param input Address, with or without a scheme.
+ * @returns The parsed URL; throws a readable error for anything else.
+ */
+export function parseUrl(input: string): URL {
+  const text = input.trim();
+  const local = /^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[\da-f:]+\])(:\d+)?([/?#]|$)/i.test(text);
+  const hasScheme =
+    /^[a-z][a-z\d+.-]*:/i.test(text) && !local && !/^[^/:]+:\d+([/?#]|$)/.test(text);
+  try {
+    return new URL(hasScheme ? text : `${local ? 'http' : 'https'}://${text}`);
+  } catch {
+    throw new ToolError(`Not a valid URL: ${input}`);
+  }
+}
+
+/**
+ * What makes an address a page of its own: site, path and, in apps that route with the fragment
+ * (`#/orders`, `#!/orders`), the route. Query strings and plain anchors are not part of it.
+ * @param url Parsed address.
+ * @returns Key that is equal for addresses of the same page.
+ */
+export function pageKey(url: URL): string {
+  const trim = (path: string) => path.replace(/\/+$/, '');
+  const route = /^#!?(\/[^?]*)/.exec(url.hash)?.[1] ?? '';
+  return `${url.origin}${trim(url.pathname)}#${trim(route)}`;
+}
+
+/**
+ * Pick an open tab for a URL: the same address first, then the same page with another query or
+ * anchor. Among equals the most recently used tab wins.
+ * @param tabs Open tabs.
+ * @param target Wanted address.
+ * @returns The tab and whether its address already matches, or undefined.
+ */
+export function matchTab<T extends TabInfo>(
+  tabs: T[],
+  target: URL,
+): { tab: T; exact: boolean } | undefined {
+  const parsed = tabs.flatMap((tab) => {
+    try {
+      return tab.url ? [{ tab, url: new URL(tab.url) }] : [];
+    } catch {
+      return [];
+    }
+  });
+  const recent = (a: { tab: T }, b: { tab: T }) =>
+    (b.tab.lastAccessed ?? 0) - (a.tab.lastAccessed ?? 0);
+  const samePage = parsed.filter(({ url }) => pageKey(url) === pageKey(target)).sort(recent);
+  const exact = samePage.find(
+    ({ url }) => url.search === target.search && url.hash === target.hash,
+  );
+  if (exact) return { tab: exact.tab, exact: true };
+  return samePage[0] && { tab: samePage[0].tab, exact: false };
+}
+
+/**
+ * Pick an open tab from a user's description.
+ * @param tabs Open tabs.
+ * @param text Part of a URL or title; case is ignored.
+ * @param isTaken Tells which tabs another client is using. They are chosen only when no other tab
+ *   matches.
+ * @returns The match; throws when there is none or when it is ambiguous.
+ */
+export function findTab<T extends TabInfo>(
+  tabs: T[],
+  text: string,
+  isTaken: (tab: T) => boolean = () => false,
+): T {
+  const needle = text.trim().toLowerCase();
+  const all = tabs.filter(
+    (tab) => tab.url?.toLowerCase().includes(needle) || tab.title?.toLowerCase().includes(needle),
+  );
+  const free = all.filter((tab) => !isTaken(tab));
+  const matches = free.length ? free : all;
+  if (matches.length === 1) return matches[0];
+  const active = matches.find((tab) => tab.active);
+  if (active) return active;
+  if (!matches.length)
+    throw new ToolError(`No open tab matches "${text}". Use the tabs tool to list them.`);
+  const list = matches
+    .slice(0, 5)
+    .map((tab) => `${tab.id}: ${tab.title} (${tab.url})`)
+    .join('\n');
+  throw new ToolError(`"${text}" matches ${matches.length} tabs, pass an id:\n${list}`);
+}
+
+/**
+ * Get a tab that must exist. A closed tab is an error; another tab is never used instead.
+ * @param tabId Tab id.
+ * @returns The tab.
+ */
+export async function requireTab(tabId: number): Promise<chrome.tabs.Tab & { id: number }> {
+  try {
+    return (await chrome.tabs.get(tabId)) as chrome.tabs.Tab & { id: number };
+  } catch {
+    throw new ToolError(`Tab ${tabId} is closed. Pass tab: "active", another tab id, or a url.`);
+  }
+}
+
+/**
+ * The tab the user is looking at.
+ * @returns Active tab of the window used last.
+ */
+export async function activeTab(): Promise<chrome.tabs.Tab & { id: number }> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const fallback = tab ?? (await chrome.tabs.query({ active: true })).at(0);
+  if (fallback?.id === undefined) throw new ToolError('No tab is open. Pass a url to open one.');
+  return fallback as chrome.tabs.Tab & { id: number };
+}
+
+/** Tabs opened by us that have not finished their first navigation, by session and address. */
+const opening = new Map<string, Promise<number>>();
+
+/**
+ * Open a tab in the background and wait until its document can be used. The tab belongs to the
+ * session from the start, so no other client picks it while it loads.
+ * @param session MCP session id.
+ * @param url Address to open.
+ * @param timeoutMs Time limit for loading.
+ * @returns Id of the new tab.
+ */
+async function createTab(session: string, url: URL, timeoutMs: number): Promise<number> {
+  const since = mark();
+  const [window] = (await chrome.windows.getAll({ windowTypes: ['normal'] })).sort(
+    (a, b) => Number(b.focused) - Number(a.focused),
+  );
+  const tab = window
+    ? await chrome.tabs.create({ url: url.href, active: false, windowId: window.id })
+    : (await chrome.windows.create({ url: url.href, focused: false }))!.tabs![0];
+  noteUse(session, tab.id!);
+  await waitForNavigation(tab.id!, since, 'domcontentloaded', timeoutMs);
+  return tab.id!;
+}
+
+/** Result of `openUrl`. */
+export interface OpenedTab {
+  tabId: number;
+  how: 'reused' | 'navigated' | 'opened';
+  /** Tells the client that the page is open elsewhere, too, but in use by another client. */
+  note?: string;
+}
+
+/**
+ * Get a tab showing a URL: reuse an open one, navigate one that shows the same page with another
+ * query, or open a new tab in the background. Tabs that another client is using are left alone,
+ * except that a tab both clients use already is reused when its address matches. The chosen tab
+ * becomes the session's.
+ * @param session MCP session id.
+ * @param input Address.
+ * @param options `newTab` skips reuse; `timeoutMs` limits the loading.
+ * @returns Tab id and what was done.
+ */
+export async function openUrl(
+  session: string,
+  input: string,
+  options: { newTab?: boolean; timeoutMs?: number } = {},
+): Promise<OpenedTab> {
+  const url = parseUrl(input);
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const key = `${session} ${url.href}`;
+  let note: string | undefined;
+  if (!options.newTab) {
+    const pending = opening.get(key);
+    if (pending) return { tabId: await pending, how: 'reused' };
+    const tabs = await chrome.tabs.query({});
+    // Nothing may be awaited between looking at who uses a tab and taking it.
+    const usable = tabs.filter((tab) => {
+      const { own, others } = whoUses(session, tab.id!);
+      return own || !others;
+    });
+    const same = matchTab(usable, url);
+    if (same?.exact) {
+      noteUse(session, same.tab.id!);
+      return { tabId: same.tab.id!, how: 'reused' };
+    }
+    const unshared = usable.filter((tab) => !whoUses(session, tab.id!).others);
+    const match = matchTab(unshared, url);
+    if (match) {
+      noteUse(session, match.tab.id!);
+      const since = mark();
+      await chrome.tabs.update(match.tab.id!, { url: url.href });
+      await waitForNavigation(match.tab.id!, since, 'domcontentloaded', timeoutMs);
+      return { tabId: match.tab.id!, how: 'navigated' };
+    }
+    const taken = matchTab(tabs, url);
+    if (taken) {
+      note = `Note: this is a new tab, because another client is using tab ${taken.tab.id}, which shows the same page.`;
+    }
+  }
+  const created = createTab(session, url, timeoutMs);
+  if (!options.newTab) opening.set(key, created);
+  try {
+    return { tabId: await created, how: 'opened', note };
+  } finally {
+    opening.delete(key);
+  }
+}
+
+/** Tab each MCP session worked on last. */
+const sessionTabs = new Map<string, number>();
+
+/**
+ * Remember the tab a session works on, and keep other clients from being given it for a while.
+ * @param session MCP session id.
+ * @param tabId Tab id.
+ */
+export function rememberTab(session: string, tabId: number): void {
+  sessionTabs.set(session, tabId);
+  noteUse(session, tabId);
+}
+
+/**
+ * Forget a session that ended. Its tabs stay open and are free for other clients at once.
+ * @param session MCP session id.
+ */
+export function forgetSession(session: string): void {
+  sessionTabs.delete(session);
+  endUses(session);
+}
+
+/**
+ * Find the tab for a tool call and make it the session's current one. A tab that the call names is
+ * used even when another client works on it, too.
+ * @param session MCP session id.
+ * @param spec Tab id, "active", or part of a URL or title.
+ * @param url Address to show; used when no tab is given.
+ * @returns The tab, with a note for the client when it got another one than it may expect.
+ */
+export async function resolveTab(
+  session: string,
+  spec: TabSpec,
+  url?: string,
+): Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }> {
+  let tab: chrome.tabs.Tab & { id: number };
+  let note: string | undefined;
+  const numeric = typeof spec === 'string' && /^\d+$/.test(spec) ? Number(spec) : spec;
+  if (typeof numeric === 'number') tab = await requireTab(numeric);
+  else if (typeof numeric === 'string' && /^(active|current)$/i.test(numeric.trim()))
+    tab = await activeTab();
+  else if (numeric) {
+    const isTaken = ({ id }: chrome.tabs.Tab) => {
+      const { own, others } = whoUses(session, id!);
+      return others && !own;
+    };
+    tab = findTab(await chrome.tabs.query({}), numeric, isTaken) as typeof tab;
+  } else if (url) {
+    const opened = await openUrl(session, url);
+    tab = await requireTab(opened.tabId);
+    note = opened.note;
+  } else {
+    const last = sessionTabs.get(session);
+    tab = last === undefined ? await activeTab() : await requireTab(last);
+  }
+  rememberTab(session, tab.id);
+  return { tab, note };
+}

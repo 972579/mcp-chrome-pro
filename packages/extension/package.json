@@ -1,0 +1,23 @@
+{
+  "name": "@mcp-chrome-pro/extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "node scripts/prepare.mjs && wxt",
+    "build": "node scripts/prepare.mjs && wxt build",
+    "zip": "node scripts/prepare.mjs && wxt zip",
+    "typecheck": "wxt prepare && tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@mcp-chrome-pro/engine": "workspace:*",
+    "@mcp-chrome-pro/protocol": "workspace:*",
+    "gifenc": "^1.0.3"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.0",
+    "esbuild": "^0.25.0",
+    "wxt": "^0.20.11"
+  }
+}

@@ -1,0 +1,122 @@
+/** MCP tool definitions. Kept short on purpose: clients may load them into every request. */
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: { type: 'object'; properties: Record<string, object>; required?: string[] };
+  annotations?: Record<string, boolean | string>;
+}
+
+/** Time limits of scripts. `queueMs` is how long one may wait for another client's script first. */
+export const RUN_LIMITS = { defaultMs: 30_000, maxMs: 300_000, queueMs: 20_000 } as const;
+
+const TAB = {
+  type: ['number', 'string'],
+  description:
+    'Tab id, "active" for the tab the user is looking at, or part of an open tab\'s URL or title. Default: the tab this session used last, else the active tab.',
+};
+const URL_PROPERTY = {
+  type: 'string',
+  description: 'Use the open tab showing this URL; opened in the background only if there is none.',
+};
+
+const RUN_DESCRIPTION = `Run JavaScript that drives the user's Chrome tabs. Put all steps you can foresee in one call: locate, act, wait, read, loop, branch.
+
+The code is an async function body. \`return\` a JSON value; console.log is captured. \`state\` keeps values between calls. \`page\` is the target tab, with Playwright's API; actions wait for the element.
+- Navigate: page.goto(url), reload(), goBack(), goForward(), url(), title(), waitForURL(glob|RegExp), waitForLoadState(), waitForSelector(), waitForFunction(fn)
+- Results: const r = await page.waitForResponse('/api/part', () => page.click('#go')); r.json() is the data. Or locator.waitFor() for new elements. Do not guess with waitForTimeout: these return at once when the result is there.
+- Locate: page.locator(css | xpath=… | text=… | ref from snapshot like "e12"), getByRole(role,{name}), getByText, getByLabel, getByPlaceholder, getByTestId, getByTitle, getByAltText, frameLocator(sel); chain with .locator .filter({hasText,has}) .first() .last() .nth(i)
+- Act: click({button,modifiers,position}), dblclick, fill, press, pressSequentially, check, uncheck, selectOption, setInputFiles(path|url), hover, focus, dragTo(locator), scrollIntoViewIfNeeded; page.keyboard, page.mouse
+- Read: textContent, innerText, inputValue, getAttribute, count, all, allInnerTexts, isVisible, boundingBox, waitFor({state}); page.evaluate(fn,arg) in the page; page.snapshot({search}), page.text(sel?), page.content()
+- Developer: page.console(), page.network.start()/stop({bodies:true}), page.request(url,{method,headers,body}), page.screenshot() (attached to the result), page.onDialog('accept'|'dismiss',text), page.waitForDownload(fn), page.waitForPopup(fn), page.setViewportSize, page.trace.start()/stop(), page.gif.start()/stop(), page.pickElement(prompt)
+- Tabs: tabs.list(), tabs.open(url), tabs.use(tab) return pages; page.bringToFront(), page.close()
+Agents that share one connection must each open their own tab (tabs tool, newTab:true) and pass its tab id in every call.
+page.help(name) explains one of these.`;
+
+export const TOOLS: ToolDefinition[] = [
+  {
+    name: 'run',
+    description: RUN_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'Async function body.' },
+        tab: TAB,
+        url: URL_PROPERTY,
+        timeoutMs: {
+          type: 'number',
+          description: `Time limit for the whole script (default ${RUN_LIMITS.defaultMs}, max ${RUN_LIMITS.maxMs}).`,
+        },
+      },
+      required: ['code'],
+    },
+    annotations: { title: 'Run a browser script', openWorldHint: true },
+  },
+  {
+    name: 'snapshot',
+    description:
+      'Read a page as an accessibility tree with element refs (e12) that `run` accepts as locators. Cheaper than a screenshot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: TAB,
+        url: URL_PROPERTY,
+        selector: { type: 'string', description: 'Only this part of the page.' },
+        search: {
+          type: 'string',
+          description: 'Only lines matching this regular expression, with their parents.',
+        },
+        maxChars: { type: 'number', description: 'Output limit (default 20000).' },
+      },
+    },
+    annotations: { title: 'Read a page', readOnlyHint: true },
+  },
+  {
+    name: 'screenshot',
+    description:
+      'Take a screenshot of a tab, also in the background. Use when layout or images matter.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: TAB,
+        url: URL_PROPERTY,
+        selector: { type: 'string', description: 'Only this element.' },
+        fullPage: { type: 'boolean', description: 'The whole scrollable page.' },
+        path: {
+          type: 'string',
+          description: 'Save to this absolute path instead of returning the image.',
+        },
+      },
+    },
+    annotations: { title: 'Screenshot', readOnlyHint: true },
+  },
+  {
+    name: 'tabs',
+    description:
+      'List, open, close or activate tabs. `open` reuses a tab that already shows the URL unless another client is using it, and never steals focus.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'open', 'close', 'activate'],
+          description: 'Default: list.',
+        },
+        tab: TAB,
+        url: { type: 'string', description: 'URL to open.' },
+        newTab: { type: 'boolean', description: 'With open: always create a new tab.' },
+      },
+    },
+    annotations: { title: 'Tabs' },
+  },
+];
+
+/**
+ * Clamp a script time limit.
+ * @param value Raw `timeoutMs` argument; anything but a finite number means the default.
+ * @returns Milliseconds between 1000 and the maximum.
+ */
+export function runTimeout(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return RUN_LIMITS.defaultMs;
+  return Math.min(Math.max(Math.round(value), 1000), RUN_LIMITS.maxMs);
+}

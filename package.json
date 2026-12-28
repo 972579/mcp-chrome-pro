@@ -1,0 +1,30 @@
+{
+  "name": "mcp-chrome-pro-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@8.15.9",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "pnpm --filter @mcp-chrome-pro/engine build && pnpm --filter @mcp-chrome-pro/protocol build && pnpm --filter @mcp-chrome-pro/extension build && pnpm --filter mcp-chrome-pro build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:e2e": "node --test --test-timeout=60000 \"e2e/tests/*.test.mjs\"",
+    "bench": "node e2e/bench.mjs",
+    "vendor:playwright": "node packages/engine/scripts/sync-playwright.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "build:extension": "node packages/engine/scripts/build.mjs && pnpm --filter @mcp-chrome-pro/extension build",
+    "release": "node scripts/release.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.0"
+  },
+  "license": "MIT"
+}

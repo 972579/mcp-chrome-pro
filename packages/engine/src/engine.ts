@@ -1,0 +1,615 @@
+/**
+ * In-page engine: Playwright's selector, visibility and accessibility code behind a small,
+ * synchronous call interface.
+ *
+ * Runs in the extension's isolated world. It never sleeps or polls: Chrome throttles timers in
+ * background tabs to about one per second, so "not ready yet" is reported to the worker, which
+ * retries on its own unthrottled clock.
+ */
+import { InjectedScript, type ElementState } from '@playwright-injected';
+import type {
+  ActionState,
+  EngineOp,
+  EngineOps,
+  EngineReply,
+  Landing,
+  Point,
+  ReadKind,
+} from './protocol';
+
+/** Raised when an operation should be retried later. */
+class NotReady extends Error {}
+
+/** Raised when a selector matches nothing; the worker may stop waiting once the page is idle. */
+class NoMatch extends NotReady {}
+
+/** Minimum time an animated element must keep its position before it counts as stable. */
+const STABLE_MS = 30;
+
+/** Message key a parent frame uses to tell an iframe's document apart from its siblings. */
+const TOKEN_KEY = '__mcpFrameToken';
+let receivedToken: string | undefined;
+
+let injected: InjectedScript | undefined;
+const lastRects = new WeakMap<Element, { rect: string; at: number }>();
+
+/**
+ * Create the Playwright engine on first use.
+ * @param frameSeq Number of this frame; non-zero values prefix snapshot refs (`f3e12`).
+ * @returns The engine bound to this document.
+ */
+function engine(frameSeq: number): InjectedScript {
+  injected ??= new InjectedScript(window, {
+    isUnderTest: false,
+    sdkLanguage: 'javascript',
+    frameSeq,
+    testIdAttributeName: 'data-testid',
+    stableRafCount: 1,
+    browserName: 'chromium',
+    isUtilityWorld: true,
+    customEngines: [],
+  });
+  return injected;
+}
+
+/**
+ * Find all elements matching a selector in this frame.
+ * @param selector Playwright selector.
+ * @returns Matching elements in document order.
+ */
+function queryAll(selector: string): Element[] {
+  return injected!.querySelectorAll(injected!.parseSelector(selector), document);
+}
+
+/**
+ * Find the single element an action refers to.
+ * @param selector Playwright selector.
+ * @param strict When not false, more than one match is an error.
+ * @returns The element. Throws NotReady when nothing matches yet.
+ */
+function queryOne(selector: string, strict = true): Element {
+  const matches = queryAll(selector);
+  if (!matches.length) throw new NoMatch('no element matches');
+  if (strict && matches.length > 1) {
+    throw injected!.strictModeViolationError(injected!.parseSelector(selector), matches);
+  }
+  return matches[0];
+}
+
+/**
+ * Whether an element may be moving because an animation runs on it or on an ancestor.
+ * Elements without animations are treated as stable at once, which avoids the two animation
+ * frames per action that a generic check costs. Animated ones must keep their position.
+ * @param element Element about to receive input.
+ * @returns True while the element has to be checked again.
+ */
+function isMoving(element: Element): boolean {
+  const animated = document.getAnimations().some((animation) => {
+    if (animation.playState !== 'running') return false;
+    const target = (animation.effect as KeyframeEffect | null)?.target;
+    return !!target && target.contains(element);
+  });
+  if (!animated) return false;
+  const { x, y, width, height } = element.getBoundingClientRect();
+  const rect = `${x},${y},${width},${height}`;
+  const last = lastRects.get(element);
+  if (last?.rect === rect) return performance.now() - last.at < STABLE_MS;
+  lastRects.set(element, { rect, at: performance.now() });
+  return true;
+}
+
+/**
+ * Throw NotReady unless the element has every requested state.
+ * @param element Element to check.
+ * @param states Required states.
+ */
+function requireStates(element: Element, states: ActionState[]): void {
+  for (const state of states) {
+    if (state === 'stable') {
+      if (isMoving(element)) throw new NotReady('element is moving');
+      continue;
+    }
+    if (!injected!.elementState(element, state, true).matches) {
+      throw new NotReady(`element is not ${state}: ${injected!.previewNode(element)}`);
+    }
+  }
+}
+
+/**
+ * Bring an element into the viewport without smooth scrolling.
+ * @param element Element to reveal; nothing happens when it is already fully visible.
+ * @returns True when something may have scrolled.
+ */
+function reveal(element: Element): boolean {
+  const rect = element.getBoundingClientRect();
+  const inside =
+    rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
+  if (inside) return false;
+  element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+  const after = element.getBoundingClientRect();
+  return after.x !== rect.x || after.y !== rect.y;
+}
+
+/**
+ * Choose the point to click: the given offset, or the centre of the first visible box.
+ * @param element Target element.
+ * @param position Offset from the element's top-left corner.
+ * @returns Point in the frame's viewport.
+ */
+function clickPoint(element: Element, position?: Point): Point {
+  const box = element.getBoundingClientRect();
+  if (position) return { x: box.x + position.x, y: box.y + position.y };
+  // Inline elements that wrap have several boxes; the centre of their union may hit nothing.
+  const rect = [...element.getClientRects()].find((r) => r.width > 0 && r.height > 0) ?? box;
+  const left = Math.max(rect.left, 0);
+  const right = Math.min(rect.right, innerWidth);
+  const top = Math.max(rect.top, 0);
+  const bottom = Math.min(rect.bottom, innerHeight);
+  return right > left && bottom > top
+    ? { x: (left + right) / 2, y: (top + bottom) / 2 }
+    : { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+}
+
+/**
+ * Read one property of a selector's element, or of all matches.
+ * @param arg Selector, property kind and attribute name.
+ * @returns A JSON-serializable value.
+ */
+function read(arg: EngineOps['read']): unknown {
+  const { selector, kind, name } = arg;
+  if (kind === 'count') return queryAll(selector).length;
+  if (kind === 'allTextContents') return queryAll(selector).map((e) => e.textContent ?? '');
+  if (kind === 'allInnerTexts') return queryAll(selector).map((e) => (e as HTMLElement).innerText);
+  if (kind === 'visible' || kind === 'hidden') {
+    // These never wait: a missing element is simply not visible.
+    const [first] = queryAll(selector);
+    const visible = !!first && injected!.elementState(first, 'visible', true).matches;
+    return kind === 'visible' ? visible : !visible;
+  }
+  const element = queryOne(selector, arg.strict);
+  const states: ReadKind[] = ['enabled', 'disabled', 'editable', 'checked'];
+  if (states.includes(kind))
+    return injected!.elementState(element, kind as ElementState, true).matches;
+  switch (kind) {
+    case 'textContent':
+      return element.textContent;
+    case 'innerText':
+      return (element as HTMLElement).innerText;
+    case 'innerHTML':
+      return element.innerHTML;
+    case 'outerHTML':
+      return element.outerHTML;
+    case 'attribute':
+      return element.getAttribute(name ?? '');
+    case 'inputValue': {
+      const control = injected!.retarget(element, 'follow-label') as HTMLInputElement | null;
+      if (!control || !('value' in control))
+        throw new Error('Element is not an input, textarea or select');
+      return control.value;
+    }
+    default: {
+      const box = element.getBoundingClientRect();
+      return { x: box.x, y: box.y, width: box.width, height: box.height };
+    }
+  }
+}
+
+/**
+ * Click with synthetic pointer and mouse events.
+ * @param element Target element.
+ * @param button DOM button number (0 left, 1 middle, 2 right).
+ * @param count Number of clicks.
+ */
+function domClick(element: Element, button: number, count: number): void {
+  const { x, y } = clickPoint(element);
+  const base = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    clientX: x,
+    clientY: y,
+    button,
+  };
+  for (let detail = 1; detail <= count; detail += 1) {
+    element.dispatchEvent(
+      new PointerEvent('pointerdown', { ...base, buttons: 1, isPrimary: true }),
+    );
+    element.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1, detail }));
+    (element as HTMLElement).focus?.({ preventScroll: true });
+    element.dispatchEvent(new PointerEvent('pointerup', { ...base, isPrimary: true }));
+    element.dispatchEvent(new MouseEvent('mouseup', { ...base, detail }));
+    element.dispatchEvent(
+      new MouseEvent(button === 2 ? 'contextmenu' : 'click', { ...base, detail }),
+    );
+  }
+  if (count === 2) element.dispatchEvent(new MouseEvent('dblclick', { ...base, detail: 2 }));
+}
+
+/**
+ * Set a control's value with DOM events, bypassing framework value tracking.
+ * @param element Input, textarea or contenteditable element.
+ * @param value New value.
+ */
+function domFill(element: Element, value: string): void {
+  if (injected!.fill(element, value) === 'done') return;
+  const control = injected!.retarget(element, 'follow-label') as HTMLInputElement;
+  if (!document.execCommand('insertText', false, value)) {
+    if ('value' in control) control.value = value;
+    else (control as HTMLElement).textContent = value;
+    control.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: value }));
+  }
+  control.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+const PRESS_EVENTS = [
+  'pointerdown',
+  'mousedown',
+  'pointerup',
+  'mouseup',
+  'click',
+  'auxclick',
+  'contextmenu',
+];
+const KEY_EVENTS = ['keydown', 'keypress', 'keyup'];
+
+/** Ends the current watch and tells where the input went. */
+let landed: (() => Landing) | undefined;
+
+/**
+ * How long a watch may keep input from other elements. Only matters when the worker disappears
+ * between arming and reading a watch: the user's own clicks must not stay blocked.
+ */
+const GUARD_MS = 2000;
+
+/**
+ * Whether a mouse event happened outside an element's current box.
+ * @param element Element that was pressed before.
+ * @param event Mouse event in the same document.
+ * @returns True when the element is no longer under the pointer. False when it is, and something
+ *   that opened on top of it got the event.
+ */
+function isOutside(element: Element, event: MouseEvent): boolean {
+  const { left, right, top, bottom } = element.getBoundingClientRect();
+  const { clientX: x, clientY: y } = event;
+  return x < left || x > right || y < top || y > bottom;
+}
+
+/**
+ * Record which element receives the next mouse press or key.
+ *
+ * The page can move between measuring an element and the arrival of the input, for example when a
+ * row is added to a list. A press that arrives at another element is therefore stopped before the
+ * page's own handlers and default actions run, which makes it safe to try again. Listeners that the
+ * page itself put on the window's capture phase earlier still see it. Keys are only recorded: they
+ * go to the focused element, which pages move on purpose.
+ * @param element Element the input is meant for.
+ * @param kind Kind of input to watch.
+ */
+function watchInput(element: Element, kind: 'press' | 'key'): void {
+  landed?.();
+  const types = kind === 'press' ? PRESS_EVENTS : KEY_EVENTS;
+  const receiver = injected!.retarget(element, 'button-link') ?? element;
+  const focused = document.activeElement;
+  const wasActive = navigator.userActivation.isActive;
+  const guardUntil = performance.now() + GUARD_MS;
+  let result: Landing | undefined;
+  let clicked = false;
+  const onInput = (event: Event) => {
+    if (!event.isTrusted) return;
+    const path = event.composedPath();
+    const target = path[0] as Node;
+    const hit = path.includes(element) || path.includes(receiver) || receiver.contains(target);
+    // The time the input was made, not the time a busy page got round to it.
+    const guarding = kind === 'press' && event.timeStamp < guardUntil;
+    result ??= hit
+      ? { at: 'target' }
+      : { at: 'other', element: injected!.previewNode(target), blocked: guarding };
+    if (result.at === 'other' && result.blocked && guarding) {
+      event.stopImmediatePropagation();
+      // A cancelled pointerdown would suppress mousedown, whose default action moves the focus.
+      if (event.type !== 'pointerdown') event.preventDefault();
+    }
+    // Only the first click counts: clicking a label makes the browser click its control as well.
+    if (event.type !== 'click' || clicked) return;
+    clicked = true;
+    if (result.at === 'target' && !hit && receiver.isConnected) {
+      if (isOutside(receiver, event as MouseEvent)) result = { at: 'released' };
+    }
+  };
+  types.forEach((type) => addEventListener(type, onInput, true));
+  landed = () => {
+    types.forEach((type) => removeEventListener(type, onInput, true));
+    landed = undefined;
+    if (result) return result;
+    // A page may stop the events before they reach us. A press still leaves traces, and without
+    // looking for them the element would be clicked twice.
+    const noticed =
+      document.activeElement !== focused || (!wasActive && navigator.userActivation.isActive);
+    return { at: noticed ? 'target' : 'nothing' };
+  };
+}
+
+/** Longest stretch between two looks that counts as observed time. */
+const MAX_LOOK_GAP_MS = 200;
+let lastLook = 0;
+let idle = 0;
+
+/** The control being filled and what it contained before. */
+let filling: { control: Element; before: string } | undefined;
+
+/**
+ * Text a control contains.
+ * @param control Input, textarea or contenteditable element.
+ */
+function contentOf(control: Element): string {
+  return 'value' in control ? String(control.value) : (control.textContent ?? '');
+}
+
+/**
+ * Time the document was observed without gaining an element. Watching starts with the first
+ * failed lookup, so pages where everything is found pay nothing for it. Long gaps between looks
+ * count only in part: when the computer stalls, the page has not had time to do anything either.
+ * @returns Milliseconds; 0 while the document is still loading.
+ */
+function idleTime(): number {
+  const now = performance.now();
+  if (!lastLook) {
+    new MutationObserver((records) => {
+      const grew = records.some((record) =>
+        [...record.addedNodes].some((node) => node.nodeType === Node.ELEMENT_NODE),
+      );
+      if (grew) idle = 0;
+    }).observe(document, { childList: true, subtree: true });
+  } else idle += Math.min(now - lastLook, MAX_LOOK_GAP_MS);
+  lastLook = now;
+  if (document.readyState !== 'complete') idle = 0;
+  return idle;
+}
+
+/**
+ * Forget the observed time, because something was found or a new search begins.
+ */
+function resetIdle(): void {
+  idle = 0;
+  if (lastLook) lastLook = performance.now();
+}
+
+/** Elements a script is likely to look for. */
+const SUGGESTABLE =
+  'a,button,input,select,textarea,summary,label,h1,h2,h3,h4,th,[role],[onclick],[tabindex],[class*=btn],[class*=button]';
+const MAX_SUGGESTION_CANDIDATES = 1500;
+/** Words of selector syntax and of component libraries, which would match everything. */
+const COMMON_WORDS = new Set(
+  'internal role name text css xpath nth has label attr testid data div span input button btn el ant item wrapper container inner true false first last visible hidden type class placeholder'.split(
+    ' ',
+  ),
+);
+
+/**
+ * Share of a text's character pairs that another text contains. Works for languages without
+ * spaces between words, too.
+ * @param wanted Text that was looked for.
+ * @param text Text to compare with.
+ * @returns 0 to 1.
+ */
+function similarity(wanted: string, text: string): number {
+  if (!wanted || !text) return 0;
+  if (text.includes(wanted) || (text.length > 1 && wanted.includes(text))) return 1;
+  let hits = 0;
+  for (let i = 0; i < wanted.length - 1; i += 1)
+    if (text.includes(wanted.slice(i, i + 2))) hits += 1;
+  return wanted.length > 1 ? hits / (wanted.length - 1) : 0;
+}
+
+/**
+ * Find visible elements that resemble what a selector describes.
+ * @param selector Playwright selector that matched nothing.
+ * @returns Up to four locators in JavaScript syntax, best first.
+ */
+function suggest(selector: string): string[] {
+  const { asLocator, getAriaRole, getElementAccessibleNameText, isElementVisible } =
+    injected!.utils;
+  const quoted = [...selector.matchAll(/"((?:[^"\\]|\\.)+)"|'([^']+)'/g)].map((m) => m[1] ?? m[2]);
+  const phrases = quoted.map((phrase) => phrase.toLowerCase().trim()).filter(Boolean);
+  const bare = selector
+    .replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2');
+  const words = (bare.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter(
+    (word) => !COMMON_WORDS.has(word),
+  );
+  const role = /internal:role=(\w+)/.exec(selector)?.[1];
+  const found: { locator: string; score: number }[] = [];
+  const candidates = [...document.querySelectorAll(SUGGESTABLE)].slice(
+    0,
+    MAX_SUGGESTION_CANDIDATES,
+  );
+  for (const element of candidates) {
+    if (!isElementVisible(element)) continue;
+    const name = getElementAccessibleNameText(element, false).toLowerCase().trim();
+    const hint = (element.getAttribute('placeholder') ?? '').toLowerCase();
+    const code = `${element.id} ${element.getAttribute('class') ?? ''} ${element.getAttribute('name') ?? ''}`;
+    const all = `${name.slice(0, 200)} ${hint} ${code.toLowerCase()}`;
+    let score =
+      Math.max(0, ...phrases.map((p) => Math.max(similarity(p, name), similarity(p, hint)))) * 2;
+    if (words.length) score += words.filter((word) => all.includes(word)).length / words.length;
+    if (score < 0.8) continue;
+    if (role && getAriaRole(element) === role) score += 0.5;
+    // Long texts contain many pairs by chance.
+    if (name.length > 80) score -= 0.5;
+    found.push({
+      score,
+      locator: asLocator('javascript', injected!.generateSelectorSimple(element)),
+    });
+  }
+  found.sort((a, b) => b.score - a.score);
+  return [...new Set(found.map((item) => item.locator))].slice(0, 4);
+}
+
+const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
+  target({ selector, states, strict, position, force, watch }) {
+    const element = queryOne(selector, strict);
+    if (!force) requireStates(element, states);
+    reveal(element);
+    const point = clickPoint(element, position);
+    if (!force) {
+      const receiver = injected!.retarget(element, 'button-link') ?? element;
+      const hit = injected!.expectHitTarget(point, receiver);
+      if (hit !== 'done') throw new NotReady(`${hit.hitTargetDescription} covers the element`);
+    }
+    if (watch) watchInput(element, 'press');
+    return point;
+  },
+  filled({ value }) {
+    if (!filling) return true;
+    const { control, before } = filling;
+    const now = contentOf(control);
+    // Pages may reformat what is typed, so any change counts.
+    return now !== before || now === value || !control.isConnected;
+  },
+  landed() {
+    // Undefined in a document that replaced the clicked one, which means the click worked.
+    return landed?.() ?? { at: 'target' };
+  },
+  fill({ selector, value, strict, force }) {
+    const element = queryOne(selector, strict);
+    if (!force) requireStates(element, ['visible', 'enabled', 'editable']);
+    const control = injected!.retarget(element, 'follow-label') ?? element;
+    filling = { control, before: contentOf(control) };
+    return injected!.fill(element, value);
+  },
+  select({ selector, options, strict }) {
+    const element = queryOne(selector, strict);
+    requireStates(element, ['visible', 'enabled']);
+    const result = injected!.selectOptions(element, options);
+    if (result === 'error:optionsnotfound') throw new NotReady('the option does not exist yet');
+    if (result === 'error:optionnotenabled') throw new NotReady('the option is disabled');
+    if (typeof result === 'string') throw new NotReady('element was replaced');
+    return result;
+  },
+  read,
+  waitFor({ selector, state, strict }) {
+    const matches = queryAll(selector);
+    if (state === 'detached') {
+      if (matches.length) throw new NotReady('element is still attached');
+      return null;
+    }
+    if (state === 'hidden') {
+      if (matches.some((e) => injected!.elementState(e, 'visible', true).matches)) {
+        throw new NotReady('element is still visible');
+      }
+      return null;
+    }
+    const element = queryOne(selector, strict);
+    if (state === 'visible') requireStates(element, ['visible']);
+    return null;
+  },
+  focus({ selector, strict, watch }) {
+    const element = queryOne(selector, strict) as HTMLElement;
+    element.focus();
+    if (watch) watchInput(element, 'key');
+    return null;
+  },
+  scroll({ selector, strict }) {
+    reveal(queryOne(selector, strict));
+    return null;
+  },
+  domClick({ selector, button = 0, count = 1, strict }) {
+    domClick(queryOne(selector, strict), button, count);
+    return null;
+  },
+  domFill({ selector, value, strict }) {
+    const element = queryOne(selector, strict);
+    requireStates(element, ['visible', 'enabled', 'editable']);
+    domFill(element, value);
+    return null;
+  },
+  dispatchEvent({ selector, type, init, strict }) {
+    injected!.dispatchEvent(queryOne(selector, strict), type, init);
+    return null;
+  },
+  snapshot({ selector, depth }) {
+    const root = selector ? queryOne(selector) : (document.body ?? document.documentElement);
+    return injected!.ariaSnapshot(root, { mode: 'ai', depth });
+  },
+  suggest({ selector }) {
+    return suggest(selector);
+  },
+  describe({ x, y }) {
+    const element = document.elementFromPoint(x, y);
+    if (!element) return null;
+    return {
+      selector: injected!.generateSelectorSimple(element),
+      preview: injected!.previewNode(element),
+    };
+  },
+  frame({ selector, token, strict }) {
+    const element = queryOne(selector, strict);
+    if (!(element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement)) {
+      throw new Error(`frameLocator needs an iframe, got ${injected!.previewNode(element)}`);
+    }
+    if (token) element.contentWindow?.postMessage({ [TOKEN_KEY]: token }, '*');
+    return null;
+  },
+  frameToken() {
+    if (!receivedToken) throw new NotReady('frame is not identified yet');
+    return receivedToken;
+  },
+  frameOrigin({ selector, point, strict }) {
+    const element = queryOne(selector, strict);
+    const scrolled = !point && reveal(element);
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const origin = {
+      x: rect.x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+      y: rect.y + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop),
+    };
+    if (scrolled) return { ...origin, scrolled };
+    if (point) {
+      const hit = injected!.expectHitTarget(
+        { x: origin.x + point.x, y: origin.y + point.y },
+        element,
+      );
+      if (hit !== 'done') throw new NotReady(`${hit.hitTargetDescription} covers the iframe`);
+    }
+    return origin;
+  },
+  mark({ selector, token, strict }) {
+    queryOne(selector, strict).setAttribute('data-mcp-mark', token);
+    return null;
+  },
+  markAll({ selector, token }) {
+    queryAll(selector).forEach((element) => element.setAttribute('data-mcp-mark', token));
+    return null;
+  },
+};
+
+if (!globalThis.__mcpEngine) {
+  // Capture phase plus stopImmediatePropagation keeps the message away from most page code.
+  addEventListener(
+    'message',
+    (event) => {
+      const token = (event.data as Record<string, unknown> | null)?.[TOKEN_KEY];
+      if (typeof token !== 'string' || event.source !== parent) return;
+      event.stopImmediatePropagation();
+      receivedToken = token;
+    },
+    true,
+  );
+  globalThis.__mcpEngine = {
+    call(op, arg, frameSeq): EngineReply {
+      try {
+        engine(frameSeq);
+        const v = (operations[op] as (a: typeof arg) => unknown)(arg);
+        resetIdle();
+        return { s: 'ok', v };
+      } catch (error) {
+        if (error instanceof NoMatch) {
+          return { s: 'wait', why: error.message, idleMs: idleTime() };
+        }
+        if (error instanceof NotReady) return { s: 'wait', why: error.message };
+        return { s: 'error', message: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  };
+}

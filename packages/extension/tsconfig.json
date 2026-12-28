@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "types": ["chrome"], "allowJs": true, "checkJs": false },
+  "include": ["src", ".wxt/wxt.d.ts", "../engine/src/playwright.d.ts", "wxt.config.ts"]
+}

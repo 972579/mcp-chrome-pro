@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import path from 'node:path';
+import { useBrowser } from '../lib/setup.mjs';
+
+const b = useBrowser(12414, {
+  '/logs': `<title>Logs</title><button id=e>E</button><script>console.log('start',{a:1,b:[1,2]});console.warn('careful');for(let i=0;i<3;i++)console.log('same');setTimeout(()=>{throw new Error('boom')},0);e.onclick=()=>console.error('clicked')</script>`,
+  '/api': (url, request, response) => {
+    let body = '';
+    request.on('data', (d) => (body += d));
+    request.on('end', () => {
+      response.setHeader('content-type', 'application/json');
+      response.setHeader('set-cookie', 'sid=secret');
+      response.end(
+        JSON.stringify({
+          method: request.method,
+          q: url.searchParams.get('q'),
+          body,
+          cookie: request.headers.cookie ?? '',
+        }),
+      );
+    });
+  },
+  '/app': `<title>App</title><button id=go onclick="fetch('/api?q=1',{method:'POST',headers:{authorization:'Bearer t'},body:'{&quot;x&quot;:1}'}).then(r=>r.json()).then(d=>o.textContent=d.method)">Load</button><p id=o></p>`,
+  '/slow-start':
+    '<title>Slow start</title><h1>Hello</h1><script>const end=performance.now()+150;while(performance.now()<end);</script>',
+  '/tall':
+    '<title>Tall</title><body style="margin:0"><div style="height:2500px;background:linear-gradient(red,blue)"></div><div id=box style="width:120px;height:80px;background:green"></div>',
+});
+
+/** Width and height of a JPEG or PNG. */
+function size(base64) {
+  const data = Buffer.from(base64, 'base64');
+  if (data[0] === 0x89) return [data.readUInt32BE(16), data.readUInt32BE(20)];
+  for (let i = 2; ; i += 2 + data.readUInt16BE(i + 2))
+    if (data[i + 1] >= 0xc0 && data[i + 1] <= 0xc2)
+      return [data.readUInt16BE(i + 7), data.readUInt16BE(i + 5)];
+}
+
+test('console returns messages and errors from before the call', async () => {
+  const tab = await b.open('/logs');
+  const all = await b.mcp.run('return await page.console()', { tab });
+  assert.deepEqual(
+    all.map((m) => [m.level, m.count ?? 1]),
+    [
+      ['log', 1],
+      ['warning', 1],
+      ['log', 3],
+      ['error', 1],
+    ],
+  );
+  assert.match(all[0].text, /^start \{"a":1,"b":\[1,2\]\}$/);
+  assert.match(all[3].text, /boom/);
+  assert.match(all[3].source, /\/logs:\d+$/);
+  const errors = await b.mcp.run(
+    "await page.console({clear:true}); await page.click('#e'); return await page.console({level:'error'})",
+    { tab },
+  );
+  assert.deepEqual(
+    errors.map((m) => m.text),
+    ['clicked'],
+  );
+});
+
+test('network recording spans calls, reads bodies and hides credentials', async () => {
+  const tab = await b.open('/app');
+  await b.mcp.run('await page.network.start()', { tab });
+  await b.mcp.run("await page.click('#go'); await page.waitForFunction(() => o.textContent)", {
+    tab,
+  });
+  const [request, ...rest] = await b.mcp.run('return await page.network.stop({bodies:true})', {
+    tab,
+  });
+  assert.equal(rest.length, 0);
+  assert.equal(request.method, 'POST');
+  assert.equal(request.status, 200);
+  assert.equal(request.requestBody, '{"x":1}');
+  assert.match(request.body, /"q":"1"/);
+  assert.equal(request.requestHeaders.authorization, '[hidden]');
+  assert.ok(!JSON.stringify(request.responseHeaders).includes('secret'));
+});
+
+test('requests are sent from the page', async () => {
+  const response = await b.mcp.run(
+    "return await page.request('/api?q=7',{method:'PUT',body:{a:1}})",
+    { tab: await b.open('/app') },
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(
+    [response.body.method, response.body.q, response.body.body],
+    ['PUT', '7', '{"a":1}'],
+  );
+});
+
+test('screenshots of the viewport, the full page and an element, in the background', async () => {
+  const tab = await b.open('/tall');
+  const [w, h] = await b.mcp.run(
+    'return await page.evaluate(() => [document.documentElement.clientWidth, innerHeight])',
+    { tab },
+  );
+  // A classic scrollbar may or may not be part of the image.
+  const isViewport = ([width, height]) =>
+    assert.ok(
+      height === h && width >= w && width <= w + 20,
+      `${width}x${height}, expected ${w}x${h}`,
+    );
+  isViewport(size((await b.mcp.call('screenshot', { tab })).images[0].data));
+  assert.equal(
+    size((await b.mcp.call('screenshot', { tab, fullPage: true })).images[0].data)[1],
+    2580,
+  );
+  assert.deepEqual(
+    size((await b.mcp.call('screenshot', { tab, selector: '#box' })).images[0].data),
+    [120, 80],
+  );
+  const file = path.join(b.chrome.home, 'shot.png');
+  assert.match((await b.mcp.call('screenshot', { tab, path: file })).text, /Saved to/);
+  isViewport(size(fs.readFileSync(file).toString('base64')));
+  const run = await b.mcp.call('run', {
+    tab,
+    code: "await page.screenshot(); await page.locator('#box').screenshot()",
+  });
+  assert.equal(run.images.length, 2);
+});
+
+test('viewport size can be changed and restored', async () => {
+  const code =
+    'const w = () => page.evaluate(() => innerWidth); const a = await w(); await page.setViewportSize({width:400,height:700}); const m = await w(); await page.setViewportSize(null); return [m, await w() === a]';
+  assert.deepEqual(await b.mcp.run(code, { tab: await b.open('/tall') }), [400, true]);
+});
+
+test('script errors point at the line, page errors keep their message', async () => {
+  const tab = await b.open('/app');
+  assert.match(
+    (await b.mcp.call('run', { tab, code: 'const a = 1;\nconst b = a.x.y;' })).text,
+    /TypeError: .*\(script line 2\)/,
+  );
+  assert.match(
+    (
+      await b.mcp.call('run', {
+        tab,
+        code: "await page.evaluate(() => { throw new Error('in page') })",
+      })
+    ).text,
+    /Page error: Error: in page/,
+  );
+  assert.match((await b.mcp.call('run', { tab, code: 'return ][' })).text, /SyntaxError/);
+});
+
+test('performance traces are summarized and insights explained', async () => {
+  const tab = await b.open('/slow-start');
+  const { path: file, summary } = await b.mcp.run(
+    'await page.trace.start({reload:true}); return await page.trace.stop()',
+    { tab },
+  );
+  assert.ok(fs.statSync(file).size > 1000);
+  assert.match(summary, /Page http:.*\/slow-start\nLCP \d+ ms, CLS/);
+  assert.match(summary, /Long tasks: [1-9]\d*, longest \d{3} ms/);
+  const detail = await b.mcp.run(
+    `return await page.trace.analyze(${JSON.stringify(file)}, 'LCPBreakdown')`,
+    { tab },
+  );
+  assert.match(detail, /LCP breakdown/);
+});
+
+test('GIF recordings are saved', async () => {
+  const tab = await b.open('/tall');
+  const result = await b.mcp.run(
+    "await page.gif.start({fps:8,maxWidth:300}); for (const c of ['red','lime','blue']) { await page.evaluate((c) => { document.body.style.background = c; document.body.firstElementChild.style.background = c }, c); await page.waitForTimeout(250); } return await page.gif.stop()",
+    { tab },
+  );
+  const bytes = fs.readFileSync(result.path);
+  assert.equal(bytes.subarray(0, 6).toString(), 'GIF89a');
+  assert.ok(result.frames >= 3, `${result.frames} frames`);
+  assert.ok(bytes.readUInt16LE(6) <= 300);
+});
+
+test('the user can pick an element or cancel', async () => {
+  const tab = await b.open('/app');
+  const { targetInfos } = await b.chrome.cdp('Target.getTargets');
+  const { sessionId } = await b.chrome.cdp('Target.attachToTarget', {
+    targetId: targetInfos.find((t) => t.url.endsWith('/app')).targetId,
+    flatten: true,
+  });
+  // Play the user's part through a separate connection.
+  const picker = async () => {
+    for (;;) {
+      const { result } = await b.chrome.cdp(
+        'Runtime.evaluate',
+        { expression: "!!document.getElementById('mcp-chrome-pro-picker')" },
+        sessionId,
+      );
+      if (result.value) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const picked = b.mcp.run("return await page.pickElement('Click Load')", { tab });
+  await picker();
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+    await b.chrome.cdp(
+      'Input.dispatchMouseEvent',
+      { type, x: 20, y: 18, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 },
+      sessionId,
+    );
+  const { selector } = await picked;
+  assert.equal(
+    await b.mcp.run(`return await page.locator(${JSON.stringify(selector)}).textContent()`, {
+      tab,
+    }),
+    'Load',
+  );
+  const cancelled = b.mcp.call('run', { code: 'await page.pickElement()', tab });
+  await picker();
+  await b.chrome.cdp(
+    'Input.dispatchKeyEvent',
+    { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
+    sessionId,
+  );
+  assert.match((await cancelled).text, /cancelled/);
+});

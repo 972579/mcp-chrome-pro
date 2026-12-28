@@ -1,0 +1,103 @@
+/** Decides what the popup shows for a connection state. Has no access to the page or to Chrome. */
+import type { LinkState } from '../../background/bridge-link';
+import type { Texts } from './texts';
+
+/** Something to copy, with a short name. */
+export interface Snippet {
+  label: string;
+  code: string;
+}
+
+export interface View {
+  tone: 'ready' | 'waiting' | 'warning' | 'problem';
+  title: string;
+  text: string;
+  /** MCP address and how to add it to each client; only while clients can connect. */
+  address?: string;
+  clients?: Snippet[];
+  /** What the user can do about a problem, in order. */
+  steps?: Snippet[];
+  /** Original error message, for problems without an explanation of their own. */
+  detail?: string;
+  /** Whether trying again right away can help. */
+  canReconnect: boolean;
+}
+
+/**
+ * Commands and settings that add the server to the usual clients.
+ * @param address MCP address.
+ * @param texts Texts in the user's language.
+ * @returns One snippet per client.
+ */
+function clientSnippets(address: string, texts: Texts): Snippet[] {
+  const config = { mcpServers: { chrome: { type: 'http', url: address } } };
+  return [
+    { label: 'Claude Code', code: `claude mcp add --transport http chrome ${address}` },
+    { label: 'Codex', code: `codex mcp add chrome --url ${address}` },
+    { label: texts.otherClient, code: JSON.stringify(config, null, 2) },
+  ];
+}
+
+/**
+ * Describe a connection state for the user.
+ * @param state State from the background worker.
+ * @param texts Texts in the user's language.
+ * @returns What to show.
+ */
+export function viewOf({ connected, status, error }: LinkState, texts: Texts): View {
+  if (connected && status?.listening) {
+    const address = `http://127.0.0.1:${status.port}/mcp`;
+    return {
+      tone: 'ready',
+      title: texts.ready,
+      text: texts.readyText,
+      address,
+      clients: clientSnippets(address, texts),
+      canReconnect: false,
+    };
+  }
+  if (connected && status) {
+    const taken = /in use/i.test(error ?? '');
+    // Any other free port will do; staying close to the current one makes it easy to recognise.
+    const command = `mcp-chrome-pro install --port ${status.port + 1}`;
+    return {
+      tone: 'warning',
+      title: taken ? texts.portTaken : texts.serverDown,
+      text: taken ? texts.portTakenText(status.port) : texts.serverDownText,
+      steps: taken
+        ? [{ label: texts.otherPortStep, code: command }]
+        : [{ label: texts.checkStep, code: 'mcp-chrome-pro doctor' }],
+      detail: taken ? undefined : error,
+      canReconnect: false,
+    };
+  }
+  // Without an error the first attempt is still under way.
+  if (!error) {
+    return {
+      tone: 'waiting',
+      title: texts.connecting,
+      text: texts.connectingText,
+      canReconnect: false,
+    };
+  }
+  if (/host not found/i.test(error)) {
+    return {
+      tone: 'warning',
+      title: texts.notInstalled,
+      text: texts.notInstalledText,
+      steps: [
+        { label: texts.installStep, code: 'npm install -g mcp-chrome-pro' },
+        { label: texts.registerStep, code: 'mcp-chrome-pro install' },
+      ],
+      canReconnect: true,
+    };
+  }
+  return {
+    tone: 'problem',
+    title: texts.noAnswer,
+    text: texts.noAnswerText,
+    steps: [{ label: texts.checkStep, code: 'mcp-chrome-pro doctor' }],
+    detail: error,
+    canReconnect: true,
+  };
+}

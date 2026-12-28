@@ -1,0 +1,82 @@
+import { createHash, createPublicKey } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import {
+  EXTENSION_ID,
+  EXTENSION_PUBLIC_KEY,
+  RpcPeer,
+  runTimeout,
+  TOOLS,
+  type WireMessage,
+} from '../packages/protocol/src/index';
+
+describe('extension identity', () => {
+  it('ships a public key, never a private one', () => {
+    const der = Buffer.from(EXTENSION_PUBLIC_KEY, 'base64');
+    // A PKCS#8 private key parses as a private key only; this throws for one.
+    const key = createPublicKey({ key: der, format: 'der', type: 'spki' });
+    expect(key.type).toBe('public');
+    expect(key.export({ format: 'der', type: 'spki' })).toEqual(der);
+  });
+
+  it('has an id that matches the key', () => {
+    const hash = createHash('sha256')
+      .update(Buffer.from(EXTENSION_PUBLIC_KEY, 'base64'))
+      .digest('hex');
+    const id = [...hash.slice(0, 32)]
+      .map((digit) => String.fromCharCode(97 + parseInt(digit, 16)))
+      .join('');
+    expect(id).toBe(EXTENSION_ID);
+  });
+});
+
+describe('tool definitions', () => {
+  it('stay within their token budget', () => {
+    // About 3.8 characters per token; clients may load this text into every request.
+    expect(JSON.stringify(TOOLS).length / 3.8).toBeLessThan(2500);
+  });
+
+  it('are the four documented tools', () => {
+    expect(TOOLS.map((tool) => tool.name)).toEqual(['run', 'snapshot', 'screenshot', 'tabs']);
+  });
+});
+
+it('clamps script time limits', () => {
+  expect([undefined, Number.NaN, '5', 10, 60_000, 1e9].map(runTimeout)).toEqual([
+    30_000, 30_000, 30_000, 1000, 60_000, 300_000,
+  ]);
+});
+
+describe('RpcPeer', () => {
+  /** Two peers connected to each other. */
+  const pair = (handlers: Record<string, (params: never) => Promise<unknown>>) => {
+    const left: RpcPeer<any> = new RpcPeer<any>(
+      (m: WireMessage) => queueMicrotask(() => right.receive(m)),
+      {},
+    );
+    const right: RpcPeer<any> = new RpcPeer<any>(
+      (m: WireMessage) => queueMicrotask(() => left.receive(m)),
+      handlers,
+    );
+    return left;
+  };
+
+  it('returns results and errors', async () => {
+    const peer = pair({
+      double: async (n: never) => (n as number) * 2,
+      fail: async () => {
+        throw new Error('nope');
+      },
+    });
+    await expect(peer.request('double', 21, 1000)).resolves.toBe(42);
+    await expect(peer.request('fail', null, 1000)).rejects.toThrow('nope');
+    await expect(peer.request('missing', null, 1000)).rejects.toThrow('Unknown method missing');
+  });
+
+  it('times out and rejects everything when closed', async () => {
+    const peer = pair({ hang: () => new Promise(() => undefined) });
+    await expect(peer.request('hang', null, 10)).rejects.toThrow('timed out');
+    const waiting = peer.request('hang', null, 10_000);
+    peer.close('gone');
+    await expect(waiting).rejects.toThrow('gone');
+  });
+});

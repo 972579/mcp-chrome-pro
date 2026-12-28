@@ -1,0 +1,257 @@
+:root {
+  color-scheme: light dark;
+  --page: #ffffff;
+  --strip: #e3eae7;
+  --panel: #f3f7f5;
+  --hover: #d6dfdb;
+  --ink: #14211c;
+  --muted: #596a63;
+  --ready: #0b8a5e;
+  --warning: #9a5d00;
+  --problem: #b93a32;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #181d1b;
+    --strip: #0e1210;
+    --panel: #252d29;
+    --hover: #35403b;
+    --ink: #e7eeeb;
+    --muted: #9dada6;
+    --ready: #4bcb99;
+    --warning: #e5a63f;
+    --problem: #f08d84;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  width: 384px;
+  margin: 0;
+  padding: 16px;
+  background: var(--page);
+  color: var(--ink);
+  /*
+   * Set here and not on the root, because Chrome shrinks the text of extension pages to 75%. Line
+   * heights are whole pixels throughout: with a fraction the popup is a pixel too short and scrolls.
+   */
+  font:
+    13px/20px system-ui,
+    sans-serif;
+}
+p,
+h1,
+h2,
+ol,
+pre {
+  margin: 0;
+  padding: 0;
+}
+[hidden] {
+  display: none;
+}
+:focus-visible {
+  outline: 2px solid var(--ready);
+  outline-offset: 1px;
+}
+button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+header img {
+  flex: none;
+}
+h1 {
+  font-size: 15px;
+  font-weight: 650;
+}
+#status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tone);
+  font-weight: 550;
+}
+#status::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+[data-tone='ready'] {
+  --tone: var(--ready);
+}
+[data-tone='waiting'] {
+  --tone: var(--muted);
+}
+[data-tone='warning'] {
+  --tone: var(--warning);
+}
+[data-tone='problem'] {
+  --tone: var(--problem);
+}
+
+.text {
+  margin-top: 12px;
+  text-wrap: pretty;
+}
+h2 {
+  margin: 16px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 550;
+}
+
+/* A piece of text to copy. The button keeps its place while long text wraps beside it. */
+.snippet {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+.snippet pre {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 0;
+  font: 12px/18px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.copy {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.copy:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.copy.done {
+  color: var(--ready);
+}
+.copy svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The clients are a small browser window: a strip of tabs on top of the page of the chosen one. */
+.window {
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--strip);
+}
+[role='tablist'] {
+  display: flex;
+  padding: 6px 8px 0;
+}
+[role='tab'] {
+  position: relative;
+  padding: 5px 14px 6px;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+}
+[role='tab']:hover {
+  color: var(--ink);
+}
+[role='tab']:focus-visible {
+  outline-offset: -3px;
+}
+[role='tab'][aria-selected='true'] {
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 550;
+}
+/* Feet that curve into the page below, like those of Chrome's own tabs. */
+[role='tab'][aria-selected='true']::before,
+[role='tab'][aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  background: radial-gradient(circle at 0 0, transparent 7.5px, var(--panel) 8px);
+}
+[role='tab'][aria-selected='true']::before {
+  right: 100%;
+}
+[role='tab'][aria-selected='true']::after {
+  left: 100%;
+  transform: scaleX(-1);
+}
+.window .snippet {
+  /* Two lines, so that switching between the commands does not move anything. */
+  min-height: 54px;
+  padding-block: 5px;
+  border-radius: 0;
+}
+
+.steps {
+  list-style: none;
+}
+.detail {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.reconnect {
+  width: 100%;
+  margin-top: 16px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--page);
+  font-weight: 550;
+}
+.reconnect:hover {
+  opacity: 0.88;
+}
+.reconnect:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+footer {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-tone='waiting'] #status::before {
+    animation: pulse 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes pulse {
+    to {
+      opacity: 0.25;
+    }
+  }
+}

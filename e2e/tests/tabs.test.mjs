@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { McpClient } from '../lib/mcp.mjs';
+import { useBrowser } from '../lib/setup.mjs';
+
+const b = useBrowser(12411, {
+  '/focus':
+    '<title>Focus</title><input id=i><script>window.seen=[];i.focus();for(const e of ["focus","blur"]){addEventListener(e,()=>seen.push("win-"+e));i.addEventListener(e,()=>seen.push("input-"+e))}document.addEventListener("visibilitychange",()=>seen.push(document.visibilityState))</script>',
+  '/timers':
+    '<title>Timers</title><script>window.n=0;(function f(){n++;setTimeout(f,10)})()</script>',
+});
+
+/** Ask Chrome itself which tabs exist. */
+const chromeTabs = async () => await b.mcp.run('return await tabs.list()');
+
+test('an open page is reused, a missing one is opened in the background', async () => {
+  const [{ id: activeBefore }] = (await chromeTabs()).filter((t) => t.active);
+  const first = await b.open('/form');
+  assert.equal(await b.open('/form'), first);
+  const { text } = await b.mcp.call('run', {
+    url: `${b.site.origin}/form`,
+    code: 'return page.id',
+  });
+  assert.match(text, new RegExp(`=> ${first}$`));
+  const tabs = await chromeTabs();
+  assert.equal(tabs.filter((t) => t.url.endsWith('/form')).length, 1);
+  assert.equal(tabs.find((t) => t.active).id, activeBefore, 'focus must not move');
+});
+
+test('tabs are not put into a group', async () => {
+  const id = await b.open('/form');
+  await b.mcp.run("await page.fill('#i0', 'x')", { tab: id });
+  const { targetInfos } = await b.chrome.cdp('Target.getTargets');
+  const worker = targetInfos.find(
+    (t) => t.type === 'service_worker' && t.url.includes(b.chrome.extensionId),
+  );
+  const { sessionId } = await b.chrome.cdp('Target.attachToTarget', {
+    targetId: worker.targetId,
+    flatten: true,
+  });
+  const { result } = await b.chrome.cdp(
+    'Runtime.evaluate',
+    {
+      expression: 'chrome.tabs.query({}).then(t=>t.map(x=>x.groupId))',
+      awaitPromise: true,
+      returnByValue: true,
+    },
+    sessionId,
+  );
+  assert.ok(
+    result.value.every((group) => group === -1),
+    JSON.stringify(result.value),
+  );
+});
+
+test('the same page with another query is navigated instead of duplicated', async () => {
+  const id = await b.open('/list?a=1');
+  assert.equal(await b.open('/list?a=2'), id);
+});
+
+test('fragment routes get their own tab, plain anchors share one', async () => {
+  const route = await b.open('/big#/a');
+  assert.notEqual(await b.open('/big#/b'), route);
+  assert.equal(await b.open('/big#/a'), route);
+  const id = await b.open('/form#a');
+  assert.equal(await b.open('/form#b'), id);
+  const code = `await page.goto('${b.site.origin}/form#/b'); await page.goto('${b.site.origin}/form#/c'); return page.url()`;
+  assert.match(await b.mcp.run(code, { tab: id }), /#\/c$/);
+});
+
+test('newTab always opens another tab', async () => {
+  const id = await b.open('/form');
+  const { text } = await b.mcp.call('tabs', {
+    action: 'open',
+    url: `${b.site.origin}/form`,
+    newTab: true,
+  });
+  const other = Number(/\[tab (\d+)\]/.exec(text)[1]);
+  assert.notEqual(other, id);
+  await b.mcp.call('tabs', { action: 'close', tab: other });
+});
+
+test('a script stays on its tab when the user switches tabs', async () => {
+  const id = await b.open('/form');
+  const other = await b.open('/big');
+  const run = b.mcp.run(
+    "await page.waitForTimeout(300); await page.fill('#i3', 'locked'); return [page.id, await page.inputValue('#i3')]",
+    { tab: id },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const user = await new McpClient(b.port).connect();
+  await user.call('tabs', { action: 'activate', tab: other });
+  assert.deepEqual(await run, [id, 'locked']);
+});
+
+test('a closed tab is an error and never replaced by another tab', async () => {
+  const session = await new McpClient(b.port).connect();
+  const opened = await session.call('tabs', { action: 'open', url: `${b.site.origin}/link` });
+  const id = Number(/\[tab (\d+)\]/.exec(opened.text)[1]);
+  await b.mcp.call('tabs', { action: 'close', tab: id });
+  for (const args of [{ tab: id }, {}]) {
+    const { text, isError } = await session.call('run', { code: 'return 1', ...args });
+    assert.ok(isError);
+    assert.match(text, /is closed/);
+  }
+});
+
+test('tab: "active" and text matches', async () => {
+  const id = await b.open('/big');
+  await b.mcp.call('tabs', { action: 'activate', tab: id });
+  assert.equal(await b.mcp.run('return page.id', { tab: 'active' }), id);
+  assert.equal(await b.mcp.run('return page.id', { tab: 'Big' }), id);
+  const missing = await b.mcp.call('run', { tab: 'no such page', code: 'return 1' });
+  assert.match(missing.text, /No open tab matches/);
+});
+
+test('reading a background tab leaves it alone, acting on it does not', async () => {
+  const id = await b.open('/focus');
+  await b.mcp.call('snapshot', { tab: id });
+  await b.mcp.call('screenshot', { tab: id });
+  const read =
+    "await page.console(); await page.snapshot(); await page.locator('#i').inputValue(); return await page.evaluate(() => window.seen.join(' '))";
+  assert.equal(await b.mcp.run(read, { tab: id }), '');
+  const act = "await page.fill('#i', 'x'); return await page.evaluate(() => window.seen.join(' '))";
+  assert.match(await b.mcp.run(act, { tab: id }), /win-focus/);
+});
+
+test('page timers run at full speed in a background tab while a script runs', async () => {
+  const id = await b.open('/timers');
+  const ticks = await b.mcp.run(
+    'const a = await page.evaluate("n"); await page.waitForTimeout(500); return await page.evaluate("n") - a',
+    { tab: id },
+  );
+  assert.ok(ticks > 5, `only ${ticks} ticks in 500ms`);
+});
+
+test('goto, reload, history and waiting for the address', async () => {
+  const id = await b.open('/link');
+  const code = `await page.click('#slow'); const arrived = await page.textContent('#done');
+    await page.goBack(); const back = page.url(); await page.goForward(); await page.reload();
+    await page.waitForURL('**/slow'); return [arrived, new URL(back).pathname, new URL(page.url()).pathname]`;
+  assert.deepEqual(await b.mcp.run(code, { tab: id }), ['Arrived', '/link', '/slow']);
+});
+
+test('a failed navigation is reported', async () => {
+  const { text, isError } = await b.mcp.call('run', {
+    code: "await page.goto('http://127.0.0.1:9/')",
+    tab: await b.open('/form'),
+  });
+  assert.ok(isError);
+  assert.match(text, /ERR_/);
+  await b.mcp.call('run', { code: `await page.goto('${b.site.origin}/form')` });
+});
+
+test('an endless loop is terminated and the session keeps working', async () => {
+  const id = await b.open('/form');
+  const started = Date.now();
+  const { text, isError } = await b.mcp.call('run', {
+    code: "console.log('before'); while (true) {}",
+    timeoutMs: 1000,
+    tab: id,
+  });
+  assert.ok(isError);
+  assert.match(text, /before\nError: .*terminated/);
+  assert.ok(Date.now() - started < 4000);
+  assert.equal(await b.mcp.run('return 5', { tab: id }), 5);
+});
+
+test('a script that waits too long is stopped with its logs', async () => {
+  const { text, isError } = await b.mcp.call('run', {
+    code: "console.log('one'); await page.waitForTimeout(60000)",
+    timeoutMs: 1000,
+    tab: await b.open('/form'),
+  });
+  assert.ok(isError);
+  assert.match(text, /one\nError: .*time limit/);
+});
+
+test('state survives between calls of a session and is not shared with others', async () => {
+  const id = await b.open('/form');
+  await b.mcp.run("state.x = { n: 1, field: page.locator('#i5') }", { tab: id });
+  assert.equal(
+    await b.mcp.run("await state.x.field.fill('kept'); return await state.x.field.inputValue()", {
+      tab: id,
+    }),
+    'kept',
+  );
+  const other = await new McpClient(b.port).connect();
+  assert.equal(await other.run('return typeof state.x', { tab: id }), 'undefined');
+});
+
+test('scripts have no network and no extension access', async () => {
+  const code = `const net = await fetch('http://127.0.0.1:${b.port}/health').then(() => 'reached', () => 'blocked'); return [net, typeof globalThis.chrome?.runtime, typeof globalThis.chrome?.tabs]`;
+  assert.deepEqual(await b.mcp.run(code, { tab: await b.open('/form') }), [
+    'blocked',
+    'undefined',
+    'undefined',
+  ]);
+});
+
+test('requests from web pages are refused', async () => {
+  const url = `http://127.0.0.1:${b.port}/mcp`;
+  const post = (headers) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: '{}',
+    }).then((r) => r.status);
+  assert.equal(await post({ origin: 'https://evil.example' }), 403);
+  assert.equal(await post({ origin: 'null' }), 403);
+  const reached = await b.mcp.run(
+    `return await page.evaluate(() => fetch('${url}', {method:'POST', body:'{}'}).then((r) => r.status, () => 'blocked'))`,
+    { tab: await b.open('/form') },
+  );
+  assert.equal(reached, 'blocked');
+});

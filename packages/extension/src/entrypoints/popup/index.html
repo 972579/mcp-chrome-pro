@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>MCP Chrome Pro</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <!-- Shapes used by the copy buttons, see copyButton in main.ts. -->
+    <svg hidden>
+      <symbol id="copy" viewBox="0 0 16 16">
+        <rect x="5.5" y="5.5" width="8" height="8" rx="1.8" />
+        <path
+          d="M10.5 5.5V4.3a1.8 1.8 0 0 0-1.8-1.8H4.3a1.8 1.8 0 0 0-1.8 1.8v4.4a1.8 1.8 0 0 0 1.8 1.8h1.2"
+        />
+      </symbol>
+      <symbol id="check" viewBox="0 0 16 16"><path d="m3 8.5 3.3 3.3L13 5" /></symbol>
+    </svg>
+    <header>
+      <img src="/icon/128.png" alt="" width="40" height="40" />
+      <div>
+        <h1>MCP Chrome Pro</h1>
+        <p id="status" role="status"></p>
+      </div>
+    </header>
+    <main id="content"></main>
+    <footer id="versions"></footer>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

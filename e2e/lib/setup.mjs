@@ -31,8 +31,12 @@ export function useBrowser(port, pages, options = {}) {
     };
   });
   after(async () => {
-    await context.chrome?.close();
-    context.site?.close();
+    try {
+      await context.chrome?.close();
+    } finally {
+      // An open server keeps the process alive, which would hide the error behind a timeout.
+      context.site?.close();
+    }
   });
   return context;
 }

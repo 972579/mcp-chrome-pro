@@ -214,8 +214,14 @@ function rememberedUpdate(): UpdateInfo | undefined {
  * Replace the part about updates, and hide it when there is nothing to say.
  * @param view What to show.
  * @param info Version that the button installs.
+ * @param checking Whether a check is under way. Nothing can be installed until it is done, so the
+ *   button cannot be pressed.
  */
-function renderUpdate(view: UpdateView | undefined, info: UpdateInfo | undefined): void {
+function renderUpdate(
+  view: UpdateView | undefined,
+  info: UpdateInfo | undefined,
+  checking: boolean,
+): void {
   const content: HTMLElement[] = [];
   if (view) content.push(create('p', { textContent: view.text }));
   if (view?.detail) content.push(create('p', { className: 'detail', textContent: view.detail }));
@@ -223,6 +229,7 @@ function renderUpdate(view: UpdateView | undefined, info: UpdateInfo | undefined
   if (view?.button && info) {
     const { label, force } = view.button;
     const button = create('button', { type: 'button', className: 'primary', textContent: label });
+    button.disabled = checking;
     button.addEventListener('click', async () => {
       button.disabled = true;
       pressed = true;
@@ -282,7 +289,7 @@ async function refresh(): Promise<void> {
   const running = pressed ? update.running : undefined;
   const state: PopupState = { ...link, update: { ...update, info, running } };
   if (hasChanged('update', [state, asked])) {
-    renderUpdate(updateViewOf(state, own, asked, texts), info);
+    renderUpdate(updateViewOf(state, own, asked, texts), info, update.phase === 'checking');
     renderCheck(state);
   }
   if (!link.connected || checkedToday) return;
@@ -292,6 +299,9 @@ async function refresh(): Promise<void> {
 
 byId('check-update').addEventListener('click', async () => {
   asked = true;
+  // At once, not with the next look at the state: an update pressed in between would be ignored.
+  const install = byId('update').querySelector<HTMLButtonElement>('button.primary');
+  if (install) install.disabled = true;
   await ask('check-update');
   await refresh();
 });

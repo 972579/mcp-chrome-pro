@@ -13,6 +13,12 @@ const PROTOCOL_VERSION = '1.3';
  * step, because every new attach makes the debugging bar slide in and moves the page.
  */
 const LINGER_MS = 10_000;
+/**
+ * How long after an attach the page may still have its old size; nearly twice what the bar needs.
+ * Not every Chrome shrinks the page step by step while the bar slides in. On Linux the size changes
+ * only once, about 150ms after the attach, and the page looks steady until then.
+ */
+const BAR_SLIDE_MS = 300;
 /** How long Chrome keeps the bar after a detach. */
 const BAR_LINGER_MS = 4500;
 /** Until when the bar of this extension is certainly up; Infinity while something is attached. */
@@ -35,6 +41,8 @@ interface Connection {
   holders: Map<string, number>;
   handlers: Set<EventHandler>;
   detachTimer?: ReturnType<typeof setTimeout>;
+  /** When Chrome accepted the connection, which is when the bar starts to appear. */
+  attachedAt: number;
   /** The bar appeared with this connection, so the page is still moving when it is first used. */
   cold: boolean;
   /** Set once the page was told that it is focused. */
@@ -102,12 +110,16 @@ async function connect(tabId: number): Promise<void> {
 export async function hold(tabId: number, holder: string): Promise<void> {
   let connection = connections.get(tabId);
   if (!connection) {
-    connection = {
-      ready: connect(tabId),
+    const created: Connection = {
+      ready: connect(tabId).then(() => {
+        created.attachedAt = Date.now();
+      }),
       holders: new Map(),
       handlers: new Set(),
+      attachedAt: 0,
       cold: !connections.size && Date.now() > barUntil,
     };
+    connection = created;
     connections.set(tabId, connection);
   }
   clearTimeout(connection.detachTimer);
@@ -143,11 +155,12 @@ export function release(tabId: number, holder: string): void {
 
 /**
  * Runs in the page: wait until its size has stopped changing. The debugging bar takes about 170ms
- * to slide in above the visible tab and shrinks the page step by step; positions measured
+ * to slide in above the visible tab and shrinks the page, mostly step by step; positions measured
  * meanwhile are outdated by the time a click arrives.
+ * @param least Milliseconds to watch at least, because the page may not have started to move.
  * @returns Resolves after 100ms without a change, or after one second.
  */
-function steadyViewport(): Promise<void> {
+function steadyViewport(least: number): Promise<void> {
   return new Promise((resolve) => {
     const start = performance.now();
     let size = '';
@@ -162,7 +175,8 @@ function steadyViewport(): Promise<void> {
         frames = 0;
       } else frames += 1;
       // Counting frames as well keeps a page that was busy for a while from passing at once.
-      if ((now - since >= 100 && frames >= 4) || now - start > 1000) resolve();
+      const steady = now - start >= least && now - since >= 100 && frames >= 4;
+      if (steady || now - start > 1000) resolve();
       else requestAnimationFrame(check);
     };
     check();
@@ -176,16 +190,18 @@ const STEADY_ATTEMPTS = 5;
  * Watch a tab until the debugging bar has stopped moving its page. Tabs in the background are not
  * moved, because the bar belongs to the visible one.
  * @param tabId Attached tab.
+ * @param attachedAt When it was attached; the bar needs `BAR_SLIDE_MS` from then on.
  * @returns Resolves when the page is at rest, or cannot be watched; never rejects.
  */
-async function barSettled(tabId: number): Promise<void> {
+async function barSettled(tabId: number, attachedAt: number): Promise<void> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab?.active) return;
   for (let attempt = 0; attempt < STEADY_ATTEMPTS; attempt += 1) {
+    const least = Math.max(0, attachedAt + BAR_SLIDE_MS - Date.now());
     // A navigation ends the evaluation with an error, while the bar goes on moving the new page.
     const watched = await chrome.debugger
       .sendCommand({ tabId }, 'Runtime.evaluate', {
-        expression: `(${steadyViewport})()`,
+        expression: `(${steadyViewport})(${least})`,
         awaitPromise: true,
       })
       .then(
@@ -199,8 +215,9 @@ async function barSettled(tabId: number): Promise<void> {
 
 /**
  * Wait until the debugging bar has stopped moving the page. Needed before positions are measured or
- * used without a check of what the input hit; clicks have such a check and do not wait. Only the
- * first action on a tab makes the page move, so before one there is nothing to wait for.
+ * used without a check of what the input hit; clicks have such a check and do not wait, unless the
+ * bar makes the page jump, see `barJumps`. Only the first action on a tab makes the page move, so
+ * before one there is nothing to wait for.
  * @param tabId Tab whose connection the caller holds.
  * @returns True when it had to wait, so that positions measured before are outdated.
  */
@@ -209,6 +226,22 @@ export async function steady(tabId: number): Promise<boolean> {
   if (!moving) return false;
   await moving;
   return true;
+}
+
+/** Whether the bar moves the page in one jump, see `barJumps`. */
+let jumps: Promise<boolean> | undefined;
+
+/**
+ * Whether the debugging bar moves the page in one jump instead of small steps, as it does on Linux.
+ * Then the page can jump between the press and the release of a click, which is half a click that
+ * must not be repeated. Small steps rarely take an element away from under the pointer.
+ * @returns True on Linux; asked once and remembered.
+ */
+export function barJumps(): Promise<boolean> {
+  return (jumps ??= chrome.runtime.getPlatformInfo().then(
+    ({ os }) => os === 'linux',
+    () => false,
+  ));
 }
 
 /**
@@ -230,7 +263,7 @@ export async function activate(tabId: number): Promise<void> {
       { enabled: true },
     );
     if (connection.cold) {
-      connection.moving = barSettled(tabId).then(() => {
+      connection.moving = barSettled(tabId, connection.attachedAt).then(() => {
         connection.moving = undefined;
       });
     }

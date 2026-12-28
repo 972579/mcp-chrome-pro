@@ -106,7 +106,8 @@ export async function launch({
       ...(process.env.CI ? ['--no-sandbox'] : []),
       'about:blank',
     ],
-    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
+    // A process group of its own, so that `close` can also end the processes Chrome started.
+    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true },
   );
   const pending = new Map();
   let buffer = '';
@@ -134,7 +135,9 @@ export async function launch({
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
     child.kill('SIGKILL');
     await exited;
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await endGroup(child.pid);
+    // Not rmSync: it lists a folder only once, so its retries fail when a file was added meanwhile.
+    await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
   try {
     if (managed || packageRoot !== path.join(repoRoot, 'packages/bridge')) await allowReload(cdp);
@@ -148,6 +151,26 @@ export async function launch({
     throw error;
   }
   return { cdp, profile, home, extensionId, close };
+}
+
+/**
+ * End what is left of a process group and wait until it is gone. Chrome's network service, for
+ * example, lives some milliseconds longer than the browser and still writes to the profile.
+ * @param {number} group Id of the group, which is the process id of its first process.
+ * @returns {Promise<void>} Resolves when no process is left; throws when one stays for 5 seconds.
+ */
+async function endGroup(group) {
+  for (const end = Date.now() + 5000; ;) {
+    try {
+      process.kill(-group, 'SIGKILL');
+    } catch (error) {
+      // macOS answers EPERM while only processes are left that have ended but are not collected yet.
+      if (error.code === 'ESRCH') return;
+      if (error.code !== 'EPERM') throw error;
+    }
+    if (Date.now() > end) throw new Error(`Processes of Chrome (group ${group}) do not end`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /**

@@ -219,6 +219,7 @@ test('the user can require a token while clients are connected', async () => {
     url: `chrome-extension://${b.chrome.extensionId}/popup.html`,
   });
   const { sessionId } = await b.chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
+  // Empty while the page is still loading and has no body.
   const popupText = async () =>
     (
       await b.chrome.cdp(
@@ -226,7 +227,7 @@ test('the user can require a token while clients are connected', async () => {
         { expression: 'document.body.innerText.replace(/\\s+/g, " ")', returnByValue: true },
         sessionId,
       )
-    ).result.value;
+    ).result.value ?? '';
   const until = async (check) => {
     for (const end = Date.now() + 8000; !check(await popupText());) {
       assert.ok(Date.now() < end, await popupText());

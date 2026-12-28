@@ -1,7 +1,7 @@
 /** Element actions: wait for the element, then act with real input events. */
 import type { ActionState, Landing, Point, ReadKind } from '@mcp-chrome-pro/engine';
 import { poll, sleep } from './clock';
-import { send, steady } from './debugger';
+import { barJumps, send, steady } from './debugger';
 import {
   callEngine,
   runEngine,
@@ -155,11 +155,11 @@ export async function click(
         { ...options, watch: !options.force },
         what,
       );
-      // Nothing checks a forced click, and an iframe does not see clicks that miss it, so for these
-      // the position has to be right the first time.
-      if ((options.force || target.path.length) && (await steady(ctx.tabId))) {
-        return 'the page was still moving';
-      }
+      // Nothing checks a forced click, an iframe does not see clicks that miss it, and a jump in the
+      // middle of a click cannot be repaired, so for these the position has to be right the first
+      // time.
+      const exact = options.force || target.path.length > 0 || (await barJumps());
+      if (exact && (await steady(ctx.tabId))) return 'the page was still moving';
       await clickAt(ctx.tabId, point, options);
       if (options.force) return true;
       const landed = await landing(ctx, target.frameId);

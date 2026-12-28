@@ -2,6 +2,9 @@
 import type { LinkState } from '../../background/bridge-link';
 import type { Texts } from './texts';
 
+/** Name the server gets in the clients; the same as the package, so it is easy to recognise. */
+const SERVER_NAME = 'mcp-chrome-pro';
+
 /** Something to copy, with a short name. */
 export interface Snippet {
   label: string;
@@ -24,16 +27,16 @@ export interface View {
 }
 
 /**
- * Commands and settings that add the server to the usual clients.
+ * Commands and settings that add the server to the usual clients, always as `SERVER_NAME`.
  * @param address MCP address.
  * @param texts Texts in the user's language.
  * @returns One snippet per client.
  */
 function clientSnippets(address: string, texts: Texts): Snippet[] {
-  const config = { mcpServers: { chrome: { type: 'http', url: address } } };
+  const config = { mcpServers: { [SERVER_NAME]: { type: 'http', url: address } } };
   return [
-    { label: 'Claude Code', code: `claude mcp add --transport http chrome ${address}` },
-    { label: 'Codex', code: `codex mcp add chrome --url ${address}` },
+    { label: 'Claude Code', code: `claude mcp add --transport http ${SERVER_NAME} ${address}` },
+    { label: 'Codex', code: `codex mcp add ${SERVER_NAME} --url ${address}` },
     { label: texts.otherClient, code: JSON.stringify(config, null, 2) },
   ];
 }

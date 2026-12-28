@@ -134,6 +134,11 @@ h2 {
   overflow-wrap: anywhere;
   user-select: all;
 }
+/* A word wraps as a whole; only one that is wider than the box breaks inside. */
+.snippet span {
+  display: inline-block;
+  max-width: 100%;
+}
 .copy {
   flex: none;
   display: grid;

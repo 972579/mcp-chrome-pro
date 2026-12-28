@@ -12,7 +12,7 @@ describe('viewOf', () => {
     expect(view.address).toBe('http://127.0.0.1:12400/mcp');
     expect(view.clients).toHaveLength(3);
     for (const { code } of view.clients!) expect(code).toContain(view.address);
-    expect(JSON.parse(view.clients![2].code).mcpServers.chrome.url).toBe(view.address);
+    expect(JSON.parse(view.clients![2].code).mcpServers['mcp-chrome-pro'].url).toBe(view.address);
   });
 
   it('is waiting until the first attempt has ended', () =>

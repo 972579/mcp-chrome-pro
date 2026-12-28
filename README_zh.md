@@ -25,7 +25,7 @@
 3. 在 AI 客户端里添加服务：
 
    ```bash
-   claude mcp add --transport http chrome http://127.0.0.1:12307/mcp
+   claude mcp add --transport http mcp-chrome-pro http://127.0.0.1:12307/mcp
    ```
 
    其他客户端填写地址 `http://127.0.0.1:12307/mcp`；只支持 stdio 的客户端使用命令 `mcp-chrome-pro stdio`。

@@ -54,9 +54,16 @@ test('the popup offers the settings of each client and copies them', async () =>
     return popup.evaluate('copied');
   };
   assert.equal(await copyFrom('main > .snippet'), address);
-  assert.equal(await copyFrom('.window'), `claude mcp add --transport http chrome ${address}`);
+  assert.equal(
+    await copyFrom('.window'),
+    `claude mcp add --transport http mcp-chrome-pro ${address}`,
+  );
+  const lines = await popup.evaluate(
+    "[...document.querySelectorAll('.window pre span')].map((word) => word.getClientRects().length)",
+  );
+  assert.deepEqual(new Set(lines), new Set([1]), 'a word is broken over two lines');
   await popup.evaluate("document.querySelectorAll('[role=tab]')[1].click()");
-  assert.equal(await copyFrom('.window'), `codex mcp add chrome --url ${address}`);
+  assert.equal(await copyFrom('.window'), `codex mcp add mcp-chrome-pro --url ${address}`);
   assert.equal(await popup.evaluate("document.querySelector('.window .copy').title"), 'Copied');
   assert.equal(await popup.evaluate('document.images[0].naturalWidth'), 128);
 });

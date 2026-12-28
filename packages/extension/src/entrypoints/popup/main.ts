@@ -73,16 +73,16 @@ function copyButton(code: string): HTMLButtonElement {
 }
 
 /**
- * Create a box with a text and its copy button.
+ * Create a box with a text and its copy button. Each word gets an element of its own, so that long
+ * text wraps between words and not at the hyphens of a name such as mcp-chrome-pro.
  * @param code Text to show and copy.
+ * @returns The box, not yet in the page.
  */
 function snippetBox(code: string): HTMLElement {
-  return create(
-    'div',
-    { className: 'snippet' },
-    create('pre', { textContent: code }),
-    copyButton(code),
-  );
+  const parts = code
+    .split(/(\s+)/)
+    .map((part) => (part.trim() ? create('span', { textContent: part }) : part));
+  return create('div', { className: 'snippet' }, create('pre', {}, ...parts), copyButton(code));
 }
 
 /**

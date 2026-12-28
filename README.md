@@ -1,6 +1,6 @@
 # mcp-chrome-pro
 
-[中文](README_zh.md)
+[中文](https://github.com/972579/mcp-chrome-pro/blob/master/README_zh.md)
 
 An MCP server that lets AI assistants work in the Chrome tabs you already have open.
 
@@ -25,7 +25,7 @@ You need Node.js 20 or later and Chrome 120 or later (or another Chromium browse
 3. Add the server to your AI client:
 
    ```bash
-   claude mcp add --transport http chrome http://127.0.0.1:12307/mcp
+   claude mcp add --transport http mcp-chrome-pro http://127.0.0.1:12307/mcp
    ```
 
    Other clients: use the address `http://127.0.0.1:12307/mcp`, or the command `mcp-chrome-pro stdio` if they only support stdio.
@@ -137,4 +137,4 @@ pnpm test:e2e    # real Chrome in a temporary profile; HEADED=1 shows it
 
 ## License
 
-[MIT](LICENSE). Includes code from Playwright (Apache-2.0).
+[MIT](https://github.com/972579/mcp-chrome-pro/blob/master/LICENSE). Includes code from Playwright (Apache-2.0).

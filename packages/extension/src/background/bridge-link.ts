@@ -33,8 +33,12 @@ export function linkState(): LinkState {
 /**
  * Connect to the bridge and keep reconnecting. An open port also keeps this worker alive.
  * @param handlers Implementations of the requests the bridge sends.
+ * @param onLost Called when the connection ends, and with it every MCP session.
  */
-export function connectBridge(handlers: ConstructorParameters<typeof RpcPeer>[1]): void {
+export function connectBridge(
+  handlers: ConstructorParameters<typeof RpcPeer>[1],
+  onLost: () => void,
+): void {
   const port = chrome.runtime.connectNative(HOST_NAME);
   const current = new RpcPeer<any>((message) => port.postMessage(message), handlers);
   peer = current;
@@ -52,10 +56,11 @@ export function connectBridge(handlers: ConstructorParameters<typeof RpcPeer>[1]
     const reason = chrome.runtime.lastError?.message ?? 'The bridge process ended.';
     current.close(reason);
     peer = undefined;
+    onLost();
     Object.assign(state, { connected: false, status: undefined, error: reason });
     const run = () => {
       retry = undefined;
-      connectBridge(handlers);
+      connectBridge(handlers, onLost);
     };
     const delay = RETRY_MS[Math.min(attempts, RETRY_MS.length - 1)];
     retry = { timer: setTimeout(run, delay), run };

@@ -1,6 +1,9 @@
 /** Recording of a page's network requests. */
 import { listen, send } from './debugger';
 import { ToolError } from './errors';
+import { isPrivateUrl } from './private-pages';
+import { Recordings, type RecordingRun } from './recordings';
+import { redactBody, redactHeaders, redactUrl } from './redact';
 import { watchTraffic } from './traffic';
 
 export interface NetworkOptions {
@@ -45,34 +48,22 @@ const MAX_BODY_CHARS = 100_000;
 /** Types that carry an application's data; assets are left out unless asked for. */
 const DEFAULT_TYPES = ['xhr', 'fetch', 'document', 'websocket', 'eventsource', 'other', 'ping'];
 const BODY_TYPES = ['xhr', 'fetch', 'document'];
-/** Headers that would hand the user's sign-in to the model. */
-const SECRET_HEADERS =
-  /^(cookie|set-cookie|authorization|proxy-authorization|x-csrf-token|x-xsrf-token|x-api-key)$/i;
-
-const recorders = new Map<number, Recorder>();
-chrome.tabs.onRemoved.addListener((tabId) => recorders.delete(tabId));
+const recorders = new Recordings<Recorder>((recorder) => recorder.stop());
 
 /**
- * Hide credential headers.
- * @param headers Headers from the protocol.
- */
-export function redactHeaders(headers: Record<string, string> = {}): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(headers).map(([name, value]) => [
-      name.toLowerCase(),
-      SECRET_HEADERS.test(name) ? '[hidden]' : value,
-    ]),
-  );
-}
-
-/**
- * Start recording. Recording goes on across script runs until `stopNetwork`; a second start
- * discards what was recorded so far.
- * @param tabId Target tab.
+ * Start recording. Recording goes on across script runs until `stopNetwork` or until the session
+ * ends; a second start discards what was recorded so far. Credentials are hidden before anything
+ * is kept.
+ * @param run Current run.
+ * @param tabId Target tab; rejects while another client is recording it.
  * @param options Address and type filters.
  */
-export async function startNetwork(tabId: number, options: NetworkOptions = {}): Promise<void> {
-  recorders.get(tabId)?.stop();
+export async function startNetwork(
+  { session, signal }: RecordingRun,
+  tabId: number,
+  options: NetworkOptions = {},
+): Promise<void> {
+  await recorders.claim(tabId, session);
   const pattern = options.url ? new RegExp(options.url, 'i') : undefined;
   const types =
     options.types === 'all'
@@ -86,13 +77,16 @@ export async function startNetwork(tabId: number, options: NetworkOptions = {}):
       const type = String(params.type ?? 'Other').toLowerCase();
       if ((types && !types.includes(type)) || (pattern && !pattern.test(params.request.url)))
         return;
+      // The user may open a local file in the recorded tab.
+      if (isPrivateUrl(params.request.url)) return;
       if (requests.size >= MAX_REQUESTS) requests.delete(requests.keys().next().value!);
       requests.set(params.requestId, {
         method: params.request.method,
-        url: params.request.url,
+        url: redactUrl(params.request.url),
         type,
         requestHeaders: redactHeaders(params.request.headers),
-        requestBody: params.request.postData?.slice(0, MAX_BODY_CHARS),
+        requestBody:
+          params.request.postData && redactBody(params.request.postData.slice(0, MAX_BODY_CHARS)),
         startedAt: params.timestamp,
       });
       return;
@@ -120,41 +114,44 @@ export async function startNetwork(tabId: number, options: NetworkOptions = {}):
         .then((result) => {
           record.body = result.base64Encoded
             ? `[${result.body.length} base64 characters]`
-            : result.body.slice(0, MAX_BODY_CHARS);
+            : redactBody(result.body.slice(0, MAX_BODY_CHARS));
         })
         .catch(() => undefined)
         .finally(() => bodies.delete(body));
       bodies.add(body);
     }
   });
-  recorders.set(tabId, {
-    requests,
-    bodies,
-    stop: () => {
-      stopListening();
-      recorders.delete(tabId);
-      stopWatching();
-    },
-  });
+  const stop = () => {
+    stopListening();
+    stopWatching();
+  };
+  if (signal.aborted) {
+    stop();
+    throw signal.reason;
+  }
+  recorders.set(tabId, session, { requests, bodies, stop });
 }
 
 /**
  * Stop recording and return the requests.
+ * @param run Current run; its session must have started the recording.
  * @param tabId Target tab.
  * @param options Bodies, text filter and limit.
- * @returns Requests in the order they were sent, without credentials in their headers. Requests
- *   still under way are marked `pending`, so a missing body is not mistaken for an empty one.
+ * @returns Requests in the order they were sent, with credentials hidden. Requests still under way
+ *   are marked `pending`, so a missing body is not mistaken for an empty one.
  */
 export async function stopNetwork(
+  { session }: RecordingRun,
   tabId: number,
   options: NetworkResultOptions = {},
 ): Promise<object[]> {
-  const recorder = recorders.get(tabId);
+  const recorder = recorders.get(tabId, session);
   if (!recorder)
     throw new ToolError(
       'Network recording is not running on this tab. Call page.network.start() first.',
     );
   await Promise.all(recorder.bodies);
+  recorders.delete(tabId);
   recorder.stop();
   const search = options.search ? new RegExp(options.search, 'i') : undefined;
   return [...recorder.requests.values()]

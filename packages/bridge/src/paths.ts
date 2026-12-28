@@ -9,5 +9,8 @@ export const dataDir =
 /** Folder for downloads, traces and recordings when no path is given. */
 export const filesDir = path.join(dataDir, 'files');
 
-/** Settings file with the MCP port. */
+/** The user's downloads folder; the only other place uploads may come from by default. */
+export const downloadsDir = path.join(os.homedir(), 'Downloads');
+
+/** Settings file: port, token, and folders for uploads. */
 export const configPath = path.join(dataDir, 'config.json');

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { parseRef } from '../packages/extension/src/background/engine-client';
 import { findKey, modifierMask, parseChord } from '../packages/extension/src/background/keyboard';
-import { redactHeaders, requestExpression } from '../packages/extension/src/background/network';
+import { requestExpression } from '../packages/extension/src/background/network';
 import { globToRegex } from '../packages/extension/src/background/page-api';
+import { isPrivateUrl } from '../packages/extension/src/background/private-pages';
+import {
+  isSecretName,
+  redactBody,
+  redactHeaders,
+  redactUrl,
+} from '../packages/extension/src/background/redact';
 import { compactSnapshot, limitSnapshot } from '../packages/extension/src/background/snapshot';
 import { findTab, matchTab, parseUrl } from '../packages/extension/src/background/tabs';
 
@@ -19,6 +26,22 @@ describe('parseUrl', () => {
 
   it('rejects text that is not an address', () =>
     expect(() => parseUrl('not a url')).toThrow('Not a valid URL'));
+
+  it.each([
+    'file:///etc/passwd',
+    'FILE:///etc/passwd',
+    ' file:/etc/passwd',
+    'file://server/share',
+    'view-source:file:///etc/passwd',
+    'chrome-extension://ddkfbdheopficbcmkicindphjpglodnh/popup.html',
+    'blob:chrome-extension://ddkfbdheopficbcmkicindphjpglodnh/1',
+  ])('refuses %s', (input) => expect(() => parseUrl(input)).toThrow('cannot be opened or read'));
+
+  it('allows web pages that only mention such addresses', () => {
+    for (const url of ['https://a.com/file:/x', 'https://a.com/?u=file:///x', 'about:blank', ''])
+      expect(isPrivateUrl(url), url).toBe(false);
+    expect(isPrivateUrl(undefined)).toBe(false);
+  });
 });
 
 describe('matchTab', () => {
@@ -187,6 +210,62 @@ describe('network helpers', () => {
       authorization: '[hidden]',
       'x-other': 'c',
     }));
+  it('knows credential headers beyond the standard ones, and leaves the others', () => {
+    const secret = ['Set-Cookie', 'X-Auth-Token', 'X-Api-Key', 'X-Amz-Security-Token', 'X-Auth'];
+    const plain = ['Access-Control-Allow-Credentials', 'WWW-Authenticate', 'ETag', 'X-Request-Id'];
+    const headers = redactHeaders(Object.fromEntries([...secret, ...plain].map((n) => [n, 'v'])));
+    expect(Object.keys(headers).filter((name) => headers[name] === '[hidden]')).toEqual(
+      secret.map((name) => name.toLowerCase()),
+    );
+    expect(redactHeaders({ Referer: 'https://a.com/?token=abc&q=1' }).referer).toBe(
+      'https://a.com/?token=[hidden]&q=1',
+    );
+  });
+  it('goes by the meaning of a name, not its style', () => {
+    for (const name of ['access_token', 'accessToken', 'user[password]', 'newPwd', 'csrf-token'])
+      expect(isSecretName(name), name).toBe(true);
+    for (const name of [
+      'nextPageToken',
+      'max_tokens',
+      'token_type',
+      'token_endpoint',
+      'expires_in',
+      'secretary',
+      'key',
+      'username',
+    ])
+      expect(isSecretName(name), name).toBe(false);
+  });
+  it('hides credentials in addresses', () =>
+    expect(redactUrl('/cb?code=1&access_token=a.b-c&x=2#id_token=d')).toBe(
+      '/cb?code=1&access_token=[hidden]&x=2#id_token=[hidden]',
+    ));
+  it('hides credentials in JSON and changes nothing else', () => {
+    const body = `{ "user": "a",\n "password" : "p\\"w", "otp":123456, "id":12345678901234567890, "ok":true, "token":null, "link":"https://a.com/?sig=s&n=1", "nested":[{"refreshToken":"r"}]}`;
+    const hidden = redactBody(body);
+    expect(hidden).toBe(
+      `{ "user": "a",\n "password" : "[hidden]", "otp":"[hidden]", "id":12345678901234567890, "ok":true, "token":null, "link":"https://a.com/?sig=[hidden]&n=1", "nested":[{"refreshToken":"[hidden]"}]}`,
+    );
+    expect(() => JSON.parse(hidden)).not.toThrow();
+  });
+  it('hides credentials that were cut off', () => {
+    expect(redactBody('{"a":1,"password":"sec')).toBe('{"a":1,"password":"[hidden]"');
+    expect(redactBody('{"password":"sec\\')).toBe('{"password":"[hidden]"');
+  });
+  it('hides credentials in form data', () => {
+    expect(redactBody('user=a&password=p%20w&next=/x')).toBe('user=a&password=[hidden]&next=/x');
+    const part = (name: string, value: string) =>
+      `--B\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+    expect(redactBody(`${part('user', 'a')}${part('password', 'p\r\nw')}--B--`)).toBe(
+      `${part('user', 'a')}${part('password', '[hidden]')}--B--`,
+    );
+  });
+  it('stays fast on bodies made to be slow', () => {
+    const start = performance.now();
+    for (const unit of ['"', '\\"', '"a":"', 'a=', '&', '\r\n', 'content-disposition: form-data; '])
+      redactBody(unit.repeat(100_000 / unit.length));
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
   it('cannot be broken out of by request data', () => {
     const source = requestExpression('/x"+alert(1)+"', { body: { a: '`${1}</script>' } });
     expect(() => new Function(`return ${source}`)).not.toThrow();

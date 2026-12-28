@@ -11,13 +11,13 @@ const TOPICS: Record<string, string> = {
   console:
     'page.console({level:"error|warning|log", search, limit, clear}) returns console messages and uncaught errors, including those logged before the call.',
   network:
-    'await page.network.start({url, types}) begins recording; await page.network.stop({bodies:true, search}) returns the requests; without bodies:true there are no response bodies, and pending:true marks requests that had not finished. Recording continues across calls until stop. For the result of one action, waitForResponse is simpler.',
+    'await page.network.start({url, types}) begins recording; await page.network.stop({bodies:true, search}) returns the requests; without bodies:true there are no response bodies, and pending:true marks requests that had not finished. Recording continues across calls until stop or until the client disconnects. Passwords, tokens and cookies are shown as [hidden]. For the result of one action, waitForResponse is simpler.',
   waitForResponse:
     'const r = await page.waitForResponse("/api/search", () => page.click("#go")); r.json() gives the data as soon as it arrives. The first argument is part of the address, a glob, a RegExp, or (r) => boolean; also url(), status(), ok(), headers(), text(). Playwright\'s form works too: const p = page.waitForResponse(...); await page.click(...); const r = await p. Options: {timeout} (default 20s). The page may still be drawing the data; use locator.waitFor() if you need the elements.',
   request:
     'page.request(url, {method, headers, body, timeout}) sends a request from the page, with its cookies. An object body is sent as JSON. Returns {status, headers, body}.',
   setInputFiles:
-    'locator.setInputFiles(path | url | [..]): absolute local paths, or public http(s) URLs that are downloaded first.',
+    'locator.setInputFiles(path | url | [..]): absolute local paths in the folders the user allowed (by default Downloads and ~/.mcp-chrome-pro/files), or public http(s) URLs that are downloaded first.',
   waitForDownload:
     'const file = await page.waitForDownload(() => page.click("#export")) returns {path, url, size}.',
   waitForPopup:
@@ -26,7 +26,7 @@ const TOPICS: Record<string, string> = {
     'await page.onDialog("accept", "text for prompts") before the step that opens the dialog. By default alerts are accepted, confirm and prompt are dismissed. page.dialogs() lists what appeared.',
   trace:
     'await page.trace.start({reload}); …; await page.trace.stop() returns a performance summary and the trace file path. page.trace.analyze(path, insight) gives details on one insight.',
-  gif: 'await page.gif.start({fps, maxWidth}); …; await page.gif.stop({path}) saves a recording and returns its path.',
+  gif: 'await page.gif.start({fps, maxWidth}); …; await page.gif.stop({path}) saves a recording as a new file and returns its path.',
   pickElement:
     'page.pickElement("Click the save button") asks the user to click an element and returns its selector. Raise timeoutMs of the run.',
   tabs: 'tabs.list(); tabs.open(url,{newTab}) reuses an open tab with that URL; tabs.use(id | "active" | "part of url or title").',

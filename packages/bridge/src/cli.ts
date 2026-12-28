@@ -3,20 +3,93 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { version } from '../package.json';
-import { loadConfig, parsePort } from './config';
-import { doctor } from './doctor';
+import path from 'node:path';
+import { createToken, loadConfig, parsePort, readToken, saveSettings } from './config';
+import { askHealth, doctor } from './doctor';
 import { install, uninstall } from './install';
-import { configPath } from './paths';
 
 const USAGE = `mcp-chrome-pro ${version}
 
   mcp-chrome-pro install                Register with every installed Chromium browser
       --browser <name>                  only with this one, e.g. chrome or edge
       --port <n>                        and set the MCP port
+      --upload-dir <folder>             and allow uploads from this folder, too; repeatable
+  mcp-chrome-pro auth                   Show whether AI clients need a token, and which
+  mcp-chrome-pro auth on                Require a token from AI clients
+  mcp-chrome-pro auth off               Let every program on this computer connect
   mcp-chrome-pro doctor                 Check the installation
   mcp-chrome-pro stdio                  Serve MCP over stdio (for clients without HTTP support)
   mcp-chrome-pro uninstall              Remove the registration
 `;
+
+/**
+ * Read the values of an option that may be given several times.
+ * @param args Command line arguments.
+ * @param name Option such as `--port`.
+ * @returns One entry per use; undefined where the value is missing.
+ */
+function optionValues(args: string[], name: string): (string | undefined)[] {
+  return args.flatMap((arg, i) => {
+    if (arg !== name) return [];
+    const value = args[i + 1];
+    return [value?.startsWith('--') ? undefined : value];
+  });
+}
+
+/**
+ * Allow uploads from more folders. Takes effect at once, also in a running bridge.
+ * @param folders Folders from the command line, relative ones from the current folder. Throws when
+ *   one does not exist, and changes nothing then.
+ */
+function allowUploads(folders: (string | undefined)[]): void {
+  const added = folders.map((folder) => {
+    if (!folder) throw new Error('--upload-dir needs a folder');
+    const absolute = path.resolve(folder);
+    if (!fs.statSync(absolute, { throwIfNoEntry: false })?.isDirectory())
+      throw new Error(`Not a folder: ${absolute}`);
+    return absolute;
+  });
+  saveSettings({ uploadDirs: [...new Set([...loadConfig().uploadDirs, ...added])] });
+}
+
+/**
+ * Switch authentication on or off, or show how it is set. Writes the settings file, which a running
+ * bridge follows at once.
+ * @param action `on`, `off` or nothing. Switching on again keeps the token.
+ * @returns Exit code.
+ */
+async function auth(action: string | undefined): Promise<number> {
+  if (action !== undefined && action !== 'on' && action !== 'off') {
+    console.error('Use: mcp-chrome-pro auth [on|off]');
+    return 1;
+  }
+  if (action === 'on' && !readToken()) saveSettings({ token: createToken() });
+  if (action === 'off') saveSettings({ token: undefined });
+  const token = readToken();
+  if (!token) {
+    console.log('Authentication is off: every program on this computer can connect.');
+    console.log('To require a token: mcp-chrome-pro auth on');
+    return 0;
+  }
+  const { port } = loadConfig();
+  console.log(`Authentication is on. Clients must send this header, also those already set up:
+
+  Authorization: Bearer ${token}
+
+Claude Code:
+  claude mcp remove mcp-chrome-pro
+  claude mcp add --transport http mcp-chrome-pro http://127.0.0.1:${port}/mcp --header "Authorization: Bearer ${token}"
+
+The command "mcp-chrome-pro stdio" reads the token by itself. Keep the token secret.`);
+  const health = await askHealth(port);
+  if (health && !health.auth) {
+    console.error(
+      '\nNOT IN EFFECT YET: the running bridge was started by an older version. Restart Chrome.',
+    );
+    return 1;
+  }
+  return 0;
+}
 
 /**
  * Run a command.
@@ -40,11 +113,10 @@ async function main(args: string[]): Promise<number | undefined> {
           console.error('--port needs a number between 1 and 65535');
           return 1;
         }
-        let settings = {};
-        if (fs.existsSync(configPath)) settings = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        fs.mkdirSync(new URL('.', `file://${configPath}`), { recursive: true });
-        fs.writeFileSync(configPath, `${JSON.stringify({ ...settings, port }, null, 2)}\n`);
+        saveSettings({ port });
       }
+      const folders = optionValues(args, '--upload-dir');
+      if (folders.length) allowUploads(folders);
       const only = args.indexOf('--browser');
       if (only >= 0 && !args[only + 1]) {
         console.error('--browser needs a name, e.g. chrome');
@@ -59,8 +131,15 @@ async function main(args: string[]): Promise<number | undefined> {
       console.log(
         `Load the extension, then add this MCP server to your client: http://127.0.0.1:${loadConfig().port}/mcp`,
       );
+      console.log(
+        readToken()
+          ? 'Clients need the token. To see it: mcp-chrome-pro auth'
+          : 'Every program on this computer can connect. To require a token: mcp-chrome-pro auth on',
+      );
       return 0;
     }
+    case 'auth':
+      return auth(args[1]);
     case 'uninstall':
       console.log(`Removed from: ${uninstall().join(', ') || 'nothing was registered'}`);
       return 0;

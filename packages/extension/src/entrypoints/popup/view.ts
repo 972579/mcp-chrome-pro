@@ -29,15 +29,34 @@ export interface View {
 /**
  * Commands and settings that add the server to the usual clients, always as `SERVER_NAME`.
  * @param address MCP address.
+ * @param token Token the clients must send, if authentication is on.
  * @param texts Texts in the user's language.
  * @returns One snippet per client.
  */
-function clientSnippets(address: string, texts: Texts): Snippet[] {
-  const config = { mcpServers: { [SERVER_NAME]: { type: 'http', url: address } } };
+function clientSnippets(address: string, token: string | undefined, texts: Texts): Snippet[] {
+  const authorization = `Bearer ${token}`;
+  const server = {
+    type: 'http',
+    url: address,
+    ...(token ? { headers: { Authorization: authorization } } : {}),
+  };
+  const claude = `claude mcp add --transport http ${SERVER_NAME} ${address}`;
   return [
-    { label: 'Claude Code', code: `claude mcp add --transport http ${SERVER_NAME} ${address}` },
-    { label: 'Codex', code: `codex mcp add ${SERVER_NAME} --url ${address}` },
-    { label: texts.otherClient, code: JSON.stringify(config, null, 2) },
+    {
+      label: 'Claude Code',
+      code: token ? `${claude} --header "Authorization: ${authorization}"` : claude,
+    },
+    {
+      label: 'Codex',
+      // Codex takes tokens from environment variables only; the stdio command finds it by itself.
+      code: token
+        ? `codex mcp add ${SERVER_NAME} -- ${SERVER_NAME} stdio`
+        : `codex mcp add ${SERVER_NAME} --url ${address}`,
+    },
+    {
+      label: texts.otherClient,
+      code: JSON.stringify({ mcpServers: { [SERVER_NAME]: server } }, null, 2),
+    },
   ];
 }
 
@@ -53,9 +72,9 @@ export function viewOf({ connected, status, error }: LinkState, texts: Texts): V
     return {
       tone: 'ready',
       title: texts.ready,
-      text: texts.readyText,
+      text: status.token ? texts.readyTokenText : texts.readyText,
       address,
-      clients: clientSnippets(address, texts),
+      clients: clientSnippets(address, status.token, texts),
       canReconnect: false,
     };
   }

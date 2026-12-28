@@ -15,6 +15,18 @@ describe('viewOf', () => {
     expect(JSON.parse(view.clients![2].code).mcpServers['mcp-chrome-pro'].url).toBe(view.address);
   });
 
+  it('puts the token into the settings when clients need one', () => {
+    const state = { connected: true, status: { ...status, listening: true, token: 'abc' } };
+    const view = viewOf(state, texts);
+    expect(view.text).toBe(texts.readyTokenText);
+    const [claude, codex, other] = view.clients!.map(({ code }) => code);
+    expect(claude).toMatch(/ --header "Authorization: Bearer abc"$/);
+    expect(codex).toBe('codex mcp add mcp-chrome-pro -- mcp-chrome-pro stdio');
+    expect(JSON.parse(other).mcpServers['mcp-chrome-pro'].headers).toEqual({
+      Authorization: 'Bearer abc',
+    });
+  });
+
   it('is waiting until the first attempt has ended', () =>
     expect(viewOf({ connected: false }, texts)).toMatchObject({
       tone: 'waiting',

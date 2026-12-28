@@ -10,15 +10,16 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { RUN_LIMITS, TOOLS } from '@mcp-chrome-pro/protocol';
 import { version } from '../package.json';
-import { loadConfig } from './config';
+import { loadConfig, readToken } from './config';
 
 /** How long ending the session may delay the exit. */
 const GOODBYE_MS = 500;
 
 /**
  * Serve MCP on stdin/stdout until the client disconnects. The bridge is contacted on the first
- * call and again after it restarted, so Chrome may be started later than the client. At the end the
- * session is closed, which frees its tabs for other clients at once.
+ * call and again after it restarted, so Chrome may be started later than the client. When the
+ * bridge requires a token, it is taken from the settings, so the client needs to know nothing about
+ * it. At the end the session is closed, which frees its tabs for other clients at once.
  */
 export async function runStdio(): Promise<void> {
   const url = new URL(`http://127.0.0.1:${loadConfig().port}/mcp`);
@@ -28,7 +29,9 @@ export async function runStdio(): Promise<void> {
   const connect = () => {
     client ??= (async () => {
       const next = new Client({ name: 'mcp-chrome-pro-stdio', version });
-      http = new StreamableHTTPClientTransport(url);
+      const token = readToken();
+      const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+      http = new StreamableHTTPClientTransport(url, { requestInit: { headers } });
       await next.connect(http as Parameters<Client['connect']>[0]);
       return next;
     })();
@@ -44,10 +47,10 @@ export async function runStdio(): Promise<void> {
       return (await (await connect()).callTool(params, undefined, options)) as CallToolResult;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      // Only repeat calls that cannot have reached the page: refused connections and lost sessions.
+      // Only repeat calls that cannot have reached the page: lost sessions and outdated tokens.
       const cause = (error as { cause?: { code?: string } }).cause?.code;
       client = undefined;
-      if (/session not found/i.test(message)) {
+      if (/session not found/i.test(message) || (error as { code?: unknown }).code === 401) {
         return (await (await connect()).callTool(params, undefined, options)) as CallToolResult;
       }
       const text =

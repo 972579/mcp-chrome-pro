@@ -1,10 +1,17 @@
 import fs from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
-import { parsePort } from '../packages/bridge/src/config';
-import { checkFile, safeName, saveFile } from '../packages/bridge/src/files';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createToken,
+  loadConfig,
+  parsePort,
+  readToken,
+  saveSettings,
+} from '../packages/bridge/src/config';
+import { checkFile, checkTarget, safeName, saveFile } from '../packages/bridge/src/files';
 import { hostManifest, knownBrowsers } from '../packages/bridge/src/install';
 import { readMessages, writeMessage } from '../packages/bridge/src/native-messaging';
 import {
@@ -12,8 +19,19 @@ import {
   downloadPublicUrl,
   isPublicIpAddress,
 } from '../packages/bridge/src/network-security';
-import { refuseReason } from '../packages/bridge/src/server';
+import { configPath, dataDir, downloadsDir, filesDir } from '../packages/bridge/src/paths';
+import { createHttpServer, isAuthorized, refuseReason } from '../packages/bridge/src/server';
 import { restoreBrowserEvents } from '../packages/bridge/src/trace';
+
+/** Runs before the imports, so that no test reads or changes the settings of this computer. */
+const home = vi.hoisted(() => {
+  const folder = `${process.env.TMPDIR ?? '/tmp'}/mcp-home-${process.pid}-${Date.now()}`;
+  process.env.MCP_CHROME_PRO_HOME = folder;
+  delete process.env.MCP_CHROME_PRO_PORT;
+  delete process.env.MCP_CHROME_PRO_ALLOWED_ORIGINS;
+  return folder;
+});
+afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
 
 describe('request checks', () => {
   const check = (headers: object, allowed: string[] = []) =>
@@ -40,6 +58,128 @@ describe('request checks', () => {
     expect(
       check({ host, origin: 'http://localhost:3000' }, ['http://localhost:3000']),
     ).toBeUndefined();
+  });
+});
+
+describe('settings', () => {
+  afterEach(() => fs.rmSync(configPath, { force: true }));
+
+  it('live in the folder made for this test', () => expect(dataDir).toBe(home));
+  it('have defaults without a file, and no token', () => {
+    expect(loadConfig()).toMatchObject({ port: 12_307, uploadDirs: [downloadsDir] });
+    expect(readToken()).toBeUndefined();
+  });
+  it('are changed one by one, and only the user can read them', () => {
+    saveSettings({ port: 12_400 });
+    fs.chmodSync(configPath, 0o644);
+    saveSettings({ token: 'abc' });
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({ port: 12_400, token: 'abc' });
+    if (process.platform !== 'win32') expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+    expect(readToken()).toBe('abc');
+    saveSettings({ token: undefined });
+    expect(readToken()).toBeUndefined();
+    expect(loadConfig().port).toBe(12_400);
+    expect(fs.readdirSync(dataDir)).toEqual(['config.json']);
+  });
+  it('never count as "no token" when they are broken', () => {
+    fs.mkdirSync(dataDir, { recursive: true });
+    for (const text of ['{"token":"abc"', '', '[]', '{"token":""}', '{"token":5}', 'null']) {
+      fs.writeFileSync(configPath, text);
+      expect(readToken, text).toThrow('Access is closed');
+      expect(loadConfig().port).toBe(12_307);
+    }
+    fs.writeFileSync(configPath, '{"token":"abc"');
+    expect(() => saveSettings({ port: 1 })).toThrow('Cannot change');
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('{"token":"abc"');
+  });
+});
+
+describe('authentication', () => {
+  let token: string | undefined;
+  let url = '';
+  const server = createHttpServer({
+    // The Host check needs the real port, which is known once the server listens.
+    get port() {
+      return (server.address() as AddressInfo).port;
+    },
+    version: '1',
+    allowedOrigins: [],
+    token: () => {
+      if (token === 'broken') throw new Error('Access is closed');
+      return token;
+    },
+    callTool: async () => ({ content: [{ type: 'text', text: 'ran' }] }),
+    onSessionClosed: () => undefined,
+    isExtensionConnected: () => true,
+  });
+  beforeEach(async () => {
+    token = undefined;
+    if (!server.listening)
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => void server.close());
+
+  const post = (body: object, headers: Record<string, string> = {}) =>
+    fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...headers,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }),
+    });
+  const clientInfo = { name: 'test', version: '1' };
+  const initialize = {
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo },
+  };
+
+  it('is off without a token', async () => {
+    expect((await post(initialize)).status).toBe(200);
+    expect(await (await fetch(`${url}/health`)).json()).toMatchObject({ auth: false });
+  });
+  it('lets only clients with the token in', async () => {
+    token = createToken();
+    for (const authorization of [
+      '',
+      'Bearer',
+      'Bearer x',
+      token,
+      `Basic ${token}`,
+      `Bearer ${token}x`,
+    ])
+      expect((await post(initialize, { authorization })).status, authorization).toBe(401);
+    const refused = await post(initialize);
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('www-authenticate')).toBe('Bearer');
+    expect(await refused.text()).not.toContain(token);
+    expect((await post(initialize, { authorization: `Bearer ${token}` })).status).toBe(200);
+    expect(await (await fetch(`${url}/health`)).json()).toMatchObject({ ok: true, auth: true });
+  });
+  it('cuts off sessions that started before it was switched on', async () => {
+    const session = (await post(initialize)).headers.get('mcp-session-id')!;
+    const call = { method: 'tools/call', params: { name: 'tabs', arguments: {} } };
+    expect(await (await post(call, { 'mcp-session-id': session })).text()).toContain('ran');
+    token = 'abc';
+    expect((await post(call, { 'mcp-session-id': session })).status).toBe(401);
+    const allowed = { 'mcp-session-id': session, authorization: 'bearer abc' };
+    expect(await (await post(call, allowed)).text()).toContain('ran');
+  });
+  it('lets nobody in while the settings are broken', async () => {
+    token = 'broken';
+    expect((await post(initialize)).status).toBe(503);
+  });
+  it('still refuses web pages that know the token', async () => {
+    token = 'abc';
+    const headers = { origin: 'https://evil.example', authorization: 'Bearer abc' };
+    expect((await post(initialize, headers)).status).toBe(403);
+  });
+  it('makes a new token every time', () => {
+    expect(createToken()).toMatch(/^[\w-]{43}$/);
+    expect(createToken()).not.toBe(createToken());
+    expect(isAuthorized(undefined, 'abc')).toBe(false);
   });
 });
 
@@ -124,10 +264,66 @@ describe('files', () => {
       'Cannot save',
     );
   });
-  it('checks uploads', async () => {
-    await expect(checkFile({ path: 'relative.txt' })).rejects.toThrow('absolute path');
-    await expect(checkFile({ path: folder })).rejects.toThrow('Not a file');
-    await expect(checkFile({ path: path.join(folder, 'none') })).rejects.toThrow('File not found');
+  it('never replaces a file, and says so before the content is made', async () => {
+    const target = path.join(folder, 'settings.json');
+    fs.writeFileSync(target, 'keep');
+    const link = path.join(folder, 'link.png');
+    fs.symlinkSync(path.join(folder, 'not-there-yet.png'), link);
+    for (const name of [target, link]) {
+      await expect(saveFile({ name, base64: 'aGk=' })).rejects.toThrow('already exists');
+      await expect(checkTarget({ name })).rejects.toThrow('already exists');
+    }
+    expect(fs.readFileSync(target, 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(folder, 'not-there-yet.png'))).toBe(false);
+    await expect(checkTarget({ name: path.join(folder, '.zshrc') })).rejects.toThrow('Cannot save');
+    await expect(checkTarget({ name: path.join(folder, 'new.png') })).resolves.toBeNull();
+    await expect(checkTarget({ name: 'recording.gif' })).resolves.toBeNull();
+  });
+
+  describe('uploads', () => {
+    const allowed = path.join(folder, 'allowed');
+    const write = (...parts: string[]) => {
+      const file = path.join(...parts);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'x');
+      return file;
+    };
+    const check = (file: string, folders = [allowed]) => checkFile({ path: file }, folders);
+
+    it('come from allowed folders and the files folder', async () => {
+      const file = write(allowed, 'deep', 'a.txt');
+      expect(await check(file)).toEqual({ path: fs.realpathSync(file) });
+      const own = write(filesDir, 'x', 'trace.json');
+      expect(await check(own, [])).toEqual({ path: fs.realpathSync(own) });
+    });
+    it('are refused from anywhere else, whether the file exists or not', async () => {
+      for (const file of [
+        write(folder, 'id_rsa'),
+        write(folder, 'allowed-not', 'a.txt'),
+        path.join(folder, 'missing'),
+        `${allowed}/../id_rsa`,
+        '/etc/hosts',
+      ])
+        await expect(check(file), file).rejects.toThrow('not allowed, only from');
+    });
+    it('do not follow links out of an allowed folder', async () => {
+      const link = path.join(allowed, 'innocent.txt');
+      fs.symlinkSync(write(folder, 'secret'), link);
+      await expect(check(link)).rejects.toThrow('not allowed');
+      fs.symlinkSync(folder, path.join(allowed, 'out'));
+      await expect(check(path.join(allowed, 'out', 'secret'))).rejects.toThrow('not allowed');
+    });
+    it('never come from the folder with the token', async () => {
+      await expect(check(write(configPath), [path.dirname(dataDir)])).rejects.toThrow(
+        'not allowed',
+      );
+      fs.rmSync(configPath);
+    });
+    it('must be files with an absolute path', async () => {
+      await expect(check('relative.txt')).rejects.toThrow('absolute path');
+      await expect(check(path.join(allowed, 'deep'))).rejects.toThrow('Not a file');
+      await expect(check(path.join(allowed, 'none'))).rejects.toThrow('File not found');
+    });
   });
 });
 

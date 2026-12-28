@@ -7,7 +7,7 @@ An MCP server that lets AI assistants work in the Chrome tabs you already have o
 - **Your tabs, as they are.** It uses the open tab that shows the page, with your sign-ins. If there is none, it opens one in the background. No tab groups, no stolen focus.
 - **Many steps per call.** The assistant writes a short script with Playwright's API: locate, act, wait, read, loop. One call replaces a dozen.
 - **Small.** Four tools, about 1,200 tokens of definitions. The extension is about 100 KB.
-- **Local.** Everything runs on your machine. The server listens on 127.0.0.1 and refuses requests from web pages.
+- **Local.** Everything runs on your machine. The server listens on 127.0.0.1, refuses requests from web pages, and can require a token.
 
 ## Install
 
@@ -110,10 +110,25 @@ An assistant connected to this server can do in your browser what you can do. Us
 
 - Scripts run in a sandbox without network access or extension permissions. They act only through the page API.
 - The server accepts local clients only. Requests that carry an `Origin` header are refused, so web pages cannot use it. Allow one with `MCP_CHROME_PRO_ALLOWED_ORIGINS`.
-- Cookies and authorization headers are hidden in network recordings.
-- Files given as URLs are downloaded only from public addresses.
+- Local files (`file://`) and extension pages can be neither opened nor read, also in tabs you opened yourself. To work on a local page, serve it over `http://localhost`.
+- Files are uploaded only from `~/.mcp-chrome-pro/files` and your Downloads folder, see [Settings](#settings) to allow more. Files given as URLs are downloaded only from public addresses.
+- Screenshots and recordings never replace an existing file.
+- A recording belongs to the client that started it and ends when that client disconnects.
+- Network recordings show passwords, tokens and cookies as `[hidden]`: in headers, addresses, JSON and form data. This goes by the names of the fields, so a secret under an unusual name stays visible, and a script can still read whatever the page can.
 
-Any program running under your account can reach the server.
+### Requiring a token
+
+By default every program on this computer can connect, including those of other user accounts. To let in only clients that have a token:
+
+```bash
+mcp-chrome-pro auth on
+```
+
+This prints the token and the command for Claude Code; the extension's popup shows them, too. It takes effect at once, also for clients that are already connected, so add the header `Authorization: Bearer <token>` to their settings. The command `mcp-chrome-pro stdio` needs no change, it reads the token by itself.
+
+`mcp-chrome-pro auth` shows the token again and `mcp-chrome-pro auth off` lets everyone in. For a new token, switch it off and on.
+
+The token is in `~/.mcp-chrome-pro/config.json`, which only your account can read. It keeps out other accounts, but not a malicious program that runs under yours.
 
 ## Settings
 
@@ -121,6 +136,8 @@ Any program running under your account can reach the server.
 | ---------------- | ------------------------------------------------------------------------------------------ |
 | Port             | `mcp-chrome-pro install --port 12400`, then restart Chrome                                 |
 | One browser only | `mcp-chrome-pro install --browser chrome`; the default is every installed Chromium browser |
+| Token            | `mcp-chrome-pro auth on` or `off`, see [Requiring a token](#requiring-a-token)             |
+| Upload folders   | `mcp-chrome-pro install --upload-dir ~/work` adds one; the list is in `config.json`        |
 | Files folder     | `~/.mcp-chrome-pro/files` holds recordings and traces                                      |
 | Several profiles | The first one with the extension serves the port; the next takes over when it closes       |
 

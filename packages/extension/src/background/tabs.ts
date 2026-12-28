@@ -1,6 +1,7 @@
 /** Choosing which tab a call works on. */
 import { ToolError } from './errors';
 import { mark, waitForNavigation } from './navigation';
+import { refusePrivateUrl } from './private-pages';
 import { endUses, noteUse, whoUses } from './tab-use';
 
 export type TabSpec = number | string | undefined;
@@ -17,18 +18,22 @@ export interface TabInfo {
 /**
  * Parse an address the way people write it.
  * @param input Address, with or without a scheme.
- * @returns The parsed URL; throws a readable error for anything else.
+ * @returns The parsed URL; throws a readable error for anything else, and for pages that scripts
+ *   must not touch.
  */
 export function parseUrl(input: string): URL {
   const text = input.trim();
   const local = /^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[\da-f:]+\])(:\d+)?([/?#]|$)/i.test(text);
   const hasScheme =
     /^[a-z][a-z\d+.-]*:/i.test(text) && !local && !/^[^/:]+:\d+([/?#]|$)/.test(text);
+  let url: URL;
   try {
-    return new URL(hasScheme ? text : `${local ? 'http' : 'https'}://${text}`);
+    url = new URL(hasScheme ? text : `${local ? 'http' : 'https'}://${text}`);
   } catch {
     throw new ToolError(`Not a valid URL: ${input}`);
   }
+  refusePrivateUrl(url.href);
+  return url;
 }
 
 /**

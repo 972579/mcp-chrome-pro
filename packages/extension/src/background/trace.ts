@@ -4,6 +4,7 @@ import { sleep } from './clock';
 import { hold, listen, release, send } from './debugger';
 import { ToolError } from './errors';
 import { mark, waitForNavigation } from './navigation';
+import { Recordings, type RecordingRun } from './recordings';
 
 /** Time recorded after the load event of a reload. */
 const PAINT_MS = 700;
@@ -31,18 +32,36 @@ interface Recording {
   stopListening: () => void;
 }
 
-const recordings = new Map<number, Recording>();
-chrome.tabs.onRemoved.addListener((tabId) => recordings.delete(tabId));
+/** How long an abandoned trace may take to end before the connection is given up anyway. */
+const DISCARD_MS = 5000;
+
+const recordings = new Recordings<Recording>(async (recording, tabId) => {
+  // Chrome allows one trace per tab, so the next one has to wait until this one has ended.
+  const ended = send(tabId, 'Tracing.end').then(() => recording.complete);
+  await Promise.race([ended.catch(() => undefined), sleep(DISCARD_MS)]);
+  recording.stopListening();
+  release(tabId, 'trace');
+});
 
 /**
- * Start a trace. It goes on across script runs until `stopTrace`.
- * @param tabId Target tab.
+ * Start a trace. It goes on across script runs until `stopTrace` or until the session ends.
+ * @param run Current run.
+ * @param tabId Target tab; rejects while a client is tracing it.
  * @param options `reload` loads the page again, to measure how it starts.
  */
-export async function startTrace(tabId: number, options: { reload?: boolean } = {}): Promise<void> {
-  if (recordings.has(tabId))
+export async function startTrace(
+  { session, signal }: RecordingRun,
+  tabId: number,
+  options: { reload?: boolean } = {},
+): Promise<void> {
+  if (recordings.get(tabId, session))
     throw new ToolError('A trace is already running on this tab. Stop it first.');
+  await recordings.claim(tabId, session);
   await hold(tabId, 'trace');
+  if (signal.aborted) {
+    release(tabId, 'trace');
+    throw signal.reason;
+  }
   const events: unknown[] = [];
   let finish!: () => void;
   const complete = new Promise<void>((resolve) => (finish = resolve));
@@ -50,7 +69,7 @@ export async function startTrace(tabId: number, options: { reload?: boolean } = 
     if (method === 'Tracing.dataCollected') events.push(...params.value);
     else if (method === 'Tracing.tracingComplete') finish();
   });
-  recordings.set(tabId, { events, complete, stopListening });
+  recordings.set(tabId, session, { events, complete, stopListening });
   try {
     await send(tabId, 'Tracing.start', {
       categories: CATEGORIES.join(','),
@@ -87,18 +106,22 @@ async function gzipBase64(text: string): Promise<string> {
 }
 
 /**
- * Stop the trace, save it and summarize it.
+ * Stop the trace, save it and summarize it. With a `path` that cannot be used the trace goes on, so
+ * that it can be stopped again with another one.
+ * @param run Current run; its session must have started the trace.
  * @param tabId Target tab.
- * @param options `path` for the trace file; the default is the bridge's files folder.
+ * @param options `path` for the new trace file; the default is the bridge's files folder.
  * @returns File path and a text summary.
  */
 export async function stopTrace(
+  { session }: RecordingRun,
   tabId: number,
   options: { path?: string } = {},
 ): Promise<{ path: string; summary: string }> {
-  const recording = recordings.get(tabId);
+  const recording = recordings.get(tabId, session);
   if (!recording)
     throw new ToolError('No trace is running on this tab. Call page.trace.start() first.');
+  if (options.path) await askBridge('checkTarget', { name: options.path });
   recordings.delete(tabId);
   try {
     await send(tabId, 'Tracing.end');

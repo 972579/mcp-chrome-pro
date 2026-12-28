@@ -125,7 +125,9 @@ test('dialogs never block and follow onDialog', async () => {
 });
 
 test('uploads through a hidden input, and refuses bad paths', async () => {
-  const file = path.join(b.chrome.home, 'note.txt');
+  const folder = path.join(b.chrome.home, 'files');
+  const file = path.join(folder, 'note.txt');
+  fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(file, 'hello');
   const tab = await b.open('/files');
   assert.equal(
@@ -136,7 +138,12 @@ test('uploads through a hidden input, and refuses bad paths', async () => {
     'note.txt=hello',
   );
   assert.match(
-    (await b.mcp.call('run', { code: "await page.setInputFiles('#f','/no/such/file')", tab })).text,
+    (
+      await b.mcp.call('run', {
+        code: `await page.setInputFiles('#f', ${JSON.stringify(path.join(folder, 'none'))})`,
+        tab,
+      })
+    ).text,
     /File not found/,
   );
   assert.match(

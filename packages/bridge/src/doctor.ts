@@ -1,6 +1,6 @@
 /** `mcp-chrome-pro doctor`: checks each link of the chain and says how to fix the first broken one. */
 import fs from 'node:fs';
-import { loadConfig } from './config';
+import { loadConfig, readToken } from './config';
 import { knownBrowsers, manifestPath } from './install';
 
 /**
@@ -36,20 +36,57 @@ export async function doctor(): Promise<number> {
     return 1;
   }
 
-  const { port } = loadConfig();
+  let token: string | undefined;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/health`, {
-      signal: AbortSignal.timeout(2000),
-    });
-    const health = (await response.json()) as { ok?: boolean; version?: string };
-    if (!health.ok || !health.version) throw new Error('unexpected answer');
-    report(true, `bridge ${health.version} is running, MCP address: http://127.0.0.1:${port}/mcp`);
-    return 0;
-  } catch {
+    token = readToken();
+  } catch (error) {
+    report(false, (error as Error).message);
+    return 1;
+  }
+  const { port } = loadConfig();
+  const health = await askHealth(port);
+  if (!health) {
     report(false, `nothing answers on http://127.0.0.1:${port}`);
     console.log(
       '      Open Chrome, check that the MCP Chrome Pro extension is enabled, and click its icon.',
     );
     return 1;
+  }
+  report(true, `bridge ${health.version} is running, MCP address: http://127.0.0.1:${port}/mcp`);
+  if (token && !health.auth) {
+    report(false, 'the running bridge does not ask for the token yet');
+    console.log('      It was started by an older version. Restart Chrome.');
+    return 1;
+  }
+  report(
+    true,
+    token
+      ? 'clients need the token; show it with: mcp-chrome-pro auth'
+      : 'every program on this computer can connect; to require a token: mcp-chrome-pro auth on',
+  );
+  return 0;
+}
+
+/** What a running bridge says about itself. */
+export interface Health {
+  version: string;
+  /** Whether it requires a token; versions that cannot do that leave it out. */
+  auth?: boolean;
+}
+
+/**
+ * Ask the running bridge for its state.
+ * @param port MCP port.
+ * @returns The answer, or undefined when no bridge answers there within two seconds.
+ */
+export async function askHealth(port: number): Promise<Health | undefined> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    const health = (await response.json()) as Partial<Health> & { ok?: boolean };
+    return health.ok && health.version ? (health as Health) : undefined;
+  } catch {
+    return undefined;
   }
 }

@@ -25,6 +25,7 @@ import { pickElement } from './picker';
 import { takeScreenshot, type ScreenshotOptions } from './screenshot';
 import { takeSnapshot, type SnapshotOptions } from './snapshot';
 import { openUrl, parseUrl, rememberTab, requireTab, resolveTab, type TabSpec } from './tabs';
+import { redactHeaders } from './redact';
 import { analyzeTrace, startTrace, stopTrace } from './trace';
 import { expectResponses, forgetResponses, nextResponse, type ResponsePattern } from './traffic';
 
@@ -133,6 +134,20 @@ export const readOnlyMethods = new Set([
   'download.expect',
   'download.forget',
   'popup.expect',
+  'close',
+  'tabs.list',
+  'tabs.open',
+  'tabs.use',
+]);
+
+/**
+ * Methods that do not touch what a page shows, so they are allowed on any tab. All others are
+ * refused on local files and extension pages, see `refusePrivateUrl`.
+ */
+export const anyTabMethods = new Set([
+  'info',
+  'goto',
+  'bringToFront',
   'close',
   'tabs.list',
   'tabs.open',
@@ -350,24 +365,29 @@ export const pageMethods: Record<
 
   // Developer tools
   console: (_run, tabId, options?: ConsoleOptions) => readConsole(tabId, options),
-  'network.start': (_run, tabId, options?: NetworkOptions) => startNetwork(tabId, options),
-  'network.stop': (_run, tabId, options?: NetworkResultOptions) => stopNetwork(tabId, options),
-  request: (run, tabId, url: string, options?: RequestOptions) =>
-    actions.evaluate(context(run, tabId), requestExpression(url, options), false, undefined),
+  'network.start': (run, tabId, options?: NetworkOptions) => startNetwork(run, tabId, options),
+  'network.stop': (run, tabId, options?: NetworkResultOptions) => stopNetwork(run, tabId, options),
+  /** Send a request from the page. Credential headers of the response are hidden. */
+  async request(run, tabId, url: string, options?: RequestOptions) {
+    const expression = requestExpression(url, options);
+    const response = await actions.evaluate(context(run, tabId), expression, false, undefined);
+    const { headers, ...rest } = response as { headers: Record<string, string> };
+    return { ...rest, headers: redactHeaders(headers) };
+  },
 
   /** Start a performance trace, without the layout work that the debugging bar causes. */
-  'trace.start': async (_run, tabId, options?: Options) => {
+  'trace.start': async (run, tabId, options?: Options) => {
     await steady(tabId);
-    return startTrace(tabId, options);
+    return startTrace(run, tabId, options);
   },
-  'trace.stop': (_run, tabId, options?: Options) => stopTrace(tabId, options),
+  'trace.stop': (run, tabId, options?: Options) => stopTrace(run, tabId, options),
   'trace.analyze': (_run, _tabId, path: string, insight?: string) => analyzeTrace(path, insight),
   /** Start a recording, once all its frames will have the same size. */
-  'gif.start': async (_run, tabId, options?: GifOptions) => {
+  'gif.start': async (run, tabId, options?: GifOptions) => {
     await steady(tabId);
-    return startGif(tabId, options);
+    return startGif(run, tabId, options);
   },
-  'gif.stop': (_run, tabId, options?: Options) => stopGif(tabId, options),
+  'gif.stop': (run, tabId, options?: Options) => stopGif(run, tabId, options),
   pickElement: (run, tabId, prompt?: string) => pickElement(context(run, tabId), prompt),
 
   // Files and new pages

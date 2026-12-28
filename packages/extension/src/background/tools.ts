@@ -2,6 +2,7 @@
 import { runTimeout, type ToolCall, type ToolResult } from '@mcp-chrome-pro/protocol';
 import { askBridge } from './bridge-link';
 import { messageOf, ToolError } from './errors';
+import { refusePrivateUrl } from './private-pages';
 import { takeScreenshot } from './screenshot';
 import { runScript } from './script-runner';
 import { assertSelector, takeSnapshot } from './snapshot';
@@ -39,12 +40,15 @@ const tools: Record<string, (session: string, args: Args) => Promise<ToolResult>
   async snapshot(session, args) {
     if (args.selector !== undefined) assertSelector(args.selector);
     const { tab, note } = await resolveTab(session, args.tab as TabSpec, args.url);
+    refusePrivateUrl(tab.url);
     const text = await takeSnapshot({ tabId: tab.id, timeoutMs: READ_TIMEOUT_MS }, args);
     return textResult(`${heading(tab, note)}\n${text}`);
   },
 
   async screenshot(session, args) {
     const { tab, note } = await resolveTab(session, args.tab as TabSpec, args.url);
+    refusePrivateUrl(tab.url);
+    if (typeof args.path === 'string') await askBridge('checkTarget', { name: args.path });
     const type = typeof args.path === 'string' && /\.png$/i.test(args.path) ? 'png' : 'jpeg';
     const image = await takeScreenshot(
       { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS },

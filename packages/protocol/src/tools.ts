@@ -69,7 +69,8 @@ export const TOOLS: ToolDefinition[] = [
         maxChars: { type: 'number', description: 'Output limit (default 20000).' },
       },
     },
-    annotations: { title: 'Read a page', readOnlyHint: true },
+    // Not read-only: `url` opens or navigates a tab, which sends a request to any address.
+    annotations: { title: 'Read a page', readOnlyHint: false, openWorldHint: true },
   },
   {
     name: 'screenshot',
@@ -84,11 +85,12 @@ export const TOOLS: ToolDefinition[] = [
         fullPage: { type: 'boolean', description: 'The whole scrollable page.' },
         path: {
           type: 'string',
-          description: 'Save to this absolute path instead of returning the image.',
+          description: 'Save to this absolute path, a new file, instead of returning the image.',
         },
       },
     },
-    annotations: { title: 'Screenshot', readOnlyHint: true },
+    // Not read-only: `url` as above, and `path` writes a file.
+    annotations: { title: 'Screenshot', readOnlyHint: false, openWorldHint: true },
   },
   {
     name: 'tabs',

@@ -3,6 +3,8 @@
 export interface Texts {
   ready: string;
   readyText: string;
+  /** Instead of `readyText` when clients need the token. */
+  readyTokenText: string;
   connecting: string;
   connectingText: string;
   portTaken: string;
@@ -31,6 +33,7 @@ export interface Texts {
 const en: Texts = {
   ready: 'Ready',
   readyText: 'AI assistants can work in your tabs.',
+  readyTokenText: 'AI assistants that have the token can work in your tabs.',
   connecting: 'Connecting',
   connectingText: 'Starting the local bridge…',
   portTaken: 'Port in use',
@@ -60,6 +63,7 @@ const en: Texts = {
 const zh: Texts = {
   ready: '已就绪',
   readyText: 'AI 助手可以使用你的标签页。',
+  readyTokenText: '持有令牌的 AI 助手可以使用你的标签页。',
   connecting: '正在连接',
   connectingText: '正在启动本地程序…',
   portTaken: '端口被占用',

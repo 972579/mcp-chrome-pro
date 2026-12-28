@@ -35,6 +35,10 @@ describe('tool definitions', () => {
     expect(JSON.stringify(TOOLS).length / 3.8).toBeLessThan(2500);
   });
 
+  it('do not claim to be read-only, because each can open addresses', () => {
+    for (const { annotations } of TOOLS) expect(annotations?.readOnlyHint).not.toBe(true);
+  });
+
   it('are the four documented tools', () => {
     expect(TOOLS.map((tool) => tool.name)).toEqual(['run', 'snapshot', 'screenshot', 'tabs']);
   });

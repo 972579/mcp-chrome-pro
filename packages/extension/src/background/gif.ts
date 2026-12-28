@@ -3,6 +3,7 @@ import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { askBridge } from './bridge-link';
 import { hold, release, send } from './debugger';
 import { ToolError } from './errors';
+import { Recordings, type RecordingRun } from './recordings';
 
 export interface GifOptions {
   /** Frames per second, 1 to 10. */
@@ -19,22 +20,32 @@ interface Recording {
 }
 
 const MAX_FRAMES = 300;
-const recordings = new Map<number, Recording>();
-chrome.tabs.onRemoved.addListener((tabId) => {
-  clearInterval(recordings.get(tabId)?.timer);
-  recordings.delete(tabId);
+const recordings = new Recordings<Recording>((recording, tabId) => {
+  clearInterval(recording.timer);
+  release(tabId, 'gif');
 });
 
 /**
  * Start recording. Frames are taken with the screenshot command, which also works for background
- * tabs. Recording goes on across script runs until `stopGif` or until the frame limit.
- * @param tabId Target tab.
+ * tabs. Recording goes on across script runs until `stopGif`, until the frame limit or until the
+ * session ends.
+ * @param run Current run.
+ * @param tabId Target tab; rejects while a client is recording it.
  * @param options Frame rate and size.
  */
-export async function startGif(tabId: number, options: GifOptions = {}): Promise<void> {
-  if (recordings.has(tabId))
+export async function startGif(
+  { session, signal }: RecordingRun,
+  tabId: number,
+  options: GifOptions = {},
+): Promise<void> {
+  if (recordings.get(tabId, session))
     throw new ToolError('A recording is already running on this tab. Stop it first.');
+  await recordings.claim(tabId, session);
   await hold(tabId, 'gif');
+  if (signal.aborted) {
+    release(tabId, 'gif');
+    throw signal.reason;
+  }
   const fps = Math.min(Math.max(options.fps ?? 4, 1), 10);
   const capture = async () => {
     if (recording.capturing || recording.frames.length >= MAX_FRAMES) return;
@@ -57,23 +68,27 @@ export async function startGif(tabId: number, options: GifOptions = {}): Promise
     maxWidth: options.maxWidth ?? 800,
     timer: setInterval(capture, 1000 / fps),
   };
-  recordings.set(tabId, recording);
+  recordings.set(tabId, session, recording);
   await capture();
 }
 
 /**
- * Stop recording and save the GIF.
+ * Stop recording and save the GIF. With a `path` that cannot be used the recording goes on, so that
+ * it can be stopped again with another one.
+ * @param run Current run; its session must have started the recording.
  * @param tabId Target tab.
- * @param options `path` for the file; the default is the bridge's files folder.
+ * @param options `path` for the new file; the default is the bridge's files folder.
  * @returns File path, number of frames and length.
  */
 export async function stopGif(
+  { session }: RecordingRun,
   tabId: number,
   options: { path?: string } = {},
 ): Promise<{ path: string; frames: number; seconds: number }> {
-  const recording = recordings.get(tabId);
+  const recording = recordings.get(tabId, session);
   if (!recording)
     throw new ToolError('No recording is running on this tab. Call page.gif.start() first.');
+  if (options.path) await askBridge('checkTarget', { name: options.path });
   clearInterval(recording.timer);
   await recording.capturing;
   recordings.delete(tabId);

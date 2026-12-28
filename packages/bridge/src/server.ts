@@ -1,5 +1,5 @@
 /** MCP server over Streamable HTTP, bound to loopback. */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -21,6 +21,11 @@ export interface ServerOptions {
   port: number;
   version: string;
   allowedOrigins: string[];
+  /**
+   * Token that clients must send, or undefined to let every local program in. Asked for every
+   * request; when it throws, the request is refused.
+   */
+  token: () => string | undefined;
   /** Runs a tool in the extension. */
   callTool: (call: ToolCall) => Promise<ToolResult>;
   /** Called when a session ended or expired. */
@@ -52,6 +57,19 @@ export function refuseReason(
   if (headers.origin !== undefined && !allowedOrigins.includes(headers.origin))
     return 'Origin not allowed';
   return undefined;
+}
+
+/**
+ * Decide whether a request carries the token.
+ * @param header The Authorization header.
+ * @param token Token the user's clients have.
+ * @returns Whether the header is `Bearer` with this token. Takes equally long for every wrong
+ *   token, so the time tells nothing about the right one.
+ */
+export function isAuthorized(header: string | undefined, token: string): boolean {
+  const given = /^Bearer +(\S+) *$/i.exec(header ?? '')?.[1];
+  const digest = (text: string) => createHash('sha256').update(text).digest();
+  return given !== undefined && timingSafeEqual(digest(given), digest(token));
 }
 
 /**
@@ -120,14 +138,31 @@ export function createHttpServer(options: ServerOptions): http.Server {
     const refused = refuseReason(request.headers, options.port, options.allowedOrigins);
     if (refused) return rpcError(response, 403, refused);
     const { pathname } = new URL(request.url ?? '/', `http://${HOST}`);
+    let token: string | undefined;
+    try {
+      token = options.token();
+    } catch (error) {
+      return rpcError(response, 503, (error as Error).message);
+    }
+    // Open to everyone: `doctor` uses it, and it tells nothing about the user.
     if (pathname === '/health') {
       return reply(response, 200, {
         ok: true,
         version: options.version,
         extension: options.isExtensionConnected(),
+        auth: token !== undefined,
       });
     }
     if (pathname !== '/mcp') return rpcError(response, 404, 'Not found; the MCP endpoint is /mcp');
+    // Checked for every request, so sessions from before the token was set are cut off, too.
+    if (token !== undefined && !isAuthorized(request.headers.authorization, token)) {
+      response.setHeader('www-authenticate', 'Bearer');
+      return rpcError(
+        response,
+        401,
+        'This server requires a token. Send the header "Authorization: Bearer <token>"; the user can see the token with: mcp-chrome-pro auth',
+      );
+    }
 
     const id = request.headers['mcp-session-id'];
     let session = typeof id === 'string' ? sessions.get(id) : undefined;

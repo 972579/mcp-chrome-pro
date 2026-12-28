@@ -33,11 +33,13 @@ export interface ExtensionRequests {
 
 /** Requests the extension sends to the bridge. */
 export interface BridgeRequests {
-  /** Write bytes to a file in the bridge's temp folder or the given directory. */
+  /** Write bytes to a new file in the bridge's files folder or at the given absolute path. */
   saveFile: {
     params: { name: string; base64: string; directory?: string };
     result: { path: string };
   };
+  /** Check that `saveFile` would accept a name, before the content is made. */
+  checkTarget: { params: { name: string }; result: null };
   /** Download a public URL to a temp file so it can be used as an upload. */
   fetchFile: { params: { url: string; name?: string }; result: { path: string } };
   /** Resolve and check a local path before Chrome is told to upload it. */
@@ -52,6 +54,8 @@ export interface BridgeStatus {
   port: number;
   listening: boolean;
   error?: string;
+  /** Token that clients must send, when the user switched authentication on. */
+  token?: string;
 }
 
 export type WireMessage =

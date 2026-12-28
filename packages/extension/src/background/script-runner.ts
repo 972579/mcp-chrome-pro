@@ -12,11 +12,19 @@ import { RUN_LIMITS, type ToolResult } from '@mcp-chrome-pro/protocol';
 import { activate, hold, release } from './debugger';
 import { answerDialogs } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
+import { refusePrivateUrl } from './private-pages';
 import { startUse } from './tab-use';
 import { requireTab } from './tabs';
 import { watchTraffic } from './traffic';
 import { takeTurn } from './turns';
-import { pageInfo, pageMethods, readOnlyMethods, type PageInfo, type Run } from './page-api';
+import {
+  anyTabMethods,
+  pageInfo,
+  pageMethods,
+  readOnlyMethods,
+  type PageInfo,
+  type Run,
+} from './page-api';
 
 const OFFSCREEN_URL = 'offscreen.html';
 const MAX_OUTPUT_CHARS = 30_000;
@@ -136,6 +144,8 @@ async function answer(
     run.signal.throwIfAborted();
     const handler = Object.hasOwn(pageMethods, method) ? pageMethods[method] : undefined;
     if (!handler) throw new ToolError(`Unknown method ${method}`);
+    // Looked up for every call, because the user may navigate the tab while the script runs.
+    if (!anyTabMethods.has(method)) refusePrivateUrl((await requireTab(tabId)).url);
     if (!readOnlyMethods.has(method)) await activate(tabId);
     // Omitted arguments arrive as null; turn them back so parameter defaults apply.
     reply({ value: (await handler(run, tabId, ...args.map((arg) => arg ?? undefined))) ?? null });

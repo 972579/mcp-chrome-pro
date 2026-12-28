@@ -4,6 +4,8 @@
  */
 import { hold, listen, release, send } from './debugger';
 import { ToolError } from './errors';
+import { isPrivateUrl } from './private-pages';
+import { redactHeaders, redactUrl } from './redact';
 
 /** Requests a page makes for data; the rest are assets, which say nothing about its state. */
 const DATA_TYPES = new Set(['XHR', 'Fetch', 'Document']);
@@ -99,6 +101,7 @@ export interface ResponseData {
   url: string;
   method: string;
   status: number;
+  /** Credential headers are hidden; the body is what the script asked for and stays complete. */
   headers: Record<string, string>;
   body: string;
 }
@@ -156,21 +159,18 @@ export async function expectResponses(tabId: number, pattern?: ResponsePattern):
   const stopListening = listen(tabId, (method, params, sessionId) => {
     if (method === 'Network.requestWillBeSent') {
       const { url, method: verb } = params.request;
+      // The user may open a local file in the tab meanwhile.
+      if (isPrivateUrl(url)) return;
       if (matches(url) && (!anyData || DATA_TYPES.has(params.type))) {
         open.set(params.requestId, { url, method: verb, status: 0, headers: {} });
-      } else if (DATA_TYPES.has(params.type)) expectation.others.push(`${verb} ${url}`);
+      } else if (DATA_TYPES.has(params.type)) expectation.others.push(`${verb} ${redactUrl(url)}`);
       return;
     }
     const request = open.get(params?.requestId);
     if (!request) return;
     if (method === 'Network.responseReceived') {
       request.status = params.response.status;
-      request.headers = Object.fromEntries(
-        Object.entries(params.response.headers as Record<string, string>).map(([name, value]) => [
-          name.toLowerCase(),
-          value,
-        ]),
-      );
+      request.headers = redactHeaders(params.response.headers);
     } else if (method === 'Network.loadingFailed') {
       open.delete(params.requestId);
       const reason = params.blockedReason ?? params.errorText;

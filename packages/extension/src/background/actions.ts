@@ -1,6 +1,6 @@
 /** Element actions: wait for the element, then act with real input events. */
 import type { ActionState, Landing, Point, ReadKind } from '@mcp-chrome-pro/engine';
-import { poll, sleep } from './clock';
+import { poll, sleep, untilAborted } from './clock';
 import { barJumps, send, steady } from './debugger';
 import {
   callEngine,
@@ -12,6 +12,7 @@ import {
 import { DebuggerUnavailableError, ToolError } from './errors';
 import { heldMask, insertText, modifierMask, pressKey, typeText } from './keyboard';
 import { mark, settle } from './navigation';
+import { waiting } from './steps';
 
 export interface ClickOptions {
   button?: 'left' | 'right' | 'middle';
@@ -21,6 +22,12 @@ export interface ClickOptions {
   force?: boolean;
   strict?: boolean;
 }
+
+/** What actions wait for, as shown in the error about the time limit. */
+export const STANDSTILL = 'the page to stand still';
+const INPUT = 'Chrome to deliver the input';
+const LOADING = 'the page that it opened';
+const IN_PAGE = 'the script in the page to end';
 
 const BUTTON_BITS = { left: 1, right: 2, middle: 4 } as const;
 
@@ -159,8 +166,9 @@ export async function click(
       // middle of a click cannot be repaired, so for these the position has to be right the first
       // time.
       const exact = options.force || target.path.length > 0 || (await barJumps());
-      if (exact && (await steady(ctx.tabId))) return 'the page was still moving';
-      await clickAt(ctx.tabId, point, options);
+      if (exact && (await waiting(ctx, STANDSTILL, steady(ctx.tabId))))
+        return 'the page was still moving';
+      await waiting(ctx, INPUT, clickAt(ctx.tabId, point, options));
       if (options.force) return true;
       const landed = await landing(ctx, target.frameId);
       if (landed.at === 'released') {
@@ -185,7 +193,7 @@ export async function click(
       what,
     );
   }
-  await settle(ctx.tabId, since, ctx.signal);
+  await waiting(ctx, LOADING, settle(ctx.tabId, since, ctx.signal));
 }
 
 /**
@@ -212,8 +220,8 @@ export async function fill(
       );
       if (result !== 'needsinput') return true;
       // The engine focused the element and selected its text, so this replaces it.
-      if (value) await insertText(ctx.tabId, value);
-      else await pressKey(ctx.tabId, 'Delete');
+      const entering = value ? insertText(ctx.tabId, value) : pressKey(ctx.tabId, 'Delete');
+      await waiting(ctx, INPUT, entering);
       const reply = await callEngine(ctx.tabId, target.frameId, 'filled', { value }).catch(
         () => null,
       );
@@ -241,15 +249,15 @@ export async function press(
     const what = `press "${selector}"`;
     await deliver(ctx, what, async () => {
       const { target } = await runEngine(ctx, 'focus', { selector, watch: true }, what);
-      await pressKey(ctx.tabId, chord);
+      await waiting(ctx, INPUT, pressKey(ctx.tabId, chord));
       return (await landing(ctx, target.frameId)).at !== 'nothing';
     });
-  } else await pressKey(ctx.tabId, chord);
-  await settle(ctx.tabId, since, ctx.signal);
+  } else await waiting(ctx, INPUT, pressKey(ctx.tabId, chord));
+  await waiting(ctx, LOADING, settle(ctx.tabId, since, ctx.signal));
 }
 
 /**
- * Type text key by key into an element.
+ * Type text key by key into an element. Stops between two keys when the run is aborted.
  * @param ctx Tab, timeout and abort signal.
  * @param selector Element to focus, or undefined for the focused one.
  * @param text Text to type.
@@ -262,7 +270,12 @@ export async function type(
   delay = 0,
 ): Promise<void> {
   if (selector) await runEngine(ctx, 'focus', { selector }, `type into "${selector}"`);
-  await typeText(ctx.tabId, text, delay > 0 ? () => sleep(delay, ctx.signal) : undefined);
+  // A long text takes seconds. Once the run is over, the rest must not end up in the next script.
+  const typing = typeText(ctx.tabId, text, async () => {
+    ctx.signal?.throwIfAborted();
+    if (delay > 0) await sleep(delay, ctx.signal);
+  });
+  await waiting(ctx, INPUT, typing);
 }
 
 /**
@@ -348,7 +361,7 @@ export async function hover(
   selector: string,
   options: ClickOptions = {},
 ): Promise<void> {
-  await steady(ctx.tabId);
+  await waiting(ctx, STANDSTILL, steady(ctx.tabId));
   const point = await locate(ctx, selector, ['visible', 'stable'], options, `hover "${selector}"`);
   await send(ctx.tabId, 'Input.dispatchMouseEvent', {
     type: 'mouseMoved',
@@ -372,7 +385,7 @@ export async function drag(
   to: string,
   steps = 8,
 ): Promise<void> {
-  await steady(ctx.tabId);
+  await waiting(ctx, STANDSTILL, steady(ctx.tabId));
   const start = await locate(ctx, from, ['visible', 'stable'], {}, `drag "${from}"`);
   const mouse = (kind: string, point: Point, buttons: number) =>
     send(ctx.tabId, 'Input.dispatchMouseEvent', {
@@ -452,27 +465,7 @@ export async function evaluate(
     returnByValue: true,
     userGesture: true,
   });
-  return evaluationResult(await untilAborted(evaluation, ctx.signal));
-}
-
-/**
- * Wait for something that cannot be stopped, but no longer than the run goes on.
- * @param work What to wait for.
- * @param signal Abort signal of the current run.
- * @returns The result of `work`; rejects with the abort reason when that comes first.
- */
-export async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return work;
-  let onAbort!: () => void;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([work, aborted]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
+  return evaluationResult(await waiting(ctx, IN_PAGE, untilAborted(evaluation, ctx.signal)));
 }
 
 /**

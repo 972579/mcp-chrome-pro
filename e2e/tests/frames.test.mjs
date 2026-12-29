@@ -24,6 +24,17 @@ const b = useBrowser(12413, {
     res.end(
       `<title>With shadow</title><script>window.mark="outside"</script><iframe name=same src="/shadow"></iframe><iframe name=other src="http://localhost:${url.searchParams.get('port')}/shadow"></iframe>`,
     ),
+  // Taller than the window, once in the page and once in a box that scrolls.
+  '/high': (url, _q, res) =>
+    res.end(
+      `<title>High</title><style>iframe{width:500px;height:3000px;border:9px solid}</style><div style="height:300px"></div><iframe id=page src="http://localhost:${url.searchParams.get('port')}/high-inner"></iframe><div style="height:300px;overflow:auto"><iframe id=box src="/high-inner"></iframe></div>`,
+    ),
+  '/high-inner': `<title>High inner</title><style>button{position:absolute}</style><script>window.log=[]</script>${[40, 1500, 2900].map((top) => `<button style="top:${top}px" onclick="log.push(${top})">At ${top}</button>`).join('')}`,
+  '/leaving': (url, _q, res) =>
+    res.end(
+      `<title>Leaving</title><iframe id=other src="http://localhost:${url.searchParams.get('port')}/leaves"></iframe><iframe id=same src="/leaves"></iframe><script>onmessage=(e)=>document.getElementById(e.data)?.remove()</script>`,
+    ),
+  '/leaves': '<title>Leaves</title><p>Here</p>',
   '/nested': (url, _q, res) =>
     res.end(
       `<title>Nested</title><iframe id=o src="http://localhost:${url.searchParams.get('port')}/siblings" width=700 height=400></iframe>`,
@@ -131,4 +142,34 @@ test('frames are listed and found by name or address', async () => {
     '1q',
     null,
   ]);
+});
+
+test('elements in iframes that are higher than the window can be clicked', async () => {
+  const tab = await b.open(`/high?port=${b.site.port}`);
+  for (const id of ['page', 'box']) {
+    const code = `const f = page.frameLocator('#${id}');
+      for (const top of [40, 2900, 1500, 40]) await f.getByRole('button', { name: 'At ' + top }).click();
+      return await f.locator('body').evaluate(() => log)`;
+    assert.deepEqual(await b.mcp.run(code, { tab }), [40, 2900, 1500, 40], id);
+  }
+});
+
+test('a script in an iframe ends when the iframe goes away', async () => {
+  const wait = 'await new Promise((resolve) => setTimeout(resolve, 20000))';
+  const leave = {
+    removed: (id) => `parent.postMessage('${id}', '*')`,
+    'on another page': () => "location.href = location.href.replace('leaves', 'inner-a')",
+  };
+  for (const [how, step] of Object.entries(leave))
+    for (const id of ['other', 'same']) {
+      const tab = await b.open(`/leaving?port=${b.site.port}`);
+      await b.mcp.run('await page.reload()', { tab });
+      const code = `await page.frameLocator('#${id}').locator('p').evaluate(async () => { ${step(id)}; ${wait}; })`;
+      const started = Date.now();
+      const { text, isError } = await b.mcp.call('run', { tab, code, timeoutMs: 9000 });
+      assert.ok(isError);
+      assert.match(text, /The iframe was removed or went to another page/, `${id} is ${how}`);
+      assert.ok(Date.now() - started < 4000, `${id} is ${how}`);
+      assert.equal(await b.mcp.run('return 1', { tab }), 1);
+    }
 });

@@ -1239,7 +1239,8 @@ function subjectOf(value: unknown): Subject | undefined {
   const isPage = value instanceof Page;
   if (!isPage && !(value instanceof Locator)) return undefined;
   const page = isPage ? value : value._page;
-  const selector = isPage ? 'html' : value._selector;
+  // There can be more root elements, in the shadow DOM of pages that are built from parts.
+  const selector = isPage ? 'html >> nth=0' : value._selector;
   return {
     name: isPage ? 'page' : value.toString(),
     kind: isPage ? 'page' : 'locator',
@@ -1318,7 +1319,10 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
     use: async (tab: number | string) => new Page(await call(page._id, 'tabs.use', tab)),
   };
   try {
-    const script = new AsyncFunction('page', 'tabs', 'state', 'console', 'expect', message.code);
+    // In a block of its own the script may declare variables with the names of the parameters, such
+    // as `state`. The code starts on the first line, so that line numbers in errors stay right.
+    const body = `{${message.code}\n}`;
+    const script = new AsyncFunction('page', 'tabs', 'state', 'console', 'expect', body);
     const value = await script(page, tabs, state, console, expect);
     post({ type: 'done', runId, output: value === undefined ? undefined : format(value) });
   } catch (error) {

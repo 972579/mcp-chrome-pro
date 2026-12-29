@@ -4,7 +4,7 @@
  * Attaching shows Chrome's "is debugging this browser" bar and costs a round trip, so one
  * connection per tab is shared by all users and kept for a few seconds after the last one.
  */
-import { sleep } from './clock';
+import { sleep, within } from './clock';
 import { DebuggerUnavailableError, messageOf } from './errors';
 
 const PROTOCOL_VERSION = '1.3';
@@ -185,6 +185,11 @@ function steadyViewport(least: number): Promise<void> {
 
 /** How often to look again when a navigation interrupts the look at the page's size. */
 const STEADY_ATTEMPTS = 5;
+/**
+ * Longest look at the page's size. `steadyViewport` ends after one second by itself, but only when
+ * the page is drawn; one that is not drawn does not move either.
+ */
+const STEADY_LIMIT_MS = 1500;
 
 /**
  * Watch a tab until the debugging bar has stopped moving its page. Tabs in the background are not
@@ -199,7 +204,7 @@ async function barSettled(tabId: number, attachedAt: number): Promise<void> {
   for (let attempt = 0; attempt < STEADY_ATTEMPTS; attempt += 1) {
     const least = Math.max(0, attachedAt + BAR_SLIDE_MS - Date.now());
     // A navigation ends the evaluation with an error, while the bar goes on moving the new page.
-    const watched = await chrome.debugger
+    const watching = chrome.debugger
       .sendCommand({ tabId }, 'Runtime.evaluate', {
         expression: `(${steadyViewport})(${least})`,
         awaitPromise: true,
@@ -208,6 +213,7 @@ async function barSettled(tabId: number, attachedAt: number): Promise<void> {
         () => true,
         () => false,
       );
+    const watched = await within(watching, STEADY_LIMIT_MS, true);
     if (watched) return;
     await sleep(50);
   }

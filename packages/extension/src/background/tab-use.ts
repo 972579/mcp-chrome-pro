@@ -15,6 +15,8 @@ interface Use {
   /** Scripts that are running on the tab now. */
   running: number;
   lastAt: number;
+  /** When the last of the running scripts reaches its time limit. */
+  endsBy: number;
 }
 
 /** Uses by tab, then by session. */
@@ -30,7 +32,7 @@ function touch(session: string, tabId: number): Use {
   let sessions = uses.get(tabId);
   if (!sessions) uses.set(tabId, (sessions = new Map()));
   let use = sessions.get(session);
-  if (!use) sessions.set(session, (use = { running: 0, lastAt: 0 }));
+  if (!use) sessions.set(session, (use = { running: 0, lastAt: 0, endsBy: 0 }));
   use.lastAt = Date.now();
   return use;
 }
@@ -48,15 +50,39 @@ export function noteUse(session: string, tabId: number): void {
  * Mark a tab as in use for as long as a script runs, however long it is silent.
  * @param session MCP session id.
  * @param tabId Tab id.
- * @returns Function to call once when the script has ended; the time limit starts then.
+ * @param endsBy When the script reaches its time limit, for those who wait for the tab.
+ * @returns Function to call once when the script has ended; `IN_USE_MS` starts then.
  */
-export function startUse(session: string, tabId: number): () => void {
+export function startUse(session: string, tabId: number, endsBy: number): () => void {
   const use = touch(session, tabId);
   use.running += 1;
+  use.endsBy = Math.max(use.endsBy, endsBy);
   return () => {
     use.running -= 1;
+    if (!use.running) use.endsBy = 0;
     use.lastAt = Date.now();
   };
+}
+
+/**
+ * Explain why a script did not get a tab. Clients act on this text: they need to know whose script
+ * is in the way, because waiting helps only with one that goes on.
+ * @param session MCP session that wanted the tab.
+ * @param tabId Tab id.
+ * @param waitedMs How long it waited.
+ * @returns Whose script uses the tab, when it ends at the latest, and what to do instead.
+ */
+export function busyMessage(session: string, tabId: number, waitedMs: number): string {
+  const running = [...(uses.get(tabId) ?? [])].filter(([, use]) => use.running > 0);
+  const other = running.find(([user]) => user !== session);
+  const start = `Tab ${tabId} did not become free within ${waitedMs / 1000}s, so nothing was done there.`;
+  const newTab = 'open a tab of your own with newTab: true';
+  if (!other && running.length)
+    return `${start} The script in the way is an earlier one of yours that has not stopped yet, not another client's. Try again once; if it is still there, reload the tab or ${newTab}.`;
+  if (!other) return `${start} Other scripts were waiting for it, too. Try again, or ${newTab}.`;
+  const seconds = Math.ceil((other[1].endsBy - Date.now()) / 1000);
+  const end = seconds > 0 ? ` It ends within ${seconds}s at the latest.` : '';
+  return `${start} Another client's script is using it.${end} Try again later, or ${newTab}.`;
 }
 
 /**

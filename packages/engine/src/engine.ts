@@ -32,6 +32,10 @@ const STABLE_MS = 30;
 /** Message key a parent frame uses to tell an iframe's document apart from its siblings. */
 const TOKEN_KEY = '__mcpFrameToken';
 let receivedToken: string | undefined;
+/** Called when a token arrives, by those who wait for one. */
+const tokenWaits = new Set<() => void>();
+/** Token of every iframe element of this document that was looked for. */
+const elementTokens = new WeakMap<Element, string>();
 
 let injected: InjectedScript | undefined;
 const lastRects = new WeakMap<Element, { rect: string; at: number }>();
@@ -131,6 +135,57 @@ function reveal(element: Element): boolean {
   element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
   const after = element.getBoundingClientRect();
   return after.x !== rect.x || after.y !== rect.y;
+}
+
+/**
+ * Where the document of an iframe starts, inside the border and padding of its element.
+ * @param element Iframe element.
+ * @returns Position of its upper left corner in this frame's viewport.
+ */
+function contentOrigin(element: Element): Point {
+  const rect = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  return {
+    x: rect.x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+    y: rect.y + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop),
+  };
+}
+
+/**
+ * Scroll until a point inside an iframe can be seen. Centring the element is not enough when it is
+ * larger than the window or than the box it scrolls in.
+ * @param element Iframe element.
+ * @param point Point in the viewport of the iframe.
+ * @returns True when something has scrolled.
+ */
+function revealInside(element: Element, point: Point): boolean {
+  const position = () => {
+    const origin = contentOrigin(element);
+    return { x: origin.x + point.x, y: origin.y + point.y };
+  };
+  const before = position();
+  // Leaves an iframe that fits the window where it always was, clear of fixed page headers.
+  const { width, height } = element.getBoundingClientRect();
+  if (width <= innerWidth && height <= innerHeight) reveal(element);
+  /** How far to scroll so that a coordinate outside of a range gets into its middle. */
+  const distance = (at: number, start: number, end: number) =>
+    at >= start && at < end ? 0 : at - (start + end) / 2;
+  let node: Node | null = element;
+  while ((node = (node as Element).assignedSlot ?? node.parentNode)) {
+    if (node instanceof ShadowRoot) node = node.host;
+    if (!(node instanceof Element)) break;
+    // The root element scrolls the window. Boxes that cannot scroll ignore the call.
+    const area =
+      node === document.scrollingElement
+        ? new DOMRect(0, 0, innerWidth, innerHeight)
+        : node.getBoundingClientRect();
+    const at = position();
+    const left = distance(at.x, area.left, area.right);
+    const top = distance(at.y, area.top, area.bottom);
+    if (left || top) node.scrollBy({ left, top, behavior: 'instant' });
+  }
+  const after = position();
+  return after.x !== before.x || after.y !== before.y;
 }
 
 /**
@@ -508,11 +563,9 @@ function labels(): FrameLabels {
     if (width < 4 || height < 4 || x + width <= 0 || y + height <= 0) continue;
     if (x >= innerWidth || y >= innerHeight) continue;
     if (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) {
-      const style = getComputedStyle(element);
       result.frames.push({
         ref,
-        x: x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
-        y: y + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop),
+        ...contentOrigin(element),
         width: element.clientWidth,
         height: element.clientHeight,
       });
@@ -646,27 +699,33 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
       preview: injected!.previewNode(element),
     };
   },
-  frame({ selector, token, strict }) {
+  frame({ selector, token, send, strict }) {
     const element = queryOne(selector, strict);
     if (!(element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement)) {
       throw new Error(`frameLocator needs an iframe, got ${injected!.previewNode(element)}`);
     }
-    if (token) element.contentWindow?.postMessage({ [TOKEN_KEY]: token }, '*');
-    return null;
+    const known = elementTokens.get(element) ?? token;
+    elementTokens.set(element, known);
+    if (send) element.contentWindow?.postMessage({ [TOKEN_KEY]: known }, '*');
+    return known;
   },
-  frameToken() {
-    if (!receivedToken) throw new NotReady('frame is not identified yet');
-    return receivedToken;
+  frameToken({ expected, waitMs = 0 }) {
+    if (receivedToken && expected.includes(receivedToken)) return receivedToken;
+    if (!waitMs) return receivedToken ?? null;
+    return new Promise<string | null>((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        tokenWaits.delete(end);
+        resolve(receivedToken ?? null);
+      };
+      const timer = setTimeout(end, waitMs);
+      tokenWaits.add(end);
+    });
   },
-  frameOrigin({ selector, point, strict }) {
+  frameOrigin({ selector, reveal: wanted, point, strict }) {
     const element = queryOne(selector, strict);
-    const scrolled = !point && reveal(element);
-    const rect = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    const origin = {
-      x: rect.x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
-      y: rect.y + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop),
-    };
+    const scrolled = !!wanted && revealInside(element, wanted);
+    const origin = contentOrigin(element);
     if (scrolled) return { ...origin, scrolled };
     if (point) {
       const hit = injected!.expectHitTarget(
@@ -696,6 +755,7 @@ if (!globalThis.__mcpEngine) {
       if (typeof token !== 'string' || event.source !== parent) return;
       event.stopImmediatePropagation();
       receivedToken = token;
+      [...tokenWaits].forEach((end) => end());
     },
     true,
   );

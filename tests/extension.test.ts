@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { optionToSelect } from '../packages/extension/src/background/actions';
+import { untilAborted, within } from '../packages/extension/src/background/clock';
 import { parseRef } from '../packages/extension/src/background/engine-client';
 import { findKey, modifierMask, parseChord } from '../packages/extension/src/background/keyboard';
 import { requestExpression } from '../packages/extension/src/background/network';
-import { textToEnter } from '../packages/extension/src/background/page-api';
+import { describeUnread, textToEnter } from '../packages/extension/src/background/page-api';
 import { isPrivateUrl } from '../packages/extension/src/background/private-pages';
 import {
   isSecretName,
@@ -415,4 +416,33 @@ describe('network helpers', () => {
     expect(() => new Function(`return ${source}`)).not.toThrow();
     expect(source).toContain('"/x\\"+alert(1)+\\""');
   });
+});
+
+describe('waiting for work that never ends', () => {
+  const never = new Promise<string>(() => undefined);
+
+  it('goes on with a substitute when the time is up', async () => {
+    expect(await within(never, 5, 'late')).toBe('late');
+    expect(await within(Promise.resolve('done'), 5, 'late')).toBe('done');
+    await expect(within(Promise.reject(new Error('no')), 5, 'late')).rejects.toThrow('no');
+  });
+  it('ends with the reason of the abort, also of an earlier one', async () => {
+    const abort = new AbortController();
+    const waiting = expect(untilAborted(never, abort.signal)).rejects.toThrow('stop');
+    abort.abort(new Error('stop'));
+    await waiting;
+    await expect(untilAborted(never, abort.signal)).rejects.toThrow('stop');
+    expect(await untilAborted(Promise.resolve(1))).toBe(1);
+  });
+});
+
+describe('note about iframes that were left out', () => {
+  it('names them without queries, which may contain credentials', () =>
+    expect(describeUnread(['https://a.com/x?token=1#y'])).toBe(
+      'Note: page.frames() left out 1 iframe that has not loaded or does not answer: https://a.com/x',
+    ));
+  it('stays short when there are many', () =>
+    expect(describeUnread(['/a', '', '/c', '/d', '/e'])).toBe(
+      'Note: page.frames() left out 5 iframes that have not loaded or do not answer: /a, (no address), /c and 2 more',
+    ));
 });

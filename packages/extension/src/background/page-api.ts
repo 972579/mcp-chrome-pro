@@ -2,7 +2,8 @@
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
 import type { Expectation, ReadKind } from '@mcp-chrome-pro/engine';
 import * as actions from './actions';
-import { sleep } from './clock';
+import { STANDSTILL } from './actions';
+import { sleep, untilAborted } from './clock';
 import { send, steady } from './debugger';
 import type { DialogPolicy, DialogRecord } from './dialogs';
 import { listFrames, runEngine, type OperationContext } from './engine-client';
@@ -36,6 +37,7 @@ import { pickElement } from './picker';
 import { addRoute, fetchRoute, removeRoutes } from './routes';
 import { takeScreenshot, type ScreenshotOptions } from './screenshot';
 import type { ScriptEvents } from './script-events';
+import { waiting, type Step } from './steps';
 import { limitText, takeSnapshot, type SnapshotOptions } from './snapshot';
 import {
   openUrl,
@@ -76,6 +78,11 @@ export interface Run {
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
   /**
+   * The page call that starts right now. Set only until its method waits for the first time, so
+   * that calls which run at the same time are not mixed up; `context` keeps it for later.
+   */
+  starting?: Step;
+  /**
    * Register work to do when the run ends, however it ends. The next script on the tab waits for a
    * returned promise, which must not reject.
    */
@@ -90,7 +97,8 @@ export interface Run {
 type Options = Record<string, any>;
 
 /**
- * Build the context of one operation.
+ * Build the context of one operation. A method has to do this before it waits for anything, or the
+ * error about the time limit cannot tell what the operation was waiting for.
  * @param run Current run.
  * @param tabId Target tab.
  * @param options Call options; `timeout` overrides the default.
@@ -108,7 +116,16 @@ function context(
     signal: run.signal,
     timeoutMs: typeof timeout === 'number' && timeout >= 0 ? timeout : fallback,
     eager: timeout === undefined,
+    step: run.starting,
   };
+}
+
+/**
+ * Wait until the debugging bar has stopped moving the page, see `steady`.
+ * @param ctx Context of the operation that needs it.
+ */
+async function standStill(ctx: OperationContext): Promise<void> {
+  await waiting(ctx, STANDSTILL, steady(ctx.tabId));
 }
 
 /**
@@ -123,6 +140,29 @@ export function textToEnter(value: unknown, method: string): string {
   throw new ToolError(
     `${method} got undefined or null instead of a text, so nothing was entered. Check where the value comes from; to empty a field, use "" or clear().`,
   );
+}
+
+/** Start of the note about iframes that `page.frames()` left out. */
+const UNREAD_FRAMES = 'Note: page.frames() left out';
+/** Most addresses in that note. */
+const MAX_UNREAD_NAMED = 3;
+
+/**
+ * Tell a script which iframes are missing from the result of `page.frames()`.
+ * @param addresses The `src` of each, as written in the page; empty when it has none.
+ * @returns One line. Queries are cut off, because they are long and may contain credentials.
+ */
+export function describeUnread(addresses: string[]): string {
+  const names = addresses
+    .slice(0, MAX_UNREAD_NAMED)
+    .map((address) => address.replace(/[?#].*$/s, '').slice(0, 100) || '(no address)');
+  const more = addresses.length - names.length;
+  const which = names.join(', ') + (more > 0 ? ` and ${more} more` : '');
+  const [what, state] =
+    addresses.length === 1
+      ? ['1 iframe', 'has not loaded or does not answer']
+      : [`${addresses.length} iframes`, 'have not loaded or do not answer'];
+  return `${UNREAD_FRAMES} ${what} that ${state}: ${which}`;
 }
 
 /**
@@ -291,8 +331,7 @@ export const pageMethods: Record<
   /** End a wait early. Otherwise it reads every further match, although nobody asks for them. */
   'response.forget': async (_run, _tabId, token: string) => forgetResponses(token),
   /** Body of a response that an event announced. */
-  'response.body': (run, _tabId, key: string) =>
-    actions.untilAborted(run.events.body(key), run.signal),
+  'response.body': (run, _tabId, key: string) => untilAborted(run.events.body(key), run.signal),
 
   // Events and routes
   'events.on': (run, tabId, listener: string, name: string) =>
@@ -401,8 +440,8 @@ export const pageMethods: Record<
   // Reading
   /** Read a property of an element. Positions are read when the page has stopped moving. */
   read: async (run, tabId, selector, kind: ReadKind, name?: string, options?: Options) => {
-    if (kind === 'box') await steady(tabId);
     const ctx = context(run, tabId, options);
+    if (kind === 'box') await standStill(ctx);
     return actions.read(ctx, selector, kind, name ?? undefined, options?.strict);
   },
   waitFor: async (run, tabId, selector, state = 'visible', options?: Options) => {
@@ -426,8 +465,9 @@ export const pageMethods: Record<
   },
   /** Evaluate in the page. Waits for the debugging bar, because the script may measure positions. */
   evaluate: async (run, tabId, source, isFunction, arg) => {
-    await steady(tabId);
-    return actions.evaluate(context(run, tabId), source, isFunction, arg);
+    const ctx = context(run, tabId);
+    await standStill(ctx);
+    return actions.evaluate(ctx, source, isFunction, arg);
   },
   /**
    * Evaluate a function with an element, or all matching elements, as its first argument. Waits for
@@ -442,9 +482,9 @@ export const pageMethods: Record<
     all: boolean,
     options?: Options,
   ) {
-    await steady(tabId);
-    const token = crypto.randomUUID();
     const ctx = context(run, tabId, options);
+    await standStill(ctx);
+    const token = crypto.randomUUID();
     const { target } = await runEngine(
       ctx,
       all ? 'markAll' : 'mark',
@@ -461,13 +501,23 @@ export const pageMethods: Record<
       ? evaluateInFrame(ctx, target.frameId, expression)
       : actions.evaluate(ctx, expression, false, undefined);
   },
-  /** Iframes of the page with their addresses. */
-  frames: (_run, tabId) => listFrames(tabId),
+  /**
+   * Iframes of the page with their addresses. Those that cannot be read are left out, and a note in
+   * the result says so; otherwise a script would take them for not being on the page.
+   */
+  async frames(run, tabId) {
+    const { frames, unread } = await listFrames(context(run, tabId));
+    // Scripts call this in loops until a frame is there, so only the last call counts.
+    const earlier = run.notes.findIndex((note) => note.startsWith(UNREAD_FRAMES));
+    if (earlier >= 0) run.notes.splice(earlier, 1);
+    if (unread.length) run.notes.push(describeUnread(unread));
+    return frames;
+  },
   /** Evaluate in an iframe, given by the selector of its element. */
   async evaluateInFrame(run, tabId, selector: string, source: string, arg: unknown) {
-    await steady(tabId);
     const ctx = context(run, tabId);
-    const html = `${selector} >> internal:control=enter-frame >> html`;
+    await standStill(ctx);
+    const html = `${selector} >> internal:control=enter-frame >> html >> nth=0`;
     const { target } = await runEngine(
       ctx,
       'waitFor',

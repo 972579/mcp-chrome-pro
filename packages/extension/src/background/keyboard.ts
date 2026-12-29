@@ -364,7 +364,7 @@ export async function pressKey(tabId: number, chord: string): Promise<void> {
  * would move the focus, and the rest of the text would end up in another field.
  * @param tabId Target tab.
  * @param text Text to type.
- * @param pause Called between keys, for a typing delay.
+ * @param pause Called after every key, for a typing delay. Typing ends when it rejects.
  */
 export async function typeText(
   tabId: number,

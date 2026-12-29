@@ -139,7 +139,7 @@ export function forgetExpectation(token: string): void {
 export async function expectDownload(signal: AbortSignal): Promise<string> {
   const seconds = RUN_LIMITS.queueMs / 1000;
   const busy = `Another script has been waiting for a download to start for ${seconds}s, so this one was not started. Try again.`;
-  const { end } = await takeTurn('download', busy, signal);
+  const { end } = await takeTurn('download', () => busy, signal);
   return expect((found) => {
     const stop = () => {
       chrome.downloads.onCreated.removeListener(onCreated);

@@ -224,7 +224,8 @@ export async function takeSnapshot(
   ctx: OperationContext,
   options: SnapshotOptions = {},
 ): Promise<{ text: string; complete: boolean }> {
-  const selector = options.selector ?? 'body';
+  // The first one is that of the page. Pages built from parts may have more in their shadow DOM.
+  const selector = options.selector ?? 'body >> nth=0';
   const { value, target } = await runEngine<string, 'snapshot'>(
     ctx,
     'snapshot',

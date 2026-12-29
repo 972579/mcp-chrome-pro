@@ -22,6 +22,46 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Wait for something that cannot be stopped, but no longer than the run goes on.
+ * @param work What to wait for. It goes on by itself after an abort.
+ * @param signal Abort signal of the current run.
+ * @returns The result of `work`; rejects with the abort reason when that comes first.
+ */
+export async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Wait for something that may never end, for example a call into a document that does not answer.
+ * @param work What to wait for. It goes on by itself when the time is up.
+ * @param ms Longest time to wait.
+ * @param late Result when `work` has not ended by then.
+ * @returns The result of `work`, or `late`; rejects when `work` does so in time.
+ */
+export async function within<T>(work: Promise<T>, ms: number, late: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeUp = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(late), ms);
+  });
+  try {
+    return await Promise.race([work, timeUp]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Delays between attempts: quick at first, then steady. */
 const BACKOFF_MS = [0, 5, 10, 20, 40, 60, 80];
 

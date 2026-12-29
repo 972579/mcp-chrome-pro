@@ -9,12 +9,14 @@
  * the focus from each other and mix up what they type.
  */
 import { RUN_LIMITS, type ToolResult } from '@mcp-chrome-pro/protocol';
+import { untilAborted, within } from './clock';
 import { activate, hold, release } from './debugger';
 import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
 import { refusePrivateUrl } from './private-pages';
 import { ScriptEvents } from './script-events';
-import { startUse } from './tab-use';
+import { Steps, type Step } from './steps';
+import { busyMessage, startUse } from './tab-use';
 import { pageInfo, requireTab, type PageInfo } from './tabs';
 import { watchTraffic } from './traffic';
 import { takeTurn } from './turns';
@@ -26,6 +28,11 @@ const MAX_OUTPUT_CHARS = 30_000;
 const GRACE_MS = 300;
 /** Time that calls a script did not await get to finish before the next script may use the tab. */
 const LEFTOVER_MS = 1000;
+/**
+ * Time for calls to end after they were aborted. One that takes longer is stuck in a page that does
+ * not answer, perhaps for ever, and the tab must not stay reserved for it.
+ */
+const STUCK_MS = 1000;
 
 /** Error of scripts whose client is no longer there to read it. */
 const CLIENT_GONE = 'The client disconnected.';
@@ -63,8 +70,10 @@ export type FromSandbox =
 interface ActiveRun extends Run {
   runId: number;
   logs: string[];
-  /** Page calls that have not been answered yet. */
-  calls: Set<Promise<void>>;
+  /** Work of page calls that has not ended. After an abort it can go on without its answer. */
+  calls: Set<Promise<unknown>>;
+  /** What the script is busy with, for the error about its time limit. */
+  steps: Steps;
   finish: (result: { output?: string; error?: string }) => void;
   /** Break the run off, wherever it is, without waiting for its worker. */
   stop: (reason: string) => void;
@@ -118,16 +127,40 @@ async function receive(connection: chrome.runtime.Port, message: FromSandbox): P
   if (!run || run.runId !== message.runId) return;
   if (message.type === 'log') run.logs.push(message.text);
   else if (message.type === 'done') run.finish(message);
-  else {
-    const call = answer(connection, run, message);
-    run.calls.add(call);
-    await call;
-    run.calls.delete(call);
+  else await answer(connection, run, message);
+}
+
+/**
+ * Do what a script asked for.
+ * @param run Run the call belongs to.
+ * @param message Method, tab and arguments.
+ * @param step The same call in `run.steps`.
+ * @returns The method's result; rejects with an error for the script.
+ */
+async function perform(
+  run: ActiveRun,
+  { tabId, method, args }: Extract<FromSandbox, { type: 'call' }>,
+  step: Step,
+): Promise<unknown> {
+  run.signal.throwIfAborted();
+  const handler = Object.hasOwn(pageMethods, method) ? pageMethods[method] : undefined;
+  if (!handler) throw new ToolError(`Unknown method ${method}`);
+  // Looked up for every call, because the user may navigate the tab while the script runs.
+  if (!anyTabMethods.has(method)) refusePrivateUrl((await requireTab(tabId)).url);
+  if (!readOnlyMethods.has(method)) await step.wait('the tab to get ready', activate(tabId));
+  run.starting = step;
+  try {
+    // Omitted arguments arrive as null; turn them back so parameter defaults apply. Not awaited
+    // here: `starting` must be gone before the next call can start.
+    return handler(run, tabId, ...args.map((arg) => arg ?? undefined));
+  } finally {
+    run.starting = undefined;
   }
 }
 
 /**
- * Do what a script asked for and send it the result.
+ * Do what a script asked for and send it the result. When the run is aborted, the script gets its
+ * answer at once, so that it can end; `run.calls` tells whether the work has ended as well.
  * @param connection Port to answer on.
  * @param run Run the call belongs to.
  * @param message Method, tab and arguments.
@@ -144,15 +177,15 @@ async function answer(
     mayNavigate(method) ? (await chrome.tabs.get(tabId).catch(() => undefined))?.url : undefined;
   const reply = (rest: { value?: unknown; error?: string; url?: string }) =>
     connection.postMessage({ type: 'reply', session, id, ...rest } satisfies ToSandbox);
+  const step = run.steps.begin(method, args);
+  const work = perform(run, message, step).finally(() => run.steps.end(step));
+  const ended = work.then(
+    () => run.calls.delete(ended),
+    () => run.calls.delete(ended),
+  );
+  run.calls.add(ended);
   try {
-    run.signal.throwIfAborted();
-    const handler = Object.hasOwn(pageMethods, method) ? pageMethods[method] : undefined;
-    if (!handler) throw new ToolError(`Unknown method ${method}`);
-    // Looked up for every call, because the user may navigate the tab while the script runs.
-    if (!anyTabMethods.has(method)) refusePrivateUrl((await requireTab(tabId)).url);
-    if (!readOnlyMethods.has(method)) await activate(tabId);
-    // Omitted arguments arrive as null; turn them back so parameter defaults apply.
-    const value = await handler(run, tabId, ...args.map((arg) => arg ?? undefined));
+    const value = await untilAborted(work, run.signal);
     reply({ value: value ?? null, url: await address() });
   } catch (error) {
     reply({ error: messageOf(error), url: await address() });
@@ -194,7 +227,8 @@ export function runScript(
 
 /**
  * Wait for the calls a finished script did not await, and stop those that take long. Also waits
- * until its cleanups are done, so that they cannot undo what the next script sets up.
+ * until its cleanups are done, so that they cannot undo what the next script sets up. Always ends
+ * within `LEFTOVER_MS` and `STUCK_MS`, because the tabs of the run stay reserved until then.
  * @param run Finished run.
  * @param abort Aborts everything the run still does.
  * @param cleaning Cleanups under way; none of them rejects.
@@ -204,12 +238,12 @@ async function finishLeftovers(
   abort: AbortController,
   cleaning: (void | Promise<void>)[],
 ): Promise<void> {
-  const timer = setTimeout(
-    () => abort.abort(new ToolError('The script has already ended')),
-    LEFTOVER_MS,
-  );
-  await Promise.all([...run.calls, ...cleaning]);
-  clearTimeout(timer);
+  const rest = Promise.all([...run.calls, ...cleaning]).then(() => true);
+  if (!abort.signal.aborted) {
+    if (await within(rest, LEFTOVER_MS, false)) return;
+    abort.abort(new ToolError('The script has already ended'));
+  }
+  await within(rest, STUCK_MS, false);
 }
 
 /**
@@ -234,15 +268,17 @@ async function execute(
   /** Tabs this run has to itself, or waits for. */
   const turns = new Map<number, Promise<boolean>>();
   const endTurns: (() => void)[] = [];
+  /** When the script reaches its time limit; undefined until it starts. */
+  let endsBy: number | undefined;
   /**
    * Get a tab for this run alone, once.
    * @param tabId Tab id.
    * @returns Whether another script had to finish first.
    */
   const reserve = async (tabId: number): Promise<boolean> => {
-    const busy = `Another client's script has been using tab ${tabId} for ${RUN_LIMITS.queueMs / 1000}s, so nothing was done there. Try again later, or open a tab of your own with newTab: true.`;
+    const busy = () => busyMessage(session, tabId, RUN_LIMITS.queueMs);
     const { waited, end } = await takeTurn(`tab ${tabId}`, busy, abort.signal);
-    const endUse = startUse(session, tabId);
+    const endUse = startUse(session, tabId, endsBy ?? Date.now() + timeoutMs);
     endTurns.push(end, endUse);
     return waited;
   };
@@ -279,6 +315,7 @@ async function execute(
     dialogs: [],
     logs: [],
     calls: new Set(),
+    steps: new Steps(),
     slept: 0,
     defer: (cleanup) => void deferred.push(cleanup),
     finish,
@@ -338,11 +375,14 @@ async function execute(
       finish({ error: forced });
     }, GRACE_MS);
   };
-  const onTimeout = () =>
+  const onTimeout = () => {
+    // Asked for before the calls are aborted, because that ends them.
+    const step = run.steps.describe();
     halt(
-      `The script reached its time limit of ${timeoutMs}ms`,
-      `The script did not stop within its time limit of ${timeoutMs}ms and was terminated; \`state\` was reset.`,
+      `The script reached its time limit of ${timeoutMs}ms${step ? ` during ${step}` : ''}`,
+      `The script did not stop within its time limit of ${timeoutMs}ms and was terminated; \`state\` was reset.${step ? ` It was in ${step}.` : ''}`,
     );
+  };
   const onCancel = () => halt(CANCELLED, CANCELLED);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let started = false;
@@ -362,6 +402,7 @@ async function execute(
     const tab = (await turns.get(picked.id)) ? await requireTab(picked.id) : picked;
     abort.signal.throwIfAborted();
     timer = setTimeout(onTimeout, timeoutMs);
+    endsBy = Date.now() + timeoutMs;
     started = true;
     connection.postMessage({
       type: 'run',
@@ -376,6 +417,7 @@ async function execute(
     clearTimeout(timer);
     cancelled.removeEventListener('abort', onCancel);
     activeRuns.delete(session);
+    run.steps.clear();
     events.close();
     const cleaning = deferred.map((cleanup) => cleanup());
     cleanups.forEach((cleanup) => cleanup());

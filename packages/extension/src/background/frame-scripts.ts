@@ -2,13 +2,21 @@
  * Running script code inside iframes, also those of other sites. Chrome keeps such iframes in
  * processes of their own, each with its own protocol session below that of the tab.
  */
-import { evaluationResult, untilAborted } from './actions';
+import { evaluationResult } from './actions';
+import { untilAborted } from './clock';
 import { hold, listen, release, send } from './debugger';
 import { callEngine, type OperationContext } from './engine-client';
-import { ToolError } from './errors';
+import { messageOf, ToolError } from './errors';
+import { waiting } from './steps';
 
 /** Time a nested iframe gets to show up after its parent was attached. */
 const ATTACH_MS = 50;
+/** Error of a script whose iframe goes away, for example because the script clicked a link in it. */
+const FRAME_LEFT =
+  'The iframe was removed or went to another page while the script ran in it. What the script did before still counts.';
+
+/** What Chrome says about the same when the iframe is in the process of the page. */
+const CONTEXT_GONE = /context was destroyed|navigated or closed|cannot find context/i;
 
 /** Something in the page that the protocol can work with. */
 export interface RemoteElement {
@@ -51,18 +59,34 @@ async function findIn(
  * @param tabId Target tab.
  * @param token Value of the element's `data-mcp-mark`.
  * @param use Receives the element.
- * @returns What `use` returns; rejects when no frame has the element.
+ * @param signal Abort signal of the current run; ends the waiting for a frame that does not answer.
+ * @returns What `use` returns; rejects when no frame has the element, and when the frame goes away
+ *   while `use` runs.
  */
 export async function withMarked<T>(
   tabId: number,
   token: string,
   use: (element: RemoteElement) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   await hold(tabId, 'frames');
   const attached: string[] = [];
-  const stopListening = listen(tabId, (method, params) => {
-    if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe')
+  /** The session through which each session was reached; undefined for that of the tab. */
+  const parents = new Map<string, string | undefined>();
+  /** Session that `use` works in. */
+  let current: string | undefined;
+  let onLeft!: (error: Error) => void;
+  const left = new Promise<never>((_, reject) => (onLeft = reject));
+  left.catch(() => undefined);
+  const stopListening = listen(tabId, (method, params, parent) => {
+    if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
       attached.push(params.sessionId);
+      parents.set(params.sessionId, parent);
+    } else if (method === 'Target.detachedFromTarget') {
+      // Chrome never answers commands of a session that is gone, or is below one that is gone.
+      for (let session = current; session; session = parents.get(session))
+        if (session === params.sessionId) onLeft(new ToolError(FRAME_LEFT));
+    }
   });
   const autoAttach = (enabled: boolean, sessionId?: string) =>
     send(
@@ -72,7 +96,7 @@ export async function withMarked<T>(
       sessionId,
     );
   let looked = false;
-  try {
+  const work = async (): Promise<T> => {
     const own = await findIn(tabId, token);
     if (own) return await use(own);
     looked = true;
@@ -86,10 +110,16 @@ export async function withMarked<T>(
       if (i >= attached.length) await new Promise((resolve) => setTimeout(resolve, ATTACH_MS));
       if (i >= attached.length) break;
       const found = await findIn(tabId, token, attached[i]).catch(() => undefined);
-      if (found) return await use(found);
+      if (found) {
+        current = attached[i];
+        return await Promise.race([use(found), left]);
+      }
       await autoAttach(true, attached[i]).catch(() => undefined);
     }
     throw new ToolError('The iframe was replaced while the script looked at it. Try again.');
+  };
+  try {
+    return await untilAborted(work(), signal);
   } finally {
     stopListening();
     if (looked) await autoAttach(false).catch(() => undefined);
@@ -114,23 +144,35 @@ export async function callInFrame<T>(
 ): Promise<T> {
   // The root element leads to the frame's world, which has no name of its own in the protocol.
   const token = crypto.randomUUID();
-  const reply = await callEngine(ctx.tabId, frameId, 'mark', { selector: 'html', token });
-  if (reply.s !== 'ok') throw new ToolError('The iframe is not ready for scripts. Try again.');
-  return withMarked(ctx.tabId, token, async ({ objectId, sessionId }) => {
-    const call = send(
-      ctx.tabId,
-      'Runtime.callFunctionOn',
-      {
-        objectId,
-        functionDeclaration: `function () { this.removeAttribute('data-mcp-mark'); return (${expression}); }`,
-        awaitPromise: true,
-        returnByValue: byValue,
-        userGesture: true,
-      },
-      sessionId,
-    );
-    return use(await untilAborted(call, ctx.signal), sessionId);
+  const reply = await callEngine(ctx.tabId, frameId, 'mark', {
+    selector: 'html >> nth=0',
+    token,
   });
+  if (reply.s !== 'ok') throw new ToolError('The iframe is not ready for scripts. Try again.');
+  const functionDeclaration = `function () { this.removeAttribute('data-mcp-mark'); return (${expression}); }`;
+  const running = withMarked(
+    ctx.tabId,
+    token,
+    async ({ objectId, sessionId }) => {
+      const response = await send(
+        ctx.tabId,
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration,
+          awaitPromise: true,
+          returnByValue: byValue,
+          userGesture: true,
+        },
+        sessionId,
+      ).catch((error: unknown) => {
+        throw CONTEXT_GONE.test(messageOf(error)) ? new ToolError(FRAME_LEFT) : error;
+      });
+      return use(response, sessionId);
+    },
+    ctx.signal,
+  );
+  return waiting(ctx, 'the script in the iframe to end', running);
 }
 
 /**

@@ -16,11 +16,15 @@ export interface Turn {
  * Wait for a turn, in the order of asking. Nobody waits longer than the bridge allows for, so a
  * script never starts after its client was told that it failed.
  * @param key What is needed, for example `tab 12`.
- * @param busy Error message when it does not become free in time.
+ * @param busy Gives the error message when it does not become free in time.
  * @param signal Ends the waiting, for example because the client is gone.
  * @returns The turn, which the caller must end; rejects when it did not get one.
  */
-export async function takeTurn(key: string, busy: string, signal?: AbortSignal): Promise<Turn> {
+export async function takeTurn(
+  key: string,
+  busy: () => string,
+  signal?: AbortSignal,
+): Promise<Turn> {
   const before = lines.get(key);
   let end!: () => void;
   const mine = new Promise<void>((resolve) => (end = resolve));
@@ -33,7 +37,7 @@ export async function takeTurn(key: string, busy: string, signal?: AbortSignal):
   if (!before) return { waited: false, end };
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new ToolError(busy)), RUN_LIMITS.queueMs);
+      const timer = setTimeout(() => reject(new ToolError(busy())), RUN_LIMITS.queueMs);
       const onAbort = () => {
         clearTimeout(timer);
         reject(signal!.reason);

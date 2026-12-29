@@ -139,16 +139,23 @@ export interface EngineOps {
   suggest: { selector: string };
   /** Describe the element at a viewport point as a reusable selector. */
   describe: Point;
-  /** Check that a selector is an iframe and optionally send its document a token to identify it. */
-  frame: { selector: string; token?: string; strict?: boolean };
-  /** Token this document received from its parent, if any. */
-  frameToken: Record<string, never>;
   /**
-   * Reveal an iframe and return where its content starts in this frame. With `point` (inside the
-   * iframe) also check that nothing covers the iframe there. `scrolled` is set when revealing it
-   * moved the page.
+   * Check that a selector is an iframe and return the token of the element, by which its document
+   * can be told from others. The element gets `token` when it has none yet, and keeps it. With
+   * `send` the document is told as well; it must have been asked for `frameToken` before.
    */
-  frameOrigin: { selector: string; point?: Point; strict?: boolean };
+  frame: { selector: string; token: string; send?: boolean; strict?: boolean };
+  /**
+   * Token of the iframe element that shows this document. Without one of the `expected` tokens it
+   * waits up to `waitMs` for the next one; `v` is null when there was none.
+   */
+  frameToken: { expected: string[]; waitMs?: number };
+  /**
+   * Return where the content of an iframe starts in this frame. Both points are inside the iframe:
+   * `reveal` is scrolled to first when it is out of sight, and `scrolled` is set when that moved the
+   * page; at `point` nothing may cover the iframe.
+   */
+  frameOrigin: { selector: string; reveal?: Point; point?: Point; strict?: boolean };
   /** Mark an element so the worker can find it through the debugger protocol. */
   mark: { selector: string; token: string; strict?: boolean };
   /** Mark every matching element; zero matches are fine. */

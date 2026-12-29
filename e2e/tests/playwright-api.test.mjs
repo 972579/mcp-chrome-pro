@@ -144,3 +144,17 @@ test('missing Playwright methods say what to use instead', async () => {
     /page\.foo is not a function.*page\.help\(\) lists/,
   );
 });
+
+test('scripts may use the names of the parameters for their own variables', async () => {
+  const code = `state.count = (state.count ?? 0) + 1; return state.count`;
+  assert.equal(await go('/spa', code), 1);
+  assert.equal(await go('/spa', "let state = ''; const tabs = 2; state += tabs; return state"), 2);
+  assert.equal(await go('/spa', code), 2, 'the kept state is untouched');
+  assert.equal(await go('/spa', 'return 7 // the end'), 7);
+  assert.match(
+    await text('/spa', "const page = 1;\nthrow new Error('second')"),
+    /second \(script line 2\)/,
+  );
+  assert.match(await text('/spa', "throw new Error('first')"), /first \(script line 1\)/);
+  assert.match(await text('/spa', 'return 1 }'), /SyntaxError/);
+});

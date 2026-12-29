@@ -14,6 +14,11 @@ const b = useBrowser(12434, {
   '/controls': (url, _q, response) =>
     response.end(`<title>Controls</title><button style="margin:40px" onclick="this.textContent='hit'" aria-label="Icon only">★</button><a href=/form><b>Link</b> text</a><p>Plain text</p>
       <button style="position:absolute;top:3000px">Far</button><br><iframe style="border:5px solid" src="http://localhost:${url.searchParams.get('port')}/inner"></iframe>`),
+  // Pages built from parts put whole documents into shadow DOM.
+  '/parts': `<title>Parts</title><h1>Shell</h1><div id=part></div><script>
+    const root = document.createElement('html'); root.innerHTML = '<head></head><body><h2>Part</h2><button>In the part</button></body>';
+    part.attachShadow({ mode: 'open' }).append(root)</script>`,
+  '/shows-parts': '<title>Shows parts</title><iframe src="/parts"></iframe>',
   '/inner': '<button onclick="this.textContent=\'inner hit\'">Inside</button>',
   '/article': `<title>Article</title><nav><a href=/x>Menu entry</a></nav><div class=layout><aside>Advert</aside><div class=content>
     <h1>Big <em>news</em></h1><p>${words(60)} with a <a href="/form">link</a> and <code>code</code>.</p><h2>List</h2><ol><li>One<ul><li>Nested</ul><li>Two</ol>
@@ -117,4 +122,15 @@ test('markdown is the article without menus and hidden parts', async () => {
     await b.mcp.run("return await page.locator('ol').markdown()", { tab }),
     '1. One\n   - Nested\n2. Two',
   );
+});
+
+test('pages with more documents in shadow DOM can be read as a whole', async () => {
+  const tab = await b.open('/parts');
+  const { text, isError } = await b.mcp.call('snapshot', { tab, full: true });
+  assert.equal(isError, false, text);
+  assert.match(text, /heading "Shell"[\s\S]*heading "Part"[\s\S]*In the part/);
+  const code = `await expect(page).toHaveTitle('Parts'); await expect(page).toHaveURL(/parts/); return await page.snapshot({ search: 'In the part' })`;
+  assert.match(await b.mcp.run(code, { tab }), /button "In the part"/);
+  const inFrame = 'return await (await page.frames())[1].evaluate(() => document.title)';
+  assert.equal(await b.mcp.run(inFrame, { tab: await b.open('/shows-parts') }), 'Parts');
 });

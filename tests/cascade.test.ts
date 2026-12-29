@@ -48,6 +48,9 @@ describe('decide', () => {
     expect(winner({ matchedCSSRules: [base('a'), theme('b'), plain('c')] })).toBe('.plain');
     expect(winner({ matchedCSSRules: [base('a!'), theme('b!'), plain('c!')] })).toBe('.base');
     expect(winner({ matchedCSSRules: [base('a'), theme('b!'), plain('c!')] })).toBe('.theme');
+    // Rules of the browser come first and have no layer, either.
+    const browser = rule('div', { color: 'x' }, { origin: 'user-agent' });
+    expect(winner({ matchedCSSRules: [browser, base('a!'), plain('c!')] })).toBe('.base');
   });
 
   it('places attributes between the browser and the page', () => {

@@ -130,7 +130,7 @@ function ranked(
   ];
   const layers = [
     ...new Set(sources.flatMap((source) => [...source.values()].map((d) => d.layer))),
-  ];
+  ].filter(Boolean);
   const byName = new Map<string, Declaration[]>();
   for (const source of sources)
     for (const [longhand, declaration] of source)
@@ -141,7 +141,8 @@ function ranked(
     if (d.origin === 'user-agent') return [3, 0];
     if (d.origin === 'user') return [2, 0];
     if (d.selector === 'style attribute') return [1, Number.MAX_SAFE_INTEGER];
-    return [1, layers.length - layers.indexOf(d.layer)];
+    // Those without a layer are the weakest here.
+    return [1, d.layer ? layers.length - layers.indexOf(d.layer) : 0];
   };
   for (const [longhand, list] of byName) {
     const order = list.map((declaration, i) => ({

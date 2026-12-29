@@ -11,7 +11,9 @@ const css = `body { color: rgb(1, 2, 3); font: 14px/1.5 sans-serif }
 @layer theme { .btn { color: green } }
 @layer base { .btn { color: gray !important } }
 @media (min-width: 10px) { .btn { padding: 4px 12px } }
-#wide { width: 280px }`;
+#wide { width: 280px }
+@layer base { .bar { color: green !important } }
+.bar { color: blue !important }`;
 const b = useBrowser(12443, {
   '/page': (_url, request, response) => {
     response.end(`<!doctype html><title>Page</title><link rel=stylesheet href="/app.css?v=3">
@@ -67,6 +69,13 @@ test('inspect names the rule that decides, where it is, and what it overrides', 
   );
   assert.match(button.styles[1], /^padding: 4px 12px ← .* in @media \(min-width: 10px\)$/);
   assert.match(button.styles[2], /^font-style: normal ← /);
+  // The browser has a rule for this element, too, which has no layer, like the second one here.
+  assert.deepEqual(
+    await b.mcp.run("return (await page.inspect('.bar', { props: 'color' })).styles", { tab }),
+    [
+      'color: rgb(0, 128, 0) ← .bar { color: green !important } (/app.css:9) in @layer base; overrides .bar { color: blue !important } (/app.css:10)',
+    ],
+  );
   const wide = await b.mcp.run(
     "return (await page.locator('#wide').inspect({ props: 'width' })).styles[0]",
     { tab },

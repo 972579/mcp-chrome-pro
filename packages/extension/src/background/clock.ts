@@ -62,6 +62,24 @@ export async function within<T>(work: Promise<T>, ms: number, late: T): Promise<
   }
 }
 
+/**
+ * Wait for an answer of a page that may hang, so that its user is not kept waiting and gives back
+ * what it holds.
+ * @param work The question. It goes on by itself after an abort or when the time is up.
+ * @param ms Longest time to wait.
+ * @param signal Abort signal of the current run.
+ * @returns The answer; rejects with the abort reason, or with an error that says what may be wrong.
+ */
+export async function answerOf<T>(work: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+  const late = {};
+  const answer = await untilAborted(within<T | typeof late>(work, ms, late), signal);
+  if (answer === late)
+    throw new ToolError(
+      `the page does not answer for ${ms / 1000}s. Its code may be busy, or a dialog is open. Look at the tab, or reload it.`,
+    );
+  return answer as T;
+}
+
 /** Delays between attempts: quick at first, then steady. */
 const BACKOFF_MS = [0, 5, 10, 20, 40, 60, 80];
 

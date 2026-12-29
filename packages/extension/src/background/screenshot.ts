@@ -2,7 +2,7 @@
 import type { Point } from '@mcp-chrome-pro/engine';
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
 import { read, STANDSTILL } from './actions';
-import { sleep } from './clock';
+import { answerOf, sleep } from './clock';
 import { hold, release, send, steady } from './debugger';
 import { runEngine, toPagePoint, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
@@ -44,6 +44,10 @@ export const MAX_IMAGE_SIDE = 2500;
 export const MAX_PARTS = 4;
 /** After this time without an image, Chrome is made to draw. An image normally takes 50ms. */
 const FRAME_LOST_MS = 250;
+/** Longest time for a page to tell its size. One that takes longer hangs. */
+const SIZE_LIMIT_MS = 10_000;
+/** Longest time for one image. Those of very large pages take some seconds. */
+const IMAGE_LIMIT_MS = 30_000;
 
 /**
  * Capture a tab, also one in the background. Chrome sends the image once a frame of the tab was
@@ -162,7 +166,12 @@ export async function takeScreenshot(
   try {
     await waiting(ctx, STANDSTILL, steady(tabId));
     const clip = options.selector ? await elementArea(ctx, options.selector) : options.clip;
-    const metrics = await send(tabId, 'Page.getLayoutMetrics');
+    const asking = send(tabId, 'Page.getLayoutMetrics');
+    const metrics = await waiting(
+      ctx,
+      'the page to answer',
+      answerOf(asking, SIZE_LIMIT_MS, ctx.signal),
+    );
     const viewport = metrics.cssVisualViewport;
     // Areas are captured in pixels of the window, of which a zoomed page has more or fewer than its
     // own, and images have as many pixels as the screen.
@@ -195,7 +204,7 @@ export async function takeScreenshot(
         captureBeyondViewport: !!options.fullPage || !!clip,
         optimizeForSpeed: true,
       });
-      const data = await waiting(ctx, 'the image', capturing);
+      const data = await waiting(ctx, 'the image', answerOf(capturing, IMAGE_LIMIT_MS, ctx.signal));
       return { type: 'image', data, mimeType: `image/${format}` };
     };
     if (whole && !options.labels) {

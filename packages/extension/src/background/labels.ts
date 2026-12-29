@@ -149,7 +149,7 @@ export function describeLabels({ boxes, unread }: Labels): string {
   const text = boxes.length ? [head, ...lines] : ['No controls are visible.'];
   if (unread)
     text.push(
-      `Note: ${unread === 1 ? '1 iframe has not loaded or does not answer, so its controls have' : `${unread} iframes have not loaded or do not answer, so their controls have`} no labels. Take the screenshot again in a moment.`,
+      `Note: ${unread === 1 ? '1 iframe has not loaded or does not answer, so its controls have' : `${unread} iframes have not loaded or do not answer, so their controls have`} no labels. If the page is still loading, take the screenshot again.`,
     );
   return text.join('\n');
 }

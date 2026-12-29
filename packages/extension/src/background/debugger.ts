@@ -59,6 +59,15 @@ const RETRY_MS = 250;
 const REFUSED_MEMORY_MS = 20_000;
 let refusedAt = 0;
 
+/**
+ * Longest time for a page to answer the first command. Chrome never answers for one with an open
+ * dialog, and whoever waited for that would keep the tab from everybody else.
+ */
+export const ENABLE_LIMIT_MS = 10_000;
+/** Error of everything that needs such a page. */
+const HANGS =
+  'The page does not answer, so nothing was done. Perhaps a dialog such as an alert is open in it, which only the user can answer, or its code is busy. Ask the user to look at the tab, or close it with the tabs tool and open the address again.';
+
 type EventHandler = (method: string, params: any, sessionId?: string) => void;
 
 interface Connection {
@@ -119,10 +128,15 @@ async function connect(tabId: number): Promise<void> {
     try {
       await chrome.debugger.attach({ tabId }, PROTOCOL_VERSION);
       // Needed for dialogs, and the first command shows whether Chrome kept the connection.
-      await chrome.debugger.sendCommand({ tabId }, 'Page.enable');
+      const enabling = chrome.debugger.sendCommand({ tabId }, 'Page.enable').then(() => true);
+      if (!(await within(enabling, ENABLE_LIMIT_MS, false))) throw new ToolError(HANGS);
       refusedAt = 0;
       return;
     } catch (error) {
+      if (error instanceof ToolError) {
+        await chrome.debugger.detach({ tabId }).catch(() => undefined);
+        throw error;
+      }
       const message = messageOf(error);
       if (/no tab with (?:given )?id/i.test(message))
         throw new ToolError(`Tab ${tabId} is closed.`);

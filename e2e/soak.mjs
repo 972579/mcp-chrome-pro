@@ -184,7 +184,8 @@ async function soak(seed, port) {
           random(3) ? inPage('scrollTo(0, 50)') : `chrome.tabs.remove(${tab})`,
           `chrome.debugger.detach({ tabId: ${tab} }).then(() => chrome.debugger.onDetach.dispatch({ tabId: ${tab} }, 'canceled_by_user'))`,
         ][random(8)];
-        await inWorker(`${fault}.then(() => 1)`).catch(() => undefined);
+        // A page with an open dialog does not answer this, either.
+        await Promise.race([inWorker(`${fault}.then(() => 1)`).catch(() => undefined), wait(3000)]);
       }
     };
     await Promise.all([client(0), client(1), trouble()]);
@@ -196,6 +197,12 @@ async function soak(seed, port) {
       "chrome.tabs.query({ url: 'http://*/*' }).then((all) => all.map(({ id }) => id))",
     );
     for (const tab of open) {
+      // A dialog that was open when the user pressed "Cancel" is left to them. Here nobody answers it.
+      const { text: first } = await mcp.call('run', { tab, code: 'return 1' });
+      if (/does not answer, so nothing was done/.test(first)) {
+        await inWorker(`chrome.tabs.reload(${tab}).then(() => 1)`);
+        await wait(1000);
+      }
       const started = Date.now();
       const look = `const read = () => { const roots = [document]; for (const root of roots) for (const e of root.querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
           return { sheets: roots.reduce((sum, root) => sum + root.adoptedStyleSheets.length, 0), marks: /data-mcp|mcp-chrome-pro/.test(document.documentElement.outerHTML), dark: matchMedia('(prefers-color-scheme: dark)').matches, touch: navigator.maxTouchPoints, wide: innerWidth }; };

@@ -2,8 +2,8 @@
  * Network activity of tabs that a script works on: whether anything is still loading, and waiting
  * for a particular response.
  */
-import { poll } from './clock';
-import { hold, listen, release, send } from './debugger';
+import { answerOf, poll } from './clock';
+import { ENABLE_LIMIT_MS, hold, listen, release, send } from './debugger';
 import { ToolError } from './errors';
 import { isPrivateUrl } from './private-pages';
 import { redactHeaders, redactUrl } from './redact';
@@ -55,7 +55,10 @@ export async function watchTraffic(tabId: number, holder: string): Promise<() =>
       dataChangedAt: Date.now(),
       changedAt: Date.now(),
       stopListening: () => undefined,
-      enabled: send(tabId, 'Network.enable', { maxPostDataSize: MAX_POST_DATA }),
+      enabled: answerOf(
+        send(tabId, 'Network.enable', { maxPostDataSize: MAX_POST_DATA }),
+        ENABLE_LIMIT_MS,
+      ),
     };
     const noteChange = (data: boolean) => {
       created.changedAt = Date.now();

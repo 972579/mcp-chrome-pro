@@ -605,7 +605,7 @@ async function execute(
       Promise.race([pick(abort.signal), aborted]),
     );
     if (note) run.notes.push(note);
-    await run.useTab(picked.id);
+    await Promise.race([run.useTab(picked.id), aborted]);
     // The script that was there before may have navigated or closed the tab.
     const tab = (await turns.get(picked.id)) ? await requireTab(picked.id) : picked;
     abort.signal.throwIfAborted();

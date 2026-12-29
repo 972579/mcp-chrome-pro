@@ -8,6 +8,7 @@ import { workerOf } from '../lib/worker.mjs';
 const page = (title, body = '') => `<!doctype html><title>${title}</title>${body}`;
 const b = useBrowser(12451, {
   '/plain': page('Plain', '<h1>Plain</h1><input id=text>'),
+  '/dialog': page('Dialog', '<h1>Dialog</h1>'),
   '/wide': page('Wide'),
   '/dropped': page('Dropped', '<h1>Dropped</h1>'),
   '/replaced': page('Replaced', '<h1>Replaced</h1>'),
@@ -82,6 +83,27 @@ describe('while a page is lost', { concurrency: true }, () => {
     assert.ok(Date.now() - started < 13_000, `${Date.now() - started} ms`);
     await wait(10_500);
     assert.ok(!(await inWorker(attached)).includes(tab));
+  });
+
+  test('a page with an open dialog is an error soon, and the tab is free again', async () => {
+    const [mcp, other] = await Promise.all([client(), client()]);
+    const inWorker = await workerOf(b.chrome);
+    const tab = await b.open('/dialog');
+    // Without a debugger, Chrome closes dialogs by itself when nobody sees them.
+    await inWorker(`(async () => { const target = { tabId: ${tab} }; await chrome.debugger.attach(target, '1.3'); await chrome.debugger.sendCommand(target, 'Page.enable');
+      chrome.debugger.sendCommand(target, 'Runtime.evaluate', { expression: "confirm('Sure?')" }).catch(() => 0);
+      await new Promise((resolve) => setTimeout(resolve, 400)); await chrome.debugger.detach(target); })()`);
+    const started = Date.now();
+    const code = "return await page.textContent('h1')";
+    const { text, isError } = await mcp.call('run', { tab, code });
+    assert.ok(isError);
+    assert.match(text, /does not answer, so nothing was done\. Perhaps a dialog/);
+    assert.ok(Date.now() - started < 13_000, `${Date.now() - started} ms`);
+    // Neither the tab nor the client is locked once the page is there again.
+    await inWorker(`chrome.tabs.reload(${tab}).then(() => 1)`);
+    await wait(500);
+    assert.equal(await other.run(code, { tab }), 'Dialog');
+    assert.equal(await mcp.run(code, { tab }), 'Dialog');
   });
 
   test('another colour scheme lasts until the script ends', async () => {

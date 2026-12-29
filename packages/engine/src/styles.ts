@@ -143,7 +143,7 @@ let still: { sheet: CSSStyleSheet; roots: StyleRoot[] } | undefined;
  */
 export function holdStill(on: boolean): void {
   // What has changed meanwhile must be over before transitions are possible again.
-  if (still) document.documentElement.getBoundingClientRect();
+  if (still) document.getAnimations();
   still?.roots.forEach((root) => drop(root, still!.sheet));
   still = undefined;
   if (!on) return;

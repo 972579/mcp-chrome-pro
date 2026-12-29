@@ -94,8 +94,19 @@ function excessOf(
   if (style.display === 'inline' || /^(?:inline$|table|contents)/.test(around.display))
     return undefined;
   if (/^table-/.test(style.display) || !isInPlace(style)) return undefined;
-  const area = visibleArea(element);
   const own = element.getBoundingClientRect();
+  const box = parent.getBoundingClientRect();
+  const text = textBox(element);
+  // Nearly everything fits, and what is around an element takes time to find out.
+  const isInside = (inner: DOMRect, outer: DOMRect) =>
+    inner.left >= outer.left - TOLERANCE &&
+    inner.right <= outer.right + TOLERANCE &&
+    inner.top >= outer.top - TOLERANCE &&
+    inner.bottom <= outer.bottom + TOLERANCE;
+  const isTextInside =
+    !text || (text.left >= own.left - TOLERANCE && text.right <= own.right + TOLERANCE);
+  if (isTextInside && isInside(own, box)) return undefined;
+  const area = visibleArea(element);
   /** The next element, when a box lies on it. */
   const nextBelow = (box: DOMRect, ...others: (Element | null)[]) =>
     others.find((other) => {
@@ -106,7 +117,6 @@ function excessOf(
         Math.min(box.bottom, bottom) - Math.max(box.top, top) > TOLERANCE
       );
     });
-  const text = textBox(element);
   if (text && showsOverflow(style, 'x') && text.width > 2) {
     const [left, right] = [Math.max(text.left, area.x[0]), Math.min(text.right, area.x[1])];
     const over = Math.max(right - own.right, own.left - left);
@@ -117,7 +127,6 @@ function excessOf(
   // What makes the page itself larger is reported as such.
   if (parent === document.body || parent === document.documentElement) return undefined;
   if (!showsOverflow(around, 'x') || !showsOverflow(around, 'y')) return undefined;
-  const box = parent.getBoundingClientRect();
   // Boxes without a height hold floats or are there only to keep things together.
   if (box.width < 2 || box.height < 2 || own.width < 2 || own.height < 2) return undefined;
   const over = {
@@ -176,6 +185,10 @@ function valueCut(element: HTMLElement): string | undefined {
   return `its value needs ${scrollWidth}px and it shows ${clientWidth}px`;
 }
 
+/** Whether a part of a box is in the window. */
+const isInWindow = ({ top, right, bottom, left }: DOMRect) =>
+  bottom >= 0 && top <= innerHeight && right >= 0 && left <= innerWidth;
+
 /** Most texts that are compared with each other. */
 const MAX_TEXTS = 3000;
 
@@ -190,10 +203,10 @@ export function textsOnTexts(elements: Element[], tools: Tools): Found[] {
   for (const element of elements) {
     if (texts.length >= MAX_TEXTS) break;
     if (/^(?:OPTION|SCRIPT|STYLE|TITLE|TEXTAREA)$/.test(element.nodeName)) continue;
+    // Only what can be seen now can be checked, and only that disturbs. Most of a large page cannot.
+    if (!isInWindow(element.getBoundingClientRect())) continue;
     const box = textBox(element);
-    if (!box || box.width < 4 || box.height < 4) continue;
-    // Only what can be seen now can be checked, and only that disturbs.
-    if (box.bottom < 0 || box.top > innerHeight || box.right < 0 || box.left > innerWidth) continue;
+    if (!box || box.width < 4 || box.height < 4 || !isInWindow(box)) continue;
     if (!tools.isVisible(element) || getComputedStyle(element).opacity === '0') continue;
     texts.push({ element, box });
   }

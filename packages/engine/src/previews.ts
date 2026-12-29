@@ -129,9 +129,18 @@ function rulesOf(css: string): { rules: Leaf[]; invalid: string[] } {
 const merged = (steps: Pick<Step, 'rules'>[]): Leaf[] =>
   steps.reduce<Leaf[]>((rules, step) => mergeRules(rules, step.rules, longhandsOf), []);
 
-/** Find elements in the document and in open shadow roots. */
-const findAll = (roots: StyleRoot[], selector: string): Element[] =>
-  roots.flatMap((root) => [...root.querySelectorAll(selector)]);
+/**
+ * Find the first elements in the document and in open shadow roots. Large pages can have very many.
+ */
+function findSome(roots: StyleRoot[], selector: string, most: number): Element[] {
+  const found: Element[] = [];
+  for (const root of roots)
+    for (const element of root.querySelectorAll(selector)) {
+      if (found.length >= most) return found;
+      found.push(element);
+    }
+  return found;
+}
 
 /** Conditions around a rule that the window does not meet now. */
 const unmetConditions = (path: string[]) =>
@@ -166,7 +175,8 @@ function withoutTransitions<T>(roots: Iterable<StyleRoot>, work: () => T): T {
   try {
     const result = work();
     // The browser has to see the new styles before transitions are possible again.
-    document.documentElement.getBoundingClientRect();
+    // This brings all styles up to date, but does not lay a large page out for it.
+    document.getAnimations();
     return result;
   } finally {
     all.forEach((root) => drop(root, still));
@@ -239,13 +249,18 @@ export function addPreview(owner: string, id: string, css: string): PreviewResul
   for (const { path, declarations, raw } of rules) {
     if (raw !== undefined) continue;
     const selector = selectorOf(path);
-    const wide = findAll(all, inAnyState(selector));
-    wide.forEach((element) => {
-      matched.add(element);
-      roots.add(element.getRootNode() as StyleRoot);
-    });
+    const any = inAnyState(selector);
+    const wide: Element[] = [];
+    for (const root of all) {
+      const found = root.querySelectorAll(any);
+      if (found.length) roots.add(root);
+      for (const element of found) {
+        wide.push(element);
+        matched.add(element);
+      }
+    }
     const targets = targetsOf(selector).flatMap(({ elements, pseudo }) =>
-      findAll(all, elements).map((element): Target => ({ element, pseudo })),
+      findSome(all, elements, COMPARED).map((element): Target => ({ element, pseudo })),
     );
     const label = labelOf(path);
     const unmet = unmetConditions(path);
@@ -292,7 +307,7 @@ export function addPreview(owner: string, id: string, css: string): PreviewResul
     same: [],
     waiting,
     invalid,
-    wanted: wantedStyles(owner),
+    wanted: wantedStyles(owner, all),
   };
   /** Cases of one declaration in one rule. */
   const groups = new Map<string, ((typeof cases)[number] & { i: number })[]>();
@@ -346,18 +361,18 @@ const pseudoReason = (element: Element, pseudo: string): string | undefined =>
  * Note the values that the page has with all that an owner is trying out, so that somebody can check
  * later whether the page's own styles come to the same, see `verifyStyles`.
  * @param owner Whose styles.
+ * @param all The document and its shadow roots, if they are known.
  * @returns For each rule and declaration the values of the first elements. Rules that apply to
  *   nothing now, for example because nobody points at it, have none.
  */
-function wantedStyles(owner: string): WantedStyle[] {
+function wantedStyles(owner: string, all = styleRoots()): WantedStyle[] {
   const trial = trials.get(owner);
   if (!trial) return [];
-  const all = styleRoots();
   return merged(trial.steps).flatMap(({ path, declarations, raw }) => {
     if (raw !== undefined) return [];
     const isMet = !unmetConditions(path).length;
     return targetsOf(selectorOf(path)).flatMap(({ elements, pseudo }) => {
-      const found = isMet ? findAll(all, elements).slice(0, REMEMBERED) : [];
+      const found = isMet ? findSome(all, elements, REMEMBERED) : [];
       return declarations.map((declaration): WantedStyle => {
         const names = longhandsOf(declaration);
         const values = found.map((element) => read({ element, pseudo }, names));
@@ -411,7 +426,7 @@ export function collectPreviews(
     if (leaf.raw !== undefined) return leaf;
     const selector = selectorOf(leaf.path);
     const [{ elements, pseudo }] = targetsOf(selector);
-    const element = findAll(all, elements)[0] ?? findAll(all, inAnyState(selector))[0];
+    const [element] = [...findSome(all, elements, 1), ...findSome(all, inAnyState(selector), 1)];
     return { ...leaf, element, pseudo };
   });
   return { rules, present: trials.get(owner)?.steps.map((step) => step.id) ?? [] };
@@ -445,7 +460,7 @@ export function verifyStyles(owner: string, wanted: WantedStyle[]): VerifyResult
         continue;
       }
       result.checked += 1;
-      const found = findAll(all, selector);
+      const found = findSome(all, selector, REMEMBERED);
       if (!found.length) {
         result.missing.push({ text: `${what}: no element matches any more`, property });
         continue;

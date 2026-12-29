@@ -4,7 +4,7 @@ import type { Expectation, LayoutReport, ReadKind } from '@mcp-chrome-pro/engine
 import * as actions from './actions';
 import { STANDSTILL } from './actions';
 import { sleep, untilAborted, within } from './clock';
-import { send, steady } from './debugger';
+import { activate, send, steady } from './debugger';
 import type { DialogPolicy, DialogRecord } from './dialogs';
 import { listFrames, nextChange, runEngine, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
@@ -96,7 +96,7 @@ export interface Run {
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
   /** Window sizes that differ from the user's, by tab, see `setViewportSize`. */
-  resized: Map<number, ViewportSize>;
+  resized: Map<number, Resized>;
   /** Tabs that pretend another colour scheme or medium, see `emulateMedia`. */
   restyled: Set<number>;
   /** Changes of the main document that a polling loop of the script has seen, by tab. */
@@ -230,26 +230,57 @@ async function windowSize(tabId: number): Promise<string | undefined> {
   return within(asking, WINDOW_SIZE_MS, undefined);
 }
 
+/** What a script has made of the window of a tab. */
+export interface Resized extends ViewportSize {
+  /** Width of the window itself, as the page saw it; undefined when it did not say. */
+  own?: number;
+}
+
 /**
  * Change the size of the window and wait until the page has noticed, which it does a moment after
  * the command has returned. The size is changed whatever the page is doing.
  * @param tabId Target tab.
- * @param change Changes the size.
- * @returns Resolves after 250ms at the latest, because the size may have been the same before.
+ * @param change Changes the size. Receives the size before, see `windowSize`.
+ * @param width Width to wait for. A page that gets its window back can have the first size of the
+ *   script again for some milliseconds, so a change alone does not say that it is over. The height
+ *   does not count, because the debugging bar changes it.
+ * @returns Resolves after 250ms at the latest, because the size may have been the same before. With
+ *   a width it takes up to a second: a tab that was opened a moment ago needs about 250ms, and the
+ *   user may have changed the window meanwhile.
  */
-async function resizeWindow(tabId: number, change: () => Promise<unknown>): Promise<void> {
+async function resizeWindow(
+  tabId: number,
+  change: (before?: string) => Promise<unknown>,
+  width?: number,
+): Promise<void> {
   const before = await windowSize(tabId);
-  await change();
+  await change(before);
   if (before === undefined) return;
-  for (let i = 0; i < 25 && (await windowSize(tabId)) === before; i += 1) await sleep(10);
+  const deadline = Date.now() + (width === undefined ? 250 : 1000);
+  while (Date.now() < deadline) {
+    const now = await windowSize(tabId);
+    if (now !== before && (width === undefined || parseInt(now ?? '') === width)) return;
+    await sleep(10);
+  }
 }
 
-/** Give the page the size of its window back. Never rejects: the tab may be gone. */
-async function restoreViewport(tabId: number): Promise<void> {
+/**
+ * Give the page the size of its window back. Chrome tells the page of a background tab only when it
+ * is shown, so until then it would stay as narrow as a phone; an activated tab counts as shown.
+ * @param tabId Target tab.
+ * @param own Width of the window itself, if it is known.
+ * @returns Resolves when the page has noticed. Never rejects: the tab may be gone.
+ */
+async function restoreViewport(tabId: number, own?: number): Promise<void> {
   pretendScale(tabId);
-  const change = () =>
-    Promise.all([send(tabId, 'Emulation.clearDeviceMetricsOverride'), emulateTouch(tabId, false)]);
-  await resizeWindow(tabId, change).catch(() => undefined);
+  const change = async () => {
+    await activate(tabId);
+    await Promise.all([
+      send(tabId, 'Emulation.clearDeviceMetricsOverride'),
+      emulateTouch(tabId, false),
+    ]);
+  };
+  await resizeWindow(tabId, change, own).catch(() => undefined);
 }
 
 /** Most window sizes that `layout` looks at. */
@@ -334,7 +365,7 @@ async function waitForState(
 
 /**
  * Methods that only look at a page. They leave a background tab as it is; all others activate it
- * first, see `activate`.
+ * first, see `activate`. `layout` does so by itself when it changes the size of the window.
  */
 export const readOnlyMethods = new Set([
   'info',
@@ -911,16 +942,24 @@ export const pageMethods: Record<
    */
   async setViewportSize(run, tabId, size: ViewportSize | null) {
     const before = run.resized.get(tabId);
-    if (!size) {
+    // Only once: a page that has its window already would be waited for in vain.
+    const giveBack = () => {
+      const now = run.resized.get(tabId);
       run.resized.delete(tabId);
-      return before === undefined ? undefined : restoreViewport(tabId);
-    }
+      return now && restoreViewport(tabId, now.own);
+    };
+    if (!size) return giveBack();
     const { width, height, scale = 0, mobile = false } = size;
-    if (before === undefined) run.defer(() => restoreViewport(tabId));
-    run.resized.set(tabId, size);
+    if (before === undefined) run.defer(giveBack);
+    const resized: Resized = { ...size, own: before?.own };
+    run.resized.set(tabId, resized);
     pretendScale(tabId, scale);
     const metrics = { width, height, deviceScaleFactor: scale, mobile };
-    const change = async () => {
+    const change = async (windowBefore?: string) => {
+      if (!before) resized.own = parseInt(windowBefore ?? '') || undefined;
+      // A page in the background does not draw, and what it arranges when it draws, such as charts,
+      // would keep the old size.
+      await activate(tabId);
       await send(tabId, 'Emulation.setDeviceMetricsOverride', metrics);
       await emulateTouch(tabId, mobile);
     };
@@ -929,7 +968,7 @@ export const pageMethods: Record<
       before?.width === width && before.height === height && (before.mobile ?? false) === mobile;
     await (isSame ? change() : resizeWindow(tabId, change));
     // A script that was stopped meanwhile has given the window its size back before this.
-    if (run.ended || run.signal.aborted) await restoreViewport(tabId);
+    if (run.ended || run.signal.aborted) await restoreViewport(tabId, resized.own);
   },
 
   // Tabs

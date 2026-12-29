@@ -79,7 +79,7 @@ const b = useBrowser(12444, {
       );
     }, 700),
   '/never': () => undefined,
-  '/look': `<!doctype html><title>Look</title><style>body{font:16px sans-serif}@keyframes b{50%{opacity:0}}.blink{animation:b .3s infinite}.box{width:200px;height:60px;background:#8cf}</style><h1>Title</h1><p id=clock></p><div class=box>Box</div><p class=blink>blink</p><script>setInterval(()=>clock.textContent=Date.now(),20)</script>`,
+  '/look': `<!doctype html><title>Look</title><style>body{font:16px sans-serif}@keyframes b{50%{opacity:0}}.blink{animation:b .3s infinite}h1,p{height:40px;margin:0}.box{width:200px;height:60px;background:#8cf}</style><h1>Title</h1><p id=clock></p><div class=box>Box</div><p class=blink>blink</p><script>setInterval(()=>clock.textContent=Date.now(),20)</script>`,
 });
 
 test('a comparison waits for pictures that are still loading', async () => {
@@ -196,6 +196,19 @@ test('several window sizes are looked at in one call, and the window is as befor
   ]);
   assert.equal(own, 500, 'the size that the script has set');
   assert.equal(await b.mcp.run('return await page.evaluate(() => innerWidth)', { tab }), before);
+});
+
+test('a tab in the background has its size back after a look at others', async () => {
+  // Nothing but the look itself touches the page. Chrome does not tell a hidden page of its size.
+  const tab = await b.open('/shrinks');
+  const code = `const size = () => page.evaluate(() => [innerWidth, innerHeight, window.drawn]); const before = await size();
+    await page.evaluate(() => { window.drawn = []; addEventListener('resize', () => requestAnimationFrame(() => drawn.push(innerWidth))); });
+    await page.layout({ widths: [390, 1000], mobile: false }); return [before.slice(0, 2), await size()]`;
+  const [before, [width, height, drawn]] = await b.mcp.run(code, { tab });
+  assert.deepEqual([width, height], before);
+  assert.deepEqual(drawn.slice(0, 2), [390, 1000], 'the page arranges itself for each size');
+  const later = 'return await page.evaluate(() => [innerWidth, innerHeight])';
+  assert.deepEqual(await b.mcp.run(later, { tab }), before);
 });
 
 test('layout looks into components, and at what is put into them', async () => {

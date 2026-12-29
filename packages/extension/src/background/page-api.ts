@@ -513,8 +513,9 @@ export const pageMethods: Record<
     await runEngine(context(run, tabId, options), 'selectText', { selector }, what);
   },
   /** Send one raw mouse event, or a click, to a point the script chose. Nothing checks what it hits. */
-  async mouse(_run, tabId, type: string, x: number, y: number, options: Options = {}) {
+  async mouse(run, tabId, type: string, x: number, y: number, options: Options = {}) {
     await steady(tabId);
+    run.signal.throwIfAborted();
     const button = options.button ?? 'left';
     const bits = { left: 1, right: 2, middle: 4 }[button as 'left'];
     if (type === 'click') return actions.clickAt(tabId, { x, y }, options);

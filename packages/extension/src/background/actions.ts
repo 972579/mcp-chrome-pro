@@ -168,6 +168,7 @@ export async function click(
       const exact = options.force || target.path.length > 0 || (await barJumps());
       if (exact && (await waiting(ctx, STANDSTILL, steady(ctx.tabId))))
         return 'the page was still moving';
+      ctx.signal?.throwIfAborted();
       await waiting(ctx, INPUT, clickAt(ctx.tabId, point, options));
       if (options.force) return true;
       const landed = await landing(ctx, target.frameId);

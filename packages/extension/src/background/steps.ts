@@ -51,6 +51,8 @@ const ACTING = new Set([
   'setInputFiles',
   'request',
 ]);
+/** Input without a target. It changes something, but naming it would tell nobody what was done. */
+const RAW_INPUT = new Set(['mouse', 'keyDown', 'keyUp']);
 /** Most finished steps that are named. */
 const MAX_NAMED_STEPS = 6;
 
@@ -161,17 +163,33 @@ export class Step implements Pending {
   readonly since = Date.now();
   /** What the call waits for inside, in the order it began. */
   readonly waits = new Set<Pending>();
+  /** How the call ended; undefined while it goes on. */
+  outcome?: 'done' | 'failed';
+  /** Resolves when the call has ended, however it did. */
+  readonly ended: Promise<void>;
+  private resolveEnded!: () => void;
 
   /**
    * @param what Name of the call, see `nameCall`.
    * @param timings Where to add up the waits of the whole tool call.
+   * @param acts Whether the call changes something.
    */
   constructor(
     readonly what: string,
     private readonly timings?: Timings,
-    /** Whether it changes something. */
     readonly acts = false,
-  ) {}
+  ) {
+    this.ended = new Promise((resolve) => (this.resolveEnded = resolve));
+  }
+
+  /**
+   * Note that the call has ended.
+   * @param succeeded Whether it did what it should.
+   */
+  end(succeeded: boolean): void {
+    this.outcome = succeeded ? 'done' : 'failed';
+    this.resolveEnded();
+  }
 
   /**
    * Note what the call waits for while some work goes on.
@@ -205,7 +223,8 @@ export class Steps {
    * @param args Arguments from the script.
    */
   begin(method: string, args: unknown[]): Step {
-    const step = new Step(nameCall(method, args), this.timings, ACTING.has(method));
+    const acts = ACTING.has(method) || RAW_INPUT.has(method);
+    const step = new Step(nameCall(method, args), this.timings, acts);
     this.open.add(step);
     return step;
   }
@@ -217,7 +236,13 @@ export class Steps {
    */
   end(step: Step, succeeded = false): void {
     this.open.delete(step);
-    if (succeeded && step.acts) this.finished.push(step.what);
+    step.end(succeeded);
+    if (succeeded && step.acts && !RAW_INPUT.has(step.what)) this.finished.push(step.what);
+  }
+
+  /** The calls that change something and have not ended, in the order they began. */
+  acting(): Step[] {
+    return [...this.open].filter(({ acts }) => acts);
   }
 
   /**

@@ -33,7 +33,7 @@ import {
 const OFFSCREEN_URL = 'offscreen.html';
 /** Time a script gets to finish after its calls were aborted, before its worker is terminated. */
 const GRACE_MS = 300;
-/** Time that calls a script did not await get to finish before the next script may use the tab. */
+/** Time that calls a script did not await get to finish before they are stopped. */
 const LEFTOVER_MS = 1000;
 /**
  * Time for calls to end after they were aborted. One that takes longer is stuck in a page that does
@@ -141,6 +141,8 @@ interface ActiveRun extends Run {
   finish: (result: Outcome) => void;
   /** Break the run off, wherever it is, without waiting for its worker. */
   stop: (reason: string) => void;
+  /** Whether the script has ended. Calls that it did not wait for may still be at work. */
+  ended: boolean;
 }
 
 /** Finds the tab a script starts on, when it is its turn. */
@@ -189,7 +191,7 @@ function connect(): Promise<chrome.runtime.Port> {
 async function receive(connection: chrome.runtime.Port, message: FromSandbox): Promise<void> {
   const run = activeRuns.get(message.session);
   // Leftovers of an earlier run, e.g. promises the script did not await.
-  if (!run || run.runId !== message.runId) return;
+  if (!run || run.runId !== message.runId || run.ended) return;
   if (message.type === 'log') run.logs.push(message.text);
   else if (message.type === 'done') run.finish(message);
   else await answer(connection, run, message);
@@ -218,6 +220,8 @@ async function perform(
   // Looked up for every call, because the user may navigate the tab while the script runs.
   if (!anyTabMethods.has(method)) refusePrivateUrl((await requireTab(tabId)).url);
   if (!readOnlyMethods.has(method)) await step.wait('the tab to get ready', activate(tabId));
+  // The script may have ended meanwhile.
+  run.signal.throwIfAborted();
   run.starting = step;
   try {
     // Omitted arguments arrive as null; turn them back so parameter defaults apply. Not awaited
@@ -329,6 +333,42 @@ export async function runScript(
 }
 
 /**
+ * End what a script does to the page but did not wait for, before its client gets the answer. Nobody
+ * expects a click after that, least of all when the script has failed and is about to be corrected
+ * and run again.
+ * @param run The run, whose script has ended.
+ * @param abort Aborts everything the run still does.
+ * @param failed Whether the script has failed. Its steps are stopped at once then; otherwise they get
+ *   some time, because it may only have forgotten to wait for them.
+ * @returns What became of them, for the client; undefined when there were none.
+ */
+async function endSteps(
+  run: ActiveRun,
+  abort: AbortController,
+  failed: boolean,
+): Promise<string | undefined> {
+  const steps = run.steps.acting();
+  const all = Promise.all(steps.map((step) => step.ended)).then(() => true);
+  const inTime = !failed && (await within(all, LEFTOVER_MS, false));
+  if (!inTime) {
+    if (failed || steps.length) abort.abort(new ToolError('The script has already ended'));
+    await within(all, GRACE_MS, false);
+  }
+  if (!steps.length) return undefined;
+  if (failed) {
+    const stopped = steps.filter(({ outcome }) => outcome !== 'done').map(({ what }) => what);
+    return stopped.length
+      ? `Stopped by the error, so look whether it had an effect before you repeat it: ${stopped.join(', ')}`
+      : undefined;
+  }
+  const outcomes = steps.map(({ what, outcome }) => {
+    const became = outcome === 'done' ? 'done' : inTime ? 'failed' : 'stopped';
+    return `${what} (${became})`;
+  });
+  return `Note: the script ended without waiting for ${outcomes.join(', ')}. Put await before every step.`;
+}
+
+/**
  * Wait for the calls a finished script did not await, and stop those that take long. Also waits
  * until its cleanups are done, so that they cannot undo what the next script sets up. Always ends
  * within `LEFTOVER_MS` and `STUCK_MS`, because the tabs of the run stay reserved until then.
@@ -371,9 +411,9 @@ async function execute(
   timings: Timings,
 ): Promise<ToolResult> {
   const abort = new AbortController();
-  /** Whether the script has ended. Calls that it did not wait for may still be at work. */
-  let over = false;
+  /** What to do when the run is over, and whether it is. */
   const deferred: (() => void | Promise<void>)[] = [];
+  let isOver = false;
   /** Tabs being prepared for the script, see `prepare`. */
   const prepared = new Map<number, Promise<void>>();
   /** Tabs that are. */
@@ -399,7 +439,12 @@ async function execute(
     return waited;
   };
   let finish!: ActiveRun['finish'];
-  const finished = new Promise<Outcome>((resolve) => (finish = resolve));
+  const finished = new Promise<Outcome>((resolve) => {
+    finish = (outcome) => {
+      run.ended = true;
+      resolve(outcome);
+    };
+  });
   const runId = ++lastRunId;
   const events = new ScriptEvents((listener, data) =>
     connection.postMessage({ type: 'event', session, runId, listener, data } satisfies ToSandbox),
@@ -468,8 +513,9 @@ async function execute(
     repeats: noteRepeats(session, code),
     seen: new Map(),
     resized: new Map(),
-    defer: (cleanup) => void (over ? cleanup() : deferred.push(cleanup)),
+    defer: (cleanup) => void (isOver ? cleanup() : deferred.push(cleanup)),
     finish,
+    ended: false,
     stop(reason) {
       abort.abort(new ToolError(reason));
       finish({ error: reason });
@@ -512,7 +558,8 @@ async function execute(
     abort.abort(new ToolError(reason));
     connection.postMessage({ type: 'abort', session, runId, reason } satisfies ToSandbox);
     setTimeout(() => {
-      if (!started || activeRuns.get(session) !== run) return;
+      // The worker of a script that has ended, or never started, does nothing that must be stopped.
+      if (!started || run.ended || activeRuns.get(session) !== run) return;
       connection.postMessage({ type: 'kill', session } satisfies ToSandbox);
       finish({ error: forced });
     }, GRACE_MS);
@@ -554,6 +601,11 @@ async function execute(
       page: pageInfo(tab),
     } satisfies ToSandbox);
     const result = await finished;
+    clearTimeout(timer);
+    // Its listeners cannot decide about dialogs any more, which would keep a click waiting.
+    events.close();
+    const left = await endSteps(run, abort, result.error !== undefined);
+    if (left) run.notes.push(left);
     return await format(run, tab.id, result);
   } finally {
     clearTimeout(timer);
@@ -561,7 +613,7 @@ async function execute(
     activeRuns.delete(session);
     run.steps.clear();
     events.close();
-    over = true;
+    isOver = true;
     const cleaning = deferred.map((cleanup) => cleanup());
     // The result does not wait for this, only the next script on these tabs does.
     void finishLeftovers(run, abort, cleaning).then(() => endTurns.forEach((end) => end()));

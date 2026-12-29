@@ -124,6 +124,45 @@ test('a step that a script did not wait for cannot act in the next script', asyn
   assert.deepEqual(await two.run(code, { tab }), []);
 });
 
+test('nothing happens in the page after the answer to a script', async () => {
+  const [one, two] = [await agent(), await agent()];
+  const { tab } = await open(one, '/leftover?answer');
+  const { tab: other } = await open(two, '/query?answer');
+  /** What the page got until now, and later. */
+  const seen = async () => {
+    const read = () => one.run('return [await page.evaluate(() => log.length)]', { tab });
+    const now = await read();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    return [...now, ...(await read())];
+  };
+  const run = async (code) => (await one.call('run', { tab, code })).text;
+  const soon =
+    'await page.evaluate(() => { log.length = 0; late.disabled = true; setTimeout(() => (late.disabled = false), 300); });';
+
+  // One of two steps fails while the other waits, for the page or for another client.
+  const holding = two.run("await page.waitForTimeout(600); return page.inputValue('#a')", {
+    tab: other,
+  });
+  const failed =
+    await run(`${soon} const field = tabs.use(${other}).then((right) => right.fill('#a', 'late'));
+    await Promise.all([page.click('#late'), field, page.click('#none', { timeout: 60 })])`);
+  assert.match(failed, /Error: click "#none"/);
+  assert.match(failed, /Stopped by the error, so look whether it had an effect.*: click "#late"/);
+  assert.deepEqual(await seen(), [0, 0]);
+  assert.equal(await holding, '');
+  assert.equal(await two.run("return page.inputValue('#a')", { tab: other }), '');
+
+  // A step that nobody waited for is done before the answer, or never.
+  const forgotten = await run(`${soon} page.click('#late'); return 'end'`);
+  assert.match(forgotten, /ended without waiting for click "#late" \(done\)\. Put await before/);
+  assert.match(forgotten, /=> end/);
+  assert.deepEqual(await seen(), [1, 1]);
+  const never = await run(`${soon.replace('300', '1300')} page.click('#late'); return 'end'`);
+  assert.match(never, /click "#late" \(stopped\)/);
+  assert.deepEqual(await seen(), [0, 0]);
+  assert.doesNotMatch(await run("await page.click('#late'); return 1"), /Note|Stopped/);
+});
+
 test('nothing that a script leaves behind acts in the next one', async () => {
   const one = await agent();
   const { tab } = await open(one, '/query?left');

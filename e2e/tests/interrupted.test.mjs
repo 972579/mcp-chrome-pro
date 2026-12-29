@@ -54,7 +54,10 @@ describe('while a page is lost', { concurrency: true }, () => {
     const mcp = await client();
     const inWorker = await workerOf(b.chrome);
     const tab = await b.open('/requests');
-    await mcp.run('await page.network.start(); await page.waitForTimeout(300)', { tab });
+    await mcp.run(
+      "await page.network.start(); await page.waitForRequest('/ping'); await page.waitForTimeout(100)",
+      { tab },
+    );
     await inWorker(cancel(tab));
     await wait(300);
     assert.ok(!(await inWorker(attached)).includes(tab));

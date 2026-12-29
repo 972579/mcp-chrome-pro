@@ -102,6 +102,14 @@ export function whoUses(session: string, tabId: number): { own: boolean; others:
 }
 
 /**
+ * Whether a script works on a tab now, whoever's it is.
+ * @param tabId Tab id.
+ */
+export function isRunning(tabId: number): boolean {
+  return [...(uses.get(tabId)?.values() ?? [])].some(({ running }) => running > 0);
+}
+
+/**
  * Give up all tabs of a session that ended.
  * @param session MCP session id.
  */

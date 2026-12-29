@@ -3,7 +3,7 @@ import { untilAborted } from './clock';
 import { ToolError } from './errors';
 import { mark, waitForNavigation } from './navigation';
 import { refusePrivateUrl } from './private-pages';
-import { endUses, noteUse, whoUses } from './tab-use';
+import { endUses, isRunning, noteUse, whoUses } from './tab-use';
 
 export type TabSpec = number | string | undefined;
 
@@ -204,6 +204,23 @@ async function createTab(
   return tab.id!;
 }
 
+/** How to open an address. */
+export interface OpenOptions {
+  /** Skips reuse. */
+  newTab?: boolean;
+  /** Limits the loading. */
+  timeoutMs?: number;
+  /** Ends the waiting for the page, while the tab goes on loading. */
+  signal?: AbortSignal;
+  /**
+   * Tabs that must not be brought to another address, because the script that asks works on them at
+   * the same time. The chosen one is added.
+   */
+  claims?: Claims;
+  /** Leaves tabs alone on which a script is running. For calls that do not wait for its end. */
+  avoidRunning?: boolean;
+}
+
 /** Result of `openUrl`. */
 export interface OpenedTab {
   tabId: number;
@@ -219,15 +236,13 @@ export interface OpenedTab {
  * becomes the session's.
  * @param session MCP session id.
  * @param input Address.
- * @param options `newTab` skips reuse; `timeoutMs` limits the loading; `signal` ends the waiting for
- *   it, while the tab goes on loading. `claims` are tabs that must not be brought to another address,
- *   because the script that asks works on them at the same time; the chosen one is added.
+ * @param options See `OpenOptions`.
  * @returns Tab id and what was done.
  */
 export async function openUrl(
   session: string,
   input: string,
-  options: { newTab?: boolean; timeoutMs?: number; signal?: AbortSignal; claims?: Claims } = {},
+  options: OpenOptions = {},
 ): Promise<OpenedTab> {
   const { signal, claims } = options;
   const url = parseUrl(input);
@@ -259,8 +274,10 @@ export async function openUrl(
       return { tabId, how: 'reused' };
     }
     const isShared = ({ id }: TabInfo) => whoUses(session, id!).others;
+    const hasScript = ({ id }: TabInfo) => !!options.avoidRunning && isRunning(id!);
     const free = usable.filter(
-      (tab) => !isShared(tab) && !navigating.has(tab.id!) && !claims?.has(tab.id!),
+      (tab) =>
+        !isShared(tab) && !navigating.has(tab.id!) && !claims?.has(tab.id!) && !hasScript(tab),
     );
     const match = matchTab(free, url);
     if (match) {
@@ -273,10 +290,12 @@ export async function openUrl(
       await untilAborted(Promise.all([update, arrival]), signal);
       return { tabId, how: 'navigated' };
     }
+    const newTab = ({ tab }: { tab: TabInfo }, who: string) =>
+      `Note: this is a new tab, because ${who} is using tab ${tab.id}, which shows the same page.`;
+    const running = matchTab(usable.filter(hasScript), url);
     const taken = matchTab(tabs.filter(isShared), url);
-    if (taken) {
-      note = `Note: this is a new tab, because another client is using tab ${taken.tab.id}, which shows the same page.`;
-    }
+    if (running) note = newTab(running, 'a script of yours');
+    else if (taken) note = newTab(taken, 'another client');
   }
   const created = createTab(session, url, timeoutMs, claims);
   if (!options.newTab) opening.set(key, created);
@@ -329,7 +348,7 @@ export async function resolveTab(
   session: string,
   spec: TabSpec,
   url?: string,
-  options: { signal?: AbortSignal; avoidRunning?: boolean } = {},
+  options: OpenOptions = {},
 ): Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }> {
   const choice = beginChoice();
   let tab: chrome.tabs.Tab & { id: number };

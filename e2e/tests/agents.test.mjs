@@ -104,6 +104,37 @@ test('a page that a script keeps in state waits for its turn as well', async () 
   assert.doesNotMatch(text, /Note/);
 });
 
+test('calls next to a script do not take its tab to another address', async () => {
+  const calls = [
+    ['snapshot', {}],
+    ['screenshot', {}],
+    ['tabs', { action: 'open' }],
+  ];
+  await Promise.all(
+    calls.map(async ([name, args]) => {
+      const client = await agent();
+      const { tab } = await open(client, `/query?of=${name}`, { newTab: true });
+      const script = client.run(
+        "await page.waitForTimeout(400); await page.fill('#a', 'mine'); return [page.url(), await page.inputValue('#a')]",
+        { tab },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const url = `${b.site.origin}/query?next=${name}`;
+      const next = await client.call(name, { ...args, url });
+      assert.match(next.text, new RegExp(`next=${name}`));
+      assert.match(next.text, new RegExp(`a script of yours is using tab ${tab},`));
+      assert.deepEqual(await script, [`${b.site.origin}/query?of=${name}`, 'mine']);
+      // Once it has ended, the tab is used again, also right after its answer.
+      for (const i of [1, 2, 3]) {
+        await client.run('return 1', { tab });
+        const { text } = await client.call(name, { ...args, url: `${url}&again=${i}` });
+        assert.match(text, new RegExp(`again=${i}`));
+        assert.doesNotMatch(text, /new tab/);
+      }
+    }),
+  );
+});
+
 test('reading a tab does not wait for the script of another client', async () => {
   const [one, two] = [await agent(), await agent()];
   const { tab } = await open(one, '/read');

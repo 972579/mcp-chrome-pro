@@ -425,6 +425,8 @@ async function execute(
   /** Tabs this run has to itself, or waits for. */
   const turns = new Map<number, Promise<boolean>>();
   const endTurns: (() => void)[] = [];
+  /** Say that the script does not use its tabs any more. Ending the turns takes a little longer. */
+  const endUses: (() => void)[] = [];
   /**
    * Get a tab for this run alone, once.
    * @param tabId Tab id.
@@ -437,7 +439,10 @@ async function execute(
     const turn = takeTurn(`tab ${tabId}`, busy, abort.signal, patienceMs);
     const { waited, end } = await timings.measure('its turn', turn);
     const endUse = startUse(session, tabId, run.endsBy ?? Date.now() + timeoutMs);
-    endTurns.push(end, endUse);
+    endTurns.push(end);
+    // A call that the script did not wait for may get here when it is over.
+    if (isOver) endUse();
+    else endUses.push(endUse);
     return waited;
   };
   let finish!: ActiveRun['finish'];
@@ -619,6 +624,7 @@ async function execute(
     run.steps.clear();
     events.close();
     isOver = true;
+    endUses.forEach((end) => end());
     const cleaning = deferred.map((cleanup) => cleanup());
     // The result does not wait for this, only the next script on these tabs does.
     void finishLeftovers(run, abort, cleaning).then(() => endTurns.forEach((end) => end()));

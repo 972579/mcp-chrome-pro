@@ -53,7 +53,10 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
 
   async snapshot({ session, signal, timings }, args) {
     if (args.selector !== undefined) assertSelector(args.selector);
-    const picking = resolveTab(session, args.tab as TabSpec, args.url, { signal });
+    const picking = resolveTab(session, args.tab as TabSpec, args.url, {
+      signal,
+      avoidRunning: true,
+    });
     const { tab, note } = await timings.measure('the tab', picking);
     refusePrivateUrl(tab.url);
     const step = new Step('snapshot', timings);
@@ -66,7 +69,10 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
   },
 
   async screenshot({ session, signal, timings }, args) {
-    const picking = resolveTab(session, args.tab as TabSpec, args.url, { signal });
+    const picking = resolveTab(session, args.tab as TabSpec, args.url, {
+      signal,
+      avoidRunning: true,
+    });
     const { tab, note } = await timings.measure('the tab', picking);
     refusePrivateUrl(tab.url);
     if (typeof args.path === 'string') await askBridge('checkTarget', { name: args.path });
@@ -97,7 +103,11 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     if (action === 'open') {
       if (typeof args.url !== 'string') throw new ToolError('open needs a url');
       const choice = beginChoice();
-      const opening = openUrl(session, args.url, { newTab: args.newTab, signal });
+      const opening = openUrl(session, args.url, {
+        newTab: args.newTab,
+        signal,
+        avoidRunning: true,
+      });
       const { tabId, how, note } = await opening;
       rememberTab(session, tabId, choice);
       const text = `${heading(await requireTab(tabId))} (${how})`;

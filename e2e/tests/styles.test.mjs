@@ -139,6 +139,33 @@ test('previews change the page, say what does not work, and can be taken back', 
   assert.equal(frame.changed.length, 1);
 });
 
+test('previews take all selectors that the browser takes', async () => {
+  const tab = await open();
+  const preview = (css) =>
+    b.mcp.run(
+      `const { matched, changed } = await page.css.preview(${JSON.stringify(css)}); await page.css.reset(); return [matched, changed.length]`,
+      { tab },
+    );
+  // Matched elements, and what is different now: nobody points at anything or has the focus.
+  for (const [selector, ...expected] of [
+    ['#b1:focus-visible', 1, 0],
+    ['.bar:focus-within', 1, 0],
+    ['.btn:is(:hover, :focus)', 2, 0],
+    ['.bar:has(.btn:hover)', 1, 0],
+    ['.btn::before', 2, 0],
+    ['.bar > ::before', 2, 0],
+    ['.btn::part(label)', 2, 0],
+    ['.btn:not(:hover)', 2, 1],
+    ['.btn:not(.none:hover, :active)', 2, 1],
+    ['.btn:not(:not(:hover))', 2, 0],
+    ['[class=":hover"], #b1', 1, 1],
+  ])
+    assert.deepEqual(await preview(`${selector} { outline-width: 7px }`), expected, selector);
+  // Rules in others: only the buttons in the bar.
+  const nested = '.bar { &:hover { gap: 1px } .btn { outline-width: 7px } }';
+  assert.deepEqual(await preview(nested), [3, 1]);
+});
+
 test('previews work where the page forbids other styles, and mistakes are explained', async () => {
   const tab = await open('/strict');
   const code = `await page.css.preview('.card', { outline: '3px solid red', colour: 'red' });

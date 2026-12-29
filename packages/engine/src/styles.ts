@@ -140,6 +140,46 @@ function styleRules(rules: CSSRuleList): CSSStyleRule[] {
 }
 
 /**
+ * The selector of a rule as it would be outside of others, whose place `&` takes.
+ * @param rule Rule that may be nested.
+ */
+function selectorOf(rule: CSSStyleRule): string {
+  let around = rule.parentRule;
+  while (around && !(around instanceof CSSStyleRule)) around = around.parentRule;
+  if (!around) return rule.selectorText;
+  const place = `:is(${selectorOf(around)})`;
+  const { selectorText } = rule;
+  return selectorText.includes('&')
+    ? selectorText.replaceAll('&', place)
+    : `${place} ${selectorText}`;
+}
+
+/** Parts of a selector that matter for `inAnyState`; everything else is a part of one character. */
+const SELECTOR_PARTS =
+  /"(?:\\.|[^"])*"|\\.|:not\(|:(?:hover|active|focus(?:-visible|-within)?)(?![\w-])|::[\w-]+(?:\([^)]*\))?|[^]/g;
+
+/**
+ * Change a selector so that it matches wherever the pointer and the focus are. Rules for them can be
+ * tried out although nobody is there, and so can those for parts of elements, such as `::before`.
+ * @param selector Selector as the browser writes it.
+ * @returns Selector for all elements that the first one may match at some time.
+ */
+export function inAnyState(selector: string): string {
+  /** Whether each bracket that is open belongs to `:not`. */
+  const open: boolean[] = [];
+  return (selector.match(SELECTOR_PARTS) ?? [])
+    .map((part) => {
+      if (part.endsWith('(')) open.push(part === ':not(');
+      else if (part === ')') open.pop();
+      else if (part.length > 2 && part.startsWith(':'))
+        // What is excluded in this state is not excluded in another one.
+        return open.filter(Boolean).length % 2 ? ':not(*)' : ':where(*)';
+      return part;
+    })
+    .join('');
+}
+
+/**
  * Names in the only rule of some CSS that the browser did not understand, or their values.
  * @param css The CSS.
  * @param rules Its rules.
@@ -172,19 +212,20 @@ export function addPreview(owner: string, css: string): PreviewResult {
   const roots = new Set<Document | ShadowRoot>();
   const matched = new Set<Element>();
   for (const rule of rules) {
-    // Hovering and the like do not matter for the question whether the elements exist.
-    const selector = rule.selectorText.replace(/:(?::[\w-]+|hover|focus|focus-\w+|active)\b/g, '');
-    const elements = all.flatMap((root) => {
-      const found = [...root.querySelectorAll(selector || '*')];
-      if (found.length) roots.add(root);
-      return found;
-    });
-    elements.forEach((element) => matched.add(element));
-    // Such a rule has no effect on the elements as they are now.
-    if (selector !== rule.selectorText) continue;
+    const selector = selectorOf(rule);
+    const wide = inAnyState(selector);
+    const elements: Element[] = [];
+    for (const root of all) {
+      const found = root.querySelectorAll(wide);
+      if (!found.length) continue;
+      roots.add(root);
+      found.forEach((element) => matched.add(element));
+      // The rule has no effect on the others as they are now.
+      elements.push(...root.querySelectorAll(selector));
+    }
     for (const property of rule.style)
       for (const element of elements.slice(0, COMPARED))
-        cases.push({ element, property, selector });
+        cases.push({ element, property, selector: rule.selectorText });
   }
   if (!matched.size) throw new Error('No element matches, so nothing was changed');
 

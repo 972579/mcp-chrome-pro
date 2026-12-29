@@ -143,7 +143,7 @@ function styleRules(rules: CSSRuleList): CSSStyleRule[] {
  * The selector of a rule as it would be outside of others, whose place `&` takes.
  * @param rule Rule that may be nested.
  */
-function selectorOf(rule: CSSStyleRule): string {
+export function selectorOf(rule: CSSStyleRule): string {
   let around = rule.parentRule;
   while (around && !(around instanceof CSSStyleRule)) around = around.parentRule;
   if (!around) return rule.selectorText;

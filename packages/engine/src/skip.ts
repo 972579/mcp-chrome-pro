@@ -3,7 +3,7 @@
  * of elements, and working out the role, name and state of each takes most of a second. Of a long
  * list only the first items are shown anyway, and of a search only what matches.
  */
-import { hasGeneratedText, mayGenerateText } from './generated';
+import { generatedText, type Generated } from './generated';
 import { MAX_RUN, RUN_SAMPLE, skippedText } from './runs';
 
 /** Text to put in place of a node that is skipped, or undefined when it has to be looked at. */
@@ -181,9 +181,9 @@ const withoutSpaces = (text: string) => text.toLowerCase().replace(/\s+/g, '');
 /**
  * Take a search apart when it asks only for texts of the page, such as `Order 42|Total`.
  * @param search Regular expression source, compared without case.
- * @returns Its alternatives without spaces; undefined when it may match something else, too.
+ * @returns The words of each alternative; undefined when it may match something else, too.
  */
-export function plainTexts(search: string): string[] | undefined {
+export function plainTexts(search: string): string[][] | undefined {
   const texts = search.split('|');
   const isPlain = (text: string) =>
     /^[\p{L}\p{N}_ ]+$/u.test(text) &&
@@ -191,7 +191,9 @@ export function plainTexts(search: string): string[] | undefined {
     !SNAPSHOT_WORDS.includes(text.toLowerCase().trim()) &&
     // Looks like a ref.
     !/^\s*(?:f\d+)?e\d*\s*$/i.test(text);
-  return texts.every(isPlain) ? texts.map(withoutSpaces) : undefined;
+  return texts.every(isPlain)
+    ? texts.map((text) => text.toLowerCase().trim().split(/\s+/))
+    : undefined;
 }
 
 /** Attributes whose text a snapshot can show. */
@@ -205,43 +207,56 @@ const TEXT_ATTRIBUTES = [
   'href',
 ];
 
-/** Names of inputs without one of their own, by type; without spaces and in lower case. */
+/** Names of inputs without one of their own, by type. */
 const DEFAULT_NAMES: Record<string, string> = {
   submit: 'submit',
   reset: 'reset',
   image: 'submit',
-  file: 'choosefile',
+  file: 'choose file',
 };
 
+/** The text of an element in the order in which it is shown, with what stylesheets add. */
+function shownText(node: Node, generated: Generated): string {
+  if (!(node instanceof Element)) return node instanceof Text ? node.data : '';
+  const { before, after } = generated(node) ?? { before: '', after: '' };
+  return before + [...node.childNodes].map((child) => shownText(child, generated)).join('') + after;
+}
+
 /**
- * Whether a snapshot of an element can contain one of some texts. Errs on the side of yes.
+ * Whether a snapshot of an element can contain one of some texts. Errs on the side of yes: a name
+ * can be put together from several places, so it is enough that the words are anywhere in there.
  * @param item Element.
- * @param texts Texts without spaces, in lower case.
- * @param generated Whether stylesheets may add text.
+ * @param texts Words of each text, in lower case.
+ * @param generated Reads what stylesheets add, if they do.
  */
-function mayContain(item: Element, texts: string[], generated: boolean): boolean {
-  const has = (text?: string | null) => {
-    if (!text) return false;
-    const plain = withoutSpaces(text);
-    return texts.some((wanted) => plain.includes(wanted));
+function mayContain(item: Element, texts: string[][], generated?: Generated): boolean {
+  let all = withoutSpaces(item.textContent ?? '');
+  const isIn = () => texts.some((words) => words.every((word) => all.includes(word)));
+  if (isIn()) return true;
+  const { length } = all;
+  const add = (text?: string | null) => {
+    if (text) all += `\n${withoutSpaces(text)}`;
   };
-  if (has(item.textContent)) return true;
+  let isStyled = false;
   for (const element of [item, ...item.getElementsByTagName('*')]) {
     // These show texts from elsewhere.
     if (element.shadowRoot || element.nodeName === 'SLOT' || /^I?FRAME$/.test(element.nodeName))
       return true;
-    if (element.hasAttribute('aria-labelledby') || element.hasAttribute('aria-owns')) return true;
-    if (TEXT_ATTRIBUTES.some((name) => has(element.getAttribute(name)))) return true;
+    // Most elements in long tables have none, which is a lot faster to find out.
+    if (element.hasAttributes()) {
+      if (element.hasAttribute('aria-labelledby') || element.hasAttribute('aria-owns')) return true;
+      for (const name of TEXT_ATTRIBUTES) add(element.getAttribute(name));
+    }
     if ('labels' in element && 'value' in element) {
       const { labels, value, type } = element as HTMLInputElement;
-      if (has(String(value)) || [...(labels ?? [])].some((label) => has(label.textContent)))
-        return true;
-      if (has(DEFAULT_NAMES[type])) return true;
+      add(String(value));
+      add(DEFAULT_NAMES[type]);
+      labels?.forEach((label) => add(label.textContent));
     }
-    // Together with other texts it may be what is wanted, so what it says does not matter.
-    if (generated && hasGeneratedText(element)) return true;
+    if (generated?.(element)) isStyled = true;
   }
-  return false;
+  if (isStyled) add(shownText(item, generated!));
+  return all.length > length && isIn();
 }
 
 /**
@@ -256,7 +271,7 @@ export function skipUnmatched(search: string, exact = false): Skip {
   const texts = exact ? undefined : plainTexts(search);
   return skipItems((run) => {
     if (!texts) return new Map();
-    const generated = mayGenerateText(run[0].getRootNode());
+    const generated = generatedText(run[0].getRootNode());
     const unmatched = run.filter((item) => !mayContain(item, texts, generated));
     return new Map(unmatched.map((item) => [item, NOTHING]));
   });

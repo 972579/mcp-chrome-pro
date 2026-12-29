@@ -5,9 +5,9 @@ import { compactSnapshot } from '../packages/extension/src/background/snapshot';
 
 describe('plainTexts', () => {
   it.each([
-    ['Order 42', ['order42']],
-    ['商品编码|查询', ['商品编码', '查询']],
-    ['4242', ['4242']],
+    ['Order 42', [['order', '42']]],
+    ['商品编码|查询', [['商品编码'], ['查询']]],
+    ['4242', [['4242']]],
   ])('takes %s for texts of the page', (search, texts) => {
     expect(plainTexts(search)).toEqual(texts);
   });

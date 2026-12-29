@@ -1,50 +1,63 @@
 /** Finds text that is only in stylesheets, such as `.required::after { content: "required" }`. */
-
-/** What was found in a sheet, and how many rules it had then: scripts add rules to some. */
-const known = new WeakMap<CSSStyleSheet, { rules: number; found: boolean }>();
+import { inAnyState, selectorOf } from './styles';
 
 /** Whether a value of `content` can contain words. Icons are characters without a meaning. */
 const hasWords = (content: string) => /"[^"]*[\p{L}\p{N}]|\b(?:attr|var)\(/u.test(content);
 
-/**
- * Whether some rules can add words to elements.
- * @param rules Rules of a sheet, or those inside of `@media` and the like.
- */
-function addWords(rules: CSSRuleList): boolean {
-  for (const rule of rules) {
-    if (rule instanceof CSSStyleRule && hasWords(rule.style.content)) return true;
-    if (rule instanceof CSSImportRule && rule.styleSheet && sheetAddsWords(rule.styleSheet))
-      return true;
-    if ('cssRules' in rule && addWords(rule.cssRules as CSSRuleList)) return true;
-  }
-  return false;
-}
+/** What stylesheets put before and after the content of an element. */
+export type Generated = (element: Element) => { before: string; after: string } | undefined;
 
-/** Whether a sheet can add words to elements. Yes for those of other sites, which are secret. */
-function sheetAddsWords(sheet: CSSStyleSheet): boolean {
-  let rules: CSSRuleList;
+/**
+ * Collect the selectors of rules that can add words to elements.
+ * @param sheet Stylesheet. Reading all rules of a large page takes about a millisecond, so nothing
+ *   is kept: scripts change rules without anybody noticing.
+ * @param selectors Gets the selectors.
+ * @returns False when the sheet is of another site and cannot be read.
+ */
+function collect(sheet: CSSStyleSheet, selectors: string[]): boolean {
+  let isReadable = true;
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of rules) {
+      if (rule instanceof CSSStyleRule && hasWords(rule.style.content))
+        selectors.push(inAnyState(selectorOf(rule)));
+      if (rule instanceof CSSImportRule && rule.styleSheet)
+        isReadable = collect(rule.styleSheet, selectors) && isReadable;
+      if ('cssRules' in rule) visit(rule.cssRules as CSSRuleList);
+    }
+  };
   try {
-    rules = sheet.cssRules;
+    visit(sheet.cssRules);
   } catch {
-    return true;
+    return false;
   }
-  const before = known.get(sheet);
-  if (before?.rules === rules.length) return before.found;
-  const found = addWords(rules);
-  known.set(sheet, { rules: rules.length, found });
-  return found;
+  return isReadable;
 }
+
+/** The text in a value of `content`, which can consist of several strings. */
+const textIn = (content: string) =>
+  [...content.matchAll(/"((?:\\.|[^"\\])*)"/g)].map((match) => match[1]).join('');
 
 /**
- * Whether elements may have text that a stylesheet adds. Looking at each element for that takes
- * longer than all the rest of a search, and few pages have such text.
+ * Look for elements with text that a stylesheet adds. Asking each element for it takes longer than
+ * all the rest of a search, so only those are asked that a rule with such text may be for.
  * @param root Document or shadow root that the elements are in.
+ * @returns Reads the text of an element; undefined when no element has any.
  */
-export function mayGenerateText(root: Node): boolean {
-  if (!(root instanceof Document || root instanceof ShadowRoot)) return true;
-  return [...root.styleSheets, ...root.adoptedStyleSheets].some(sheetAddsWords);
+export function generatedText(root: Node): Generated | undefined {
+  const selectors: string[] = [];
+  const isKnown =
+    (root instanceof Document || root instanceof ShadowRoot) &&
+    [...root.styleSheets, ...root.adoptedStyleSheets]
+      .map((sheet) => collect(sheet, selectors))
+      .every(Boolean);
+  if (isKnown && !selectors.length) return undefined;
+  const elements = isKnown ? new Set(root.querySelectorAll(selectors.join())) : undefined;
+  if (elements && !elements.size) return undefined;
+  return (element) => {
+    if (elements && !elements.has(element)) return undefined;
+    const [before, after] = ['::before', '::after'].map((part) =>
+      textIn(getComputedStyle(element, part).content),
+    );
+    return before || after ? { before, after } : undefined;
+  };
 }
-
-/** Whether a stylesheet adds words to an element. */
-export const hasGeneratedText = (element: Element): boolean =>
-  ['::before', '::after'].some((part) => hasWords(getComputedStyle(element, part).content));

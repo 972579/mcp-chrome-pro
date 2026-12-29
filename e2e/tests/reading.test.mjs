@@ -6,6 +6,24 @@ import { McpClient } from '../lib/mcp.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
 const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
+/** Lists whose items have names from labels, stylesheets and the browser. */
+function namedPage() {
+  const list = (item) => Array.from({ length: 60 }, (_, i) => item(i)).join('');
+  const special = {
+    0: '<button class=icon>Confirm</button>',
+    1: '<button>Print order</button>',
+    2: '<button>Approved</button>',
+    50: '<button class=late>x</button>',
+    56: '<button><i aria-label=Print>*</i> <span>order</span></button>',
+    57: '<button id=styled>firm</button>',
+  };
+  const values = { 0: 'value="Submit all" type=button', 57: 'type=submit' };
+  return `<title>Named</title><style id=sheet>#styled::before{content:"Con"} .icon::before{content:"\\e900"}
+    .late::after{content:""} .unused::after{content:"Unused"} td::before{content:attr(data-label)}</style>
+    <main>${list((i) => special[i] ?? `<button class=icon>b${i}</button>`)}</main>
+    <form>${list((i) => `<input ${values[i] ?? `type=button value=b${i}`}>`)}</form>
+    <table>${list((i) => `<tr><td data-label=Price>${i}<td data-label=${i === 58 ? 'Rebate' : 'Tax'}>${i}</tr>`)}</table>`;
+}
 const b = useBrowser(12434, {
   // The second page of a list whose rows are all in the document, with a selected row further down.
   '/rows': `<title>Rows</title><table>${Array.from({ length: 900 }, (_, i) => `<tr ${i < 300 ? 'hidden' : ''} ${i === 700 ? 'aria-selected=true' : ''}><td>Row ${i}</td><td><button>Edit ${i}</button></td></tr>`).join('')}</table>
@@ -48,15 +66,7 @@ const b = useBrowser(12434, {
   '/changing-inner':
     '<button onclick="top.document.title=\'hit \'+this.textContent">Inner view</button>',
   // The first of many buttons has its name from its text, the others that match have it from elsewhere.
-  '/named': `<title>Named</title><style>#styled::before{content:"Con"} .icon::before{content:"\\e900"}</style><main>${Array.from(
-    { length: 60 },
-    (_, i) =>
-      i === 57
-        ? '<button id=styled>firm</button>'
-        : `<button class=icon>${i ? `b${i}` : 'Confirm'}</button>`,
-  ).join(
-    '',
-  )}</main><form>${Array.from({ length: 60 }, (_, i) => (i === 57 ? '<input type=submit>' : `<input type=button value="${i ? `b${i}` : 'Submit all'}">`)).join('')}</form>`,
+  '/named': namedPage(),
   // A page that uses its elements again for other things, as frameworks do.
   '/reused': `<title>Reused</title><button id=one onclick="document.title='hit '+this.textContent">View</button><div id=list>${Array.from({ length: 60 }, (_, i) => `<button onclick="document.title='hit '+this.textContent">Delete order ${i}</button>`).join('')}</div>`,
   '/article': `<title>Article</title><nav><a href=/x>Menu entry</a></nav><div class=layout><aside>Advert</aside><div class=content>
@@ -262,6 +272,16 @@ test('a search finds names that are not written in the page as well', async () =
     );
   assert.deepEqual(await find('Confirm'), ['Confirm', 'Confirm']);
   assert.deepEqual(await find('Submit'), ['Submit all', 'Submit']);
+  // A name from a label and a text, and one from a rule that a script has changed.
+  assert.deepEqual(await find('Print order'), ['Print order', 'Print order']);
+  assert.deepEqual(await find('Approved'), ['Approved']);
+  const change = 'sheet.sheet.cssRules[2].style.content = \'"Approved"\'';
+  await b.mcp.run(`await page.evaluate(() => { ${change}; })`, { tab });
+  assert.deepEqual(await find('Approved'), ['Approved', 'xApproved']);
+  // Cells with a heading from a stylesheet, as tables have it on phones.
+  const { text } = await b.mcp.call('snapshot', { tab, search: 'Rebate' });
+  assert.equal(text.match(/- row /g).length, 1, text);
+  assert.match(text, /Rebate58/);
 });
 
 test('the end of a long form is shown, whatever its rows are made of', async () => {

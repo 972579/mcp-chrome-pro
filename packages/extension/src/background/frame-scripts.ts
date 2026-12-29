@@ -7,7 +7,7 @@ import { markAttribute } from '@mcp-chrome-pro/engine/marks';
 import { untilAborted, within } from './clock';
 import { hold, listen, release, send } from './debugger';
 import { callEngine, type OperationContext } from './engine-client';
-import { messageOf, ToolError } from './errors';
+import { PageLeftError, ToolError } from './errors';
 import { waiting } from './steps';
 
 /** Time a nested iframe gets to show up after its parent was attached. */
@@ -15,9 +15,6 @@ const ATTACH_MS = 50;
 /** Error of a script whose iframe goes away, for example because the script clicked a link in it. */
 const FRAME_LEFT =
   'The iframe was removed or went to another page while the script ran in it. What the script did before still counts.';
-
-/** What Chrome says about the same when the iframe is in the process of the page. */
-const CONTEXT_GONE = /context was destroyed|navigated or closed|cannot find context/i;
 
 /** Something in the page that the protocol can work with. */
 export interface RemoteElement {
@@ -261,7 +258,7 @@ export async function callInFrame<T>(
         },
         sessionId,
       ).catch((error: unknown) => {
-        throw CONTEXT_GONE.test(messageOf(error)) ? new ToolError(FRAME_LEFT) : error;
+        throw error instanceof PageLeftError ? new ToolError(FRAME_LEFT) : error;
       });
       return use(response, sessionId);
     },

@@ -3,9 +3,9 @@ import type { Point } from '@mcp-chrome-pro/engine';
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
 import { read, STANDSTILL } from './actions';
 import { answerOf, sleep } from './clock';
-import { hold, release, send, steady } from './debugger';
+import { hold, listen, release, send, steady } from './debugger';
 import { runEngine, toPagePoint, type OperationContext } from './engine-client';
-import { ToolError } from './errors';
+import { messageOf, ToolError } from './errors';
 import { describeLabels, drawLabels, findLabels } from './labels';
 import { waiting } from './steps';
 
@@ -67,18 +67,40 @@ const IMAGE_LIMIT_MS = 30_000;
  * @returns The image in base64; rejects when Chrome refuses.
  */
 export async function captureImage(tabId: number, params: object): Promise<string> {
-  const image = send<{ data: string }>(tabId, 'Page.captureScreenshot', params);
-  const quick = await Promise.race([image, sleep(FRAME_LOST_MS)]);
-  if (quick) return quick.data;
-  // Nobody looks at the frames of the screencast, so they are as small as possible.
-  const tiny = { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16 };
-  await send(tabId, 'Page.startScreencast', tiny).catch(() => undefined);
+  let onReplaced!: (error: Error) => void;
+  const replaced = new Promise<never>((_, reject) => (onReplaced = reject));
+  replaced.catch(() => undefined);
+  const stopListening = listen(tabId, (method, event, session) => {
+    if (method !== 'Page.frameNavigated' || session || event.frame.parentId) return;
+    setTimeout(() => onReplaced(new PageReplacedError(REPLACED)), REPLACED_MS);
+  });
   try {
-    return (await image).data;
+    const image = send<{ data: string }>(tabId, 'Page.captureScreenshot', params);
+    const quick = await Promise.race([image, replaced, sleep(FRAME_LOST_MS)]);
+    if (quick) return quick.data;
+    // Nobody looks at the frames of the screencast, so they are as small as possible.
+    const tiny = { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16 };
+    await send(tabId, 'Page.startScreencast', tiny).catch(() => undefined);
+    try {
+      return (await Promise.race([image, replaced])).data;
+    } finally {
+      await send(tabId, 'Page.stopScreencast').catch(() => undefined);
+    }
   } finally {
-    await send(tabId, 'Page.stopScreencast').catch(() => undefined);
+    stopListening();
   }
 }
+
+/** The page went away while a picture of it was taken. Chrome never answers then. */
+class PageReplacedError extends ToolError {}
+const REPLACED =
+  'Chrome could not take the picture, because the page was being replaced. Try again when it has loaded.';
+/** Time for an image that was nearly ready when the page went away. */
+const REPLACED_MS = 100;
+/** How often a picture is started again because of that. A page can go through several addresses. */
+const MAX_RESTARTS = 3;
+/** Time for the new page to be there. */
+const RESTART_MS = 150;
 
 /** Pixels per CSS pixel that scripts pretend, by tab, see `pretendScale`. */
 const pretended = new Map<number, number>();
@@ -194,6 +216,32 @@ function widened(area: Area, padding: number, page: { width: number; height: num
 }
 
 /**
+ * Take a picture as `shoot` does, and start again from the beginning when the page is replaced
+ * meanwhile, because everything is somewhere else on the new one.
+ * @param ctx Tab, timeout and abort signal.
+ * @param options What to capture.
+ * @param whole See `shoot`.
+ * @returns The images, with a note when they need an explanation.
+ */
+export async function takeScreenshot(
+  ctx: OperationContext,
+  options: ScreenshotOptions = {},
+  whole = false,
+): Promise<Screenshot> {
+  for (let restarts = 0; ; restarts += 1)
+    try {
+      return await shoot(ctx, options, whole);
+    } catch (error) {
+      const isLost =
+        error instanceof PageReplacedError ||
+        /unable to capture screenshot/i.test(messageOf(error));
+      if (!isLost) throw error;
+      if (restarts >= MAX_RESTARTS) throw new ToolError(REPLACED);
+      await sleep(RESTART_MS, ctx.signal);
+    }
+}
+
+/**
  * Capture a tab, its full page, one element or a region, at one pixel per CSS pixel unless another
  * scale is asked for or a small element is enlarged. Waits for the
  * debugging bar when an earlier action made it appear.
@@ -203,10 +251,10 @@ function widened(area: Area, padding: number, page: { width: number; height: num
  *   a model, see `divideArea`.
  * @returns The images, with a note when they need an explanation.
  */
-export async function takeScreenshot(
+async function shoot(
   ctx: OperationContext,
-  options: ScreenshotOptions = {},
-  whole = false,
+  options: ScreenshotOptions,
+  whole: boolean,
 ): Promise<Screenshot> {
   const { tabId } = ctx;
   if (options.labels && (options.fullPage || options.selector || options.clip))

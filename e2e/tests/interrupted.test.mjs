@@ -8,6 +8,7 @@ import { workerOf } from '../lib/worker.mjs';
 const page = (title, body = '') => `<!doctype html><title>${title}</title>${body}`;
 const b = useBrowser(12451, {
   '/plain': page('Plain', '<h1>Plain</h1><input id=text>'),
+  '/replaced': page('Replaced', '<h1>Replaced</h1>'),
   '/hang': page('Hang', '<h1>Hang</h1>'),
   '/other': page('Other', '<style>.a{color:red!important}</style><p class=a>Text</p>'),
   '/media': page('Media', '<p>Text</p>'),
@@ -75,6 +76,24 @@ describe('while a page is lost', { concurrency: true }, () => {
     assert.ok(Date.now() - started < 13_000, `${Date.now() - started} ms`);
     await wait(10_500);
     assert.ok(!(await inWorker(attached)).includes(tab));
+  });
+
+  test('a picture is taken again when the page is replaced meanwhile', async () => {
+    const mcp = await client();
+    const inWorker = await workerOf(b.chrome);
+    const tab = await b.open('/replaced');
+    await inWorker(`(() => { const send = chrome.debugger.sendCommand; let left = 2; globalThis.replace = () => { chrome.debugger.sendCommand = send; };
+      chrome.debugger.sendCommand = (...args) => { const answer = Reflect.apply(send, chrome.debugger, args);
+        if (args[0].tabId === ${tab} && args[1] === 'Page.captureScreenshot' && left-- > 0) chrome.tabs.reload(${tab}); return answer; }; })()`);
+    try {
+      const started = Date.now();
+      const { text, images, isError } = await mcp.call('screenshot', { tab });
+      assert.equal(isError, false, text);
+      assert.equal(images.length, 1);
+      assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
+    } finally {
+      await inWorker('replace()');
+    }
   });
 
   test('another colour scheme lasts until the script ends', async () => {

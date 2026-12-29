@@ -5,7 +5,7 @@
  * connection per tab is shared by all users and kept for a few seconds after the last one.
  */
 import { sleep, within } from './clock';
-import { DebuggerUnavailableError, messageOf } from './errors';
+import { DebuggerUnavailableError, messageOf, PageLeftError, ToolError } from './errors';
 
 const PROTOCOL_VERSION = '1.3';
 /**
@@ -30,7 +30,12 @@ const styling = new Map<number, Set<string>>();
 export function keepAttached(tabId: number, reason: string, isOn: boolean): void {
   const reasons = styling.get(tabId) ?? new Set();
   if (isOn) styling.set(tabId, reasons.add(reason));
-  else if (reasons.delete(reason) && !reasons.size) styling.delete(tabId);
+  else if (reasons.delete(reason) && !reasons.size) {
+    styling.delete(tabId);
+    // The time that is left was meant for work that has ended.
+    const connection = connections.get(tabId);
+    if (connection && !connection.holders.size) detachLater(tabId, connection);
+  }
 }
 
 /**
@@ -104,7 +109,8 @@ async function isDebugged(tabId: number): Promise<boolean> {
  * Attach to a tab and make sure that the connection works. The page does not notice this; see
  * `activate` for what it can notice.
  * @param tabId Tab to attach to.
- * @returns Resolves when commands can be sent; rejects with DebuggerUnavailableError.
+ * @returns Resolves when commands can be sent; rejects with DebuggerUnavailableError, or with a
+ *   ToolError when the tab is closed.
  */
 async function connect(tabId: number): Promise<void> {
   const patience = Date.now() - refusedAt < REFUSED_MEMORY_MS ? 0 : SAME_NAME_BAR_MS;
@@ -118,6 +124,8 @@ async function connect(tabId: number): Promise<void> {
       return;
     } catch (error) {
       const message = messageOf(error);
+      if (/no tab with (?:given )?id/i.test(message))
+        throw new ToolError(`Tab ${tabId} is closed.`);
       const refused = /already attached/i.test(message);
       if (!refused && !/is not attached/i.test(message)) {
         throw new DebuggerUnavailableError(`Chrome does not allow debugging this tab: ${message}`);
@@ -176,6 +184,22 @@ export async function hold(tabId: number, holder: string): Promise<void> {
 }
 
 /**
+ * Close a connection that nobody holds, unless somebody does again before long.
+ * @param tabId Tab the connection belongs to.
+ * @param connection The connection.
+ */
+function detachLater(tabId: number, connection: Connection): void {
+  clearTimeout(connection.detachTimer);
+  const linger = styling.has(tabId) ? STYLING_LINGER_MS : LINGER_MS;
+  connection.detachTimer = setTimeout(() => {
+    if (connection.holders.size || connections.get(tabId) !== connection) return;
+    connections.delete(tabId);
+    barUntil = Date.now() + BAR_LINGER_MS;
+    chrome.debugger.detach({ tabId }).catch(() => undefined);
+  }, linger);
+}
+
+/**
  * Give up one hold. The connection closes a few seconds after the last one is gone.
  * @param tabId Tab the hold belongs to.
  * @param holder Name used in `hold`.
@@ -187,14 +211,7 @@ export function release(tabId: number, holder: string): void {
   if (count > 0) connection.holders.set(holder, count);
   else connection.holders.delete(holder);
   if (connection.holders.size) return;
-  clearTimeout(connection.detachTimer);
-  const linger = styling.has(tabId) ? STYLING_LINGER_MS : LINGER_MS;
-  connection.detachTimer = setTimeout(() => {
-    if (connection.holders.size || connections.get(tabId) !== connection) return;
-    connections.delete(tabId);
-    barUntil = Date.now() + BAR_LINGER_MS;
-    chrome.debugger.detach({ tabId }).catch(() => undefined);
-  }, linger);
+  detachLater(tabId, connection);
 }
 
 /**
@@ -329,6 +346,24 @@ const CUT_OFF = /detached while handling/i;
 /** Time for the event that says why the connection has ended. It comes right after the error. */
 const REASON_MS = 100;
 
+/** What the protocol says when a page goes away under a script. */
+const LEFT =
+  /cannot find context|context was destroyed|inspected target navigated|cannot find object/i;
+const LEFT_TEXT =
+  'The page was loaded again or left during this step, so it did not come to an end. Look at the page and try again.';
+
+/**
+ * Read an error of the protocol, which Chrome passes on as JSON.
+ * @param error Thrown value.
+ * @returns An error with a text for people.
+ */
+function plainError(error: unknown): unknown {
+  const text = messageOf(error);
+  const message = /^\{.*"message":"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? text;
+  if (LEFT.test(message)) return new PageLeftError(LEFT_TEXT);
+  return message === text ? error : new Error(message);
+}
+
 /**
  * Send a command through an open connection.
  * @returns The command's result. When the connection ends meanwhile, whoever is told of the reason
@@ -338,7 +373,7 @@ async function command<T>(target: object, method: string, params?: object): Prom
   try {
     return (await chrome.debugger.sendCommand(target as any, method, params as any)) as T;
   } catch (error) {
-    if (!CUT_OFF.test(messageOf(error))) throw error;
+    if (!CUT_OFF.test(messageOf(error))) throw plainError(error);
     await sleep(REASON_MS);
     throw new DebuggerUnavailableError('The connection to the tab ended during this step.');
   }

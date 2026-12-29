@@ -1,14 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { send } from '../packages/extension/src/background/debugger';
+import { listen, send } from '../packages/extension/src/background/debugger';
 import { captureImage } from '../packages/extension/src/background/screenshot';
 
-vi.mock('../packages/extension/src/background/debugger', () => ({ send: vi.fn() }));
+vi.mock('../packages/extension/src/background/debugger', () => ({
+  send: vi.fn(),
+  listen: vi.fn(),
+}));
 
 const PARAMS = { format: 'png' };
 /** Protocol methods that were sent, in order. */
 const sent = () => vi.mocked(send).mock.calls.map(([, method]) => method.replace('Page.', ''));
 
-beforeEach(() => void vi.useFakeTimers());
+/** Tells what listens to the tab about an event. */
+let tell = (_method: string, _params: object, _session?: string) => {};
+const stop = vi.fn();
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  stop.mockReset();
+  vi.mocked(listen).mockImplementation((_tab, handler) => {
+    tell = handler;
+    return stop;
+  });
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.mocked(send).mockReset();
@@ -51,5 +65,22 @@ describe('captureImage', () => {
     const refused = expect(captureImage(1, PARAMS)).rejects.toThrow('Detached');
     await vi.runAllTimersAsync();
     await refused;
+  });
+
+  it('gives up when the page is replaced, because Chrome never answers then', async () => {
+    vi.mocked(send).mockImplementation(async (_tab, method) =>
+      method === 'Page.captureScreenshot' ? new Promise<any>(() => {}) : undefined,
+    );
+    const image = captureImage(1, PARAMS);
+    const refused = expect(image).rejects.toThrow('the page was being replaced');
+    // Iframes come and go without any effect on the picture.
+    tell('Page.frameNavigated', { frame: { parentId: 'main' } });
+    tell('Page.frameNavigated', { frame: {} }, 'session of an iframe');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(stop).not.toHaveBeenCalled();
+    tell('Page.frameNavigated', { frame: {} });
+    await vi.advanceTimersByTimeAsync(200);
+    await refused;
+    expect(stop).toHaveBeenCalledOnce();
   });
 });

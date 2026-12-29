@@ -10,6 +10,7 @@ const b = useBrowser(12451, {
   '/plain': page('Plain', '<h1>Plain</h1><input id=text>'),
   '/dialog': page('Dialog', '<h1>Dialog</h1>'),
   '/wide': page('Wide'),
+  '/reloads': page('Reloads', '<h1>Reloads</h1>'),
   '/ended': page('Ended', '<h1>Ended</h1><input id=text>'),
   '/dropped': page('Dropped', '<h1>Dropped</h1>'),
   '/replaced': page('Replaced', '<h1>Replaced</h1>'),
@@ -195,6 +196,24 @@ test('a command that comes right after the end of the connection says so in plai
   assert.doesNotMatch(text, /is not attached/);
   await inWorker(`chrome.debugger.onDetach.dispatch({ tabId: ${tab} }, 'canceled_by_user')`);
   assert.equal(await mcp.run('return 1', { tab }), 1);
+});
+
+test('a page that is loaded again while an element is looked up is named as the reason', async () => {
+  const mcp = await client();
+  const inWorker = await workerOf(b.chrome);
+  const tab = await b.open('/reloads');
+  await mcp.run('return 1', { tab });
+  // The new document knows nothing of what was found in the old one.
+  await inWorker(`(() => { const send = chrome.debugger.sendCommand; chrome.debugger.sendCommand = async (...args) => {
+    const result = await Reflect.apply(send, chrome.debugger, args);
+    if (args[0].tabId !== ${tab} || args[1] !== 'DOM.performSearch') return result;
+    chrome.debugger.sendCommand = send;
+    const loaded = new Promise((resolve) => chrome.tabs.onUpdated.addListener(function look(id, { status }) { if (id === ${tab} && status === 'complete') { chrome.tabs.onUpdated.removeListener(look); resolve(); } }));
+    await chrome.tabs.reload(${tab}); await loaded; return result; }; })()`);
+  const { text, isError } = await mcp.call('run', { tab, code: "return await page.inspect('h1')" });
+  assert.ok(isError, text);
+  assert.match(text, /The page was loaded again or left during this step/);
+  assert.match(await mcp.run("return (await page.inspect('h1')).element", { tab }), /h1/);
 });
 
 test('the window has its size back although the page is being loaded again', async () => {

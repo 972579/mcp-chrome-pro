@@ -361,9 +361,9 @@ const CUT_OFF = /detached while handling|debugger is not attached/i;
 /** Time for the event that says why the connection has ended. It comes right after the error. */
 const REASON_MS = 100;
 
-/** What the protocol says when a page goes away under a script. */
+/** What the protocol says when a page goes away under a script, with all numbers of its nodes. */
 const LEFT =
-  /cannot find context|context was destroyed|inspected target navigated|cannot find object/i;
+  /cannot find context|context was destroyed|inspected target navigated|cannot find object|no search session|not find node with given id|document needs to be requested/i;
 const LEFT_TEXT =
   'The page was loaded again or left during this step, so it did not come to an end. Look at the page and try again.';
 

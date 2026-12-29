@@ -41,6 +41,8 @@ const b = useBrowser(12434, {
     const root = document.createElement('html'); root.innerHTML = '<head></head><body><h2>Part</h2><button>In the part</button></body>';
     part.attachShadow({ mode: 'open' }).append(root)</script>`,
   '/shows-parts': '<title>Shows parts</title><iframe src="/parts"></iframe>',
+  '/waits-for-frame': '<title>Waits</title><button>Outside</button><iframe src="/never"></iframe>',
+  '/never': () => undefined,
   '/inner': '<button onclick="this.textContent=\'inner hit\'">Inside</button>',
   // Forms of 50 fields, each with a row of its own around it or not, and the button at the end.
   '/fields': (url, _q, response) => {
@@ -327,8 +329,10 @@ test('what is special in a long list is shown, however similar its item looks', 
 
 test('labels name the visible controls, also in iframes, without touching the page', async () => {
   const tab = await b.open(`/controls?port=${b.site.port}`);
-  const before = await b.mcp.run('return await page.content()', { tab });
+  const loaded = "await page.waitForLoadState('load'); return await page.content()";
+  const before = await b.mcp.run(loaded, { tab });
   const { text, images } = await b.mcp.call('screenshot', { tab, labels: true });
+  assert.doesNotMatch(text, /Note/);
   assert.equal(images.length, 1);
   const labels = [...text.matchAll(/^(\w+) (button|link) "(.*)"$/gm)].map((m) => m.slice(1));
   assert.deepEqual(
@@ -339,6 +343,13 @@ test('labels name the visible controls, also in iframes, without touching the pa
   const [icon, , inside] = labels.map(([ref]) => ref);
   const code = `await page.click('${icon}'); await page.click('${inside}'); return [await page.textContent('${icon}'), await page.frameLocator('iframe').locator('button').textContent()]`;
   assert.deepEqual(await b.mcp.run(code, { tab }), ['hit', 'inner hit']);
+});
+
+test('labels say when an iframe is left out because it has not loaded', async () => {
+  const tab = await b.open('/waits-for-frame');
+  const { text } = await b.mcp.call('screenshot', { tab, labels: true });
+  assert.match(text, /^\w+ button "Outside"$/m);
+  assert.match(text, /^Note: 1 iframe has not loaded or does not answer, so its controls have no/m);
 });
 
 /** Edges of what has the colour of button labels between two positions from the left. */

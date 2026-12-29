@@ -323,18 +323,17 @@ async function shoot(
       : divideArea(area, options.labels ? 1 : (wanted ?? enlarged));
     const note = explain(area, division);
     // Boxes and image must show the same moment, so nothing else happens in between.
-    const boxes = options.labels ? await findLabels(tabId, area) : [];
+    const labels = options.labels ? await findLabels(tabId, area) : undefined;
     const images: ImageContent[] = [];
     for (const part of division.parts) {
       ctx.signal?.throwIfAborted();
       images.push(await capture(part, division.scale));
     }
-    if (!options.labels) return { images, note };
-    const legend = `Labels are refs for locators, e.g. page.click('${boxes[0]?.ref ?? 'e1'}'):\n${describeLabels(boxes)}`;
+    if (!labels) return { images, note };
     const { parts, scale } = division;
     const drawn = images.map((image, i) => {
       const top = parts[i].y - area.y;
-      const inPart = boxes.filter(
+      const inPart = labels.boxes.filter(
         (box) => box.y < top + parts[i].height && box.y + box.height > top,
       );
       return drawLabels(
@@ -345,7 +344,7 @@ async function shoot(
     });
     return {
       images: await Promise.all(drawn),
-      note: [note, boxes.length ? legend : 'No controls are visible.'].filter(Boolean).join('\n'),
+      note: [note, describeLabels(labels)].filter(Boolean).join('\n'),
     };
   } finally {
     release(tabId, 'screenshot');

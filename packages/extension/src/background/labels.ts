@@ -26,38 +26,48 @@ interface Area {
   height: number;
 }
 
+/** What to label, and what could not be looked at. */
+export interface Labels {
+  boxes: LabelBox[];
+  /** Iframes in view that have not loaded or do not answer. */
+  unread: number;
+}
+
 /**
  * Collect the controls of a frame and of the iframes in it.
  * @param tabId Target tab.
  * @param frame Frame to look at and how it is reached.
  * @param area Where the frame's content is in the main viewport.
  * @param depth Nesting level, to stop runaway pages.
- * @returns Boxes in main-frame viewport coordinates.
+ * @returns Boxes in main-frame viewport coordinates; undefined when the frame does not answer.
  */
 async function collect(
   tabId: number,
   frame: FramePlace,
   area: Area,
   depth: number,
-): Promise<LabelBox[]> {
+): Promise<Labels | undefined> {
   const reply = await callEngine(tabId, frame.frameId, 'labels', {}).catch(() => undefined);
-  if (reply?.s !== 'ok') return [];
+  if (reply?.s !== 'ok') return undefined;
   const { boxes, frames } = reply.v as FrameLabels;
   const visible = boxes
     .map((box) => ({ ...box, x: box.x + area.x, y: box.y + area.y }))
     .filter((box) => box.x < area.x + area.width && box.y < area.y + area.height);
-  if (depth >= MAX_FRAME_DEPTH) return visible;
+  if (depth >= MAX_FRAME_DEPTH) return { boxes: visible, unread: 0 };
   const refs = frames.map(({ ref }) => ref);
   const children = await framesOfRefs(tabId, frame, refs).catch(() => undefined);
   const nested = await Promise.all(
     frames.map(async ({ ref, x, y, width, height }) => {
       const child = children?.get(ref);
-      return child
-        ? collect(tabId, child, { x: x + area.x, y: y + area.y, width, height }, depth + 1)
-        : [];
+      const place = { x: x + area.x, y: y + area.y, width, height };
+      const inside = child && (await collect(tabId, child, place, depth + 1));
+      return inside ?? { boxes: [], unread: 1 };
     }),
   );
-  return [...visible, ...nested.flat()];
+  return {
+    boxes: [...visible, ...nested.flatMap(({ boxes: inside }) => inside)],
+    unread: nested.reduce((sum, { unread }) => sum + unread, 0),
+  };
 }
 
 /**
@@ -65,14 +75,15 @@ async function collect(
  * @param tabId Target tab.
  * @param viewport Size of the main viewport. Boxes are measured from its corner, however far the
  *   page is scrolled.
- * @returns At most 150 boxes in the order of the page.
+ * @returns At most 150 boxes in the order of the page, and how many iframes are left out.
  */
 export async function findLabels(
   tabId: number,
   { width, height }: { width: number; height: number },
-): Promise<LabelBox[]> {
+): Promise<Labels> {
   const main = { frameId: 0, path: [] };
-  return (await collect(tabId, main, { x: 0, y: 0, width, height }, 0)).slice(0, MAX_LABELS);
+  const found = await collect(tabId, main, { x: 0, y: 0, width, height }, 0);
+  return { boxes: found?.boxes.slice(0, MAX_LABELS) ?? [], unread: found?.unread ?? 0 };
 }
 
 /**
@@ -126,10 +137,19 @@ export async function drawLabels(
 
 /**
  * List labelled controls as text, for those whose image says little, such as icons.
- * @param boxes Labelled controls.
+ * @param labels Labelled controls, and the number of iframes without labels.
+ * @returns What the labels are for and one line for each, or that there are none. Iframes that are
+ *   left out are named, because their controls look as if there was a reason to pass them over.
  */
-export function describeLabels(boxes: LabelBox[]): string {
-  return boxes
-    .map(({ ref, role, name }) => `${ref} ${role}${name ? ` ${JSON.stringify(name)}` : ''}`)
-    .join('\n');
+export function describeLabels({ boxes, unread }: Labels): string {
+  const lines = boxes.map(
+    ({ ref, role, name }) => `${ref} ${role}${name ? ` ${JSON.stringify(name)}` : ''}`,
+  );
+  const head = `Labels are refs for locators, e.g. page.click('${boxes[0]?.ref}'):`;
+  const text = boxes.length ? [head, ...lines] : ['No controls are visible.'];
+  if (unread)
+    text.push(
+      `Note: ${unread === 1 ? '1 iframe has not loaded or does not answer, so its controls have' : `${unread} iframes have not loaded or do not answer, so their controls have`} no labels. Take the screenshot again in a moment.`,
+    );
+  return text.join('\n');
 }

@@ -65,11 +65,20 @@ export async function within<T>(work: Promise<T>, ms: number, late: T): Promise<
 /** Delays between attempts: quick at first, then steady. */
 const BACKOFF_MS = [0, 5, 10, 20, 40, 60, 80];
 
-/** Result of one try. `giveUp` ends the polling at once with `why` as the reason. */
-export type Attempt<T> = { done: true; value: T } | { done: false; why: string; giveUp?: boolean };
+/** Shortest pause between attempts, so that a page that changes all the time is not kept busy. */
+const MIN_PAUSE_MS = 4;
 
 /**
- * Repeat an attempt until it succeeds or time runs out.
+ * Result of one try. `giveUp` ends the polling at once with `why` as the reason. `changed` waits
+ * until another try may have a different result, or for the given time.
+ */
+export type Attempt<T> =
+  | { done: true; value: T }
+  | { done: false; why: string; giveUp?: boolean; changed?: (ms: number) => Promise<unknown> };
+
+/**
+ * Repeat an attempt until it succeeds or time runs out. The next one comes after a growing pause, or
+ * earlier when the attempt can tell that something has changed.
  * @param attempt One try; returns why it is not done yet, or throws to stop at once.
  * @param timeoutMs Total time allowed.
  * @param what Text for the timeout error, e.g. `click "#save"`.
@@ -85,12 +94,20 @@ export async function poll<T>(
   const deadline = Date.now() + timeoutMs;
   for (let i = 0; ; i += 1) {
     signal?.throwIfAborted();
+    const startedAt = Date.now();
     const result = await attempt();
     if (result.done) return result.value;
     if (result.giveUp) throw new ToolError(`${what}: ${result.why}`);
     const remaining = deadline - Date.now();
     if (remaining <= 0)
       throw new ToolError(`${what}: timed out after ${timeoutMs}ms, ${result.why}`);
-    await sleep(Math.min(BACKOFF_MS[i + 1] ?? 100, remaining), signal);
+    const pause = Math.min(BACKOFF_MS[i + 1] ?? 100, remaining);
+    const waits: Promise<unknown>[] = [sleep(pause, signal)];
+    if (result.changed) {
+      // An attempt that takes long on a large page must not fill all its time.
+      const least = Math.min(pause, Math.max(MIN_PAUSE_MS, Date.now() - startedAt));
+      waits.push(Promise.all([result.changed(pause), sleep(least, signal)]));
+    }
+    await Promise.race(waits);
   }
 }

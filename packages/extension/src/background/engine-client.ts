@@ -179,6 +179,27 @@ function toAttempt<T>(reply: EngineReply, what: string): Attempt<T> {
   return { done: false, why: reply.s === 'wait' ? reply.why : 'page is not ready' };
 }
 
+/**
+ * Wait until a document changes. Never rejects, because it only makes waiting shorter.
+ * @param tabId Tab id.
+ * @param frameId Chrome frame id.
+ * @param since Number of changes that were taken into account already, if known.
+ * @param ms Longest time to wait.
+ * @returns The number of changes until now, or undefined when the document does not say.
+ */
+export async function nextChange(
+  tabId: number,
+  frameId: number,
+  since: number | undefined,
+  ms: number,
+): Promise<number | undefined> {
+  const asking = callEngine(tabId, frameId, 'changed', { since, waitMs: ms });
+  const reply = await asking.catch(() => undefined);
+  // Without a document there is nothing to look at again, so the full time has to pass.
+  if (reply?.s !== 'ok') await sleep(ms);
+  return reply?.s === 'ok' ? (reply.v as number) : undefined;
+}
+
 /** A selector bound to the frame it applies to. */
 export interface FrameTarget {
   frameId: number;
@@ -496,6 +517,8 @@ export async function runEngine<T, K extends EngineOp = EngineOp>(
     }
     const result = toAttempt<T>(reply, what);
     if (result.done) return { done: true, value: { value: result.value, target } };
+    if (reply.s === 'wait' && reply.version !== undefined)
+      result.changed = (ms) => nextChange(ctx.tabId, target.frameId, reply.version, ms);
     const idle = reply.s === 'wait' ? (reply.idleMs ?? 0) : 0;
     if (ctx.eager && idle >= IDLE_MS && quietTime(ctx.tabId) >= IDLE_MS) {
       const why = `${result.why}, and the page has been idle for ${IDLE_MS / 1000}s (pass {timeout} to wait longer)`;

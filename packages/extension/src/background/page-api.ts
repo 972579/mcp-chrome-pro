@@ -6,7 +6,7 @@ import { STANDSTILL } from './actions';
 import { sleep, untilAborted } from './clock';
 import { send, steady } from './debugger';
 import type { DialogPolicy, DialogRecord } from './dialogs';
-import { listFrames, runEngine, type OperationContext } from './engine-client';
+import { listFrames, nextChange, runEngine, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
 import { subscribe, unsubscribe } from './events';
 import * as files from './files';
@@ -77,6 +77,8 @@ export interface Run {
   handedOver: boolean;
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
+  /** Changes of the main document that a polling loop of the script has seen, by tab. */
+  seen: Map<number, number>;
   /**
    * The page call that starts right now. Set only until its method waits for the first time, so
    * that calls which run at the same time are not mixed up; `context` keeps it for later.
@@ -331,11 +333,19 @@ export const pageMethods: Record<
     await waitForState(run, tabId, state, timeoutMs);
     return pageInfo(await requireTab(tabId));
   },
-  /** Pause. `fixed` marks waits the script asked for, as opposed to steps of a polling loop. */
-  async sleep(run, _tabId, ms: number, fixed?: boolean) {
+  /**
+   * Pause. `fixed` marks waits the script asked for. Others are steps of a polling loop, which goes
+   * on as soon as the page changes.
+   */
+  async sleep(run, tabId, ms: number, fixed?: boolean) {
     const duration = Math.max(0, Number(ms) || 0);
     if (fixed) run.slept += duration;
-    await sleep(duration, run.signal);
+    const pause = sleep(duration, run.signal);
+    if (fixed) return pause;
+    const change = nextChange(tabId, 0, run.seen.get(tabId), duration).then((version) => {
+      if (version !== undefined) run.seen.set(tabId, version);
+    });
+    await Promise.race([pause, change]);
   },
   async 'response.expect'(run, tabId, pattern?: UrlPattern) {
     const token = await expectResponses(tabId, pattern);

@@ -440,6 +440,40 @@ function resetIdle(): void {
   if (lastLook) lastLook = performance.now();
 }
 
+/** How long after the last question the document is watched for changes. */
+const WATCH_MS = 5000;
+/** Number of times the document was seen to change, while it was watched. */
+let version = 0;
+let watchUntil = 0;
+let changes: MutationObserver | undefined;
+/** Called with the next change, by those who wait for one. */
+const changeWaits = new Set<() => void>();
+
+/**
+ * Watch the document for changes of any kind, so that whoever waits for something can look again at
+ * once. Not everything shows up here, for example what a stylesheet or a shadow root does. Ends by
+ * itself when nobody has asked for a while, because a page that is always moving would pay for it.
+ * @returns The number of changes until now.
+ */
+function watchChanges(): number {
+  watchUntil = performance.now() + WATCH_MS;
+  if (changes) return version;
+  changes = new MutationObserver(() => {
+    version += 1;
+    [...changeWaits].forEach((wake) => wake());
+    if (performance.now() < watchUntil) return;
+    changes?.disconnect();
+    changes = undefined;
+  });
+  changes.observe(document, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    characterData: true,
+  });
+  return version;
+}
+
 /** Elements a script is likely to look for. */
 const SUGGESTABLE =
   'a,button,input,select,textarea,summary,label,h1,h2,h3,h4,th,[role],[onclick],[tabindex],[class*=btn],[class*=button]';
@@ -729,6 +763,19 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
       tokenWaits.add(end);
     });
   },
+  changed({ since, waitMs }) {
+    const now = watchChanges();
+    if (since !== undefined && since !== now) return now;
+    return new Promise<number>((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        changeWaits.delete(end);
+        resolve(version);
+      };
+      const timer = setTimeout(end, waitMs);
+      changeWaits.add(end);
+    });
+  },
   frameOrigin({ selector, reveal: wanted, point, strict }) {
     const element = queryOne(selector, strict);
     const scrolled = !!wanted && revealInside(element, wanted);
@@ -771,8 +818,10 @@ if (!globalThis.__mcpEngine) {
     return { s: 'ok', v };
   };
   const failed = (error: unknown): EngineReply => {
-    if (error instanceof NoMatch) return { s: 'wait', why: error.message, idleMs: idleTime() };
-    if (error instanceof NotReady) return { s: 'wait', why: error.message };
+    if (error instanceof NotReady) {
+      const idleMs = error instanceof NoMatch ? idleTime() : undefined;
+      return { s: 'wait', why: error.message, idleMs, version: watchChanges() };
+    }
     return { s: 'error', message: error instanceof Error ? error.message : String(error) };
   };
   globalThis.__mcpEngine = {
@@ -780,6 +829,8 @@ if (!globalThis.__mcpEngine) {
       try {
         engine(frameSeq);
         const v = (operations[op] as (a: typeof arg) => unknown)(arg);
+        // Waiting for a change is part of looking for something, so it does not end the search.
+        if (op === 'changed') return Promise.resolve(v).then((now) => ({ s: 'ok', v: now }));
         return v instanceof Promise ? v.then(succeeded, failed) : succeeded(v);
       } catch (error) {
         return failed(error);

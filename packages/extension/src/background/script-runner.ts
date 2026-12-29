@@ -340,6 +340,7 @@ async function execute(
     calls: new Set(),
     steps: new Steps(timings),
     slept: 0,
+    seen: new Map(),
     defer: (cleanup) => void deferred.push(cleanup),
     finish,
     stop(reason) {

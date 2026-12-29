@@ -3,10 +3,11 @@
 /**
  * Reply of one engine call. `wait` means "not ready yet, call again"; the worker owns all timing.
  * When nothing matches, `idleMs` says for how long the document has not gained any elements.
+ * `version` counts the changes of the document so far, see the operation `changed`.
  */
 export type EngineReply =
   | { s: 'ok'; v?: unknown }
-  | { s: 'wait'; why: string; idleMs?: number }
+  | { s: 'wait'; why: string; idleMs?: number; version?: number }
   | { s: 'error'; message: string }
   | { s: 'missing' };
 
@@ -150,6 +151,11 @@ export interface EngineOps {
    * waits up to `waitMs` for the next one; `v` is null when there was none.
    */
   frameToken: { expected: string[]; waitMs?: number };
+  /**
+   * Wait up to `waitMs` until the document changes, or not at all when its number of changes is no
+   * longer `since`. `v` is the number now.
+   */
+  changed: { since?: number; waitMs: number };
   /**
    * Return where the content of an iframe starts in this frame. Both points are inside the iframe:
    * `reveal` is scrolled to first when it is out of sight, and `scrolled` is set when that moved the

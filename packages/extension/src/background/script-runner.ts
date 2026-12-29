@@ -179,7 +179,7 @@ async function answer(
     connection.postMessage({ type: 'reply', session, id, ...rest } satisfies ToSandbox);
   const step = run.steps.begin(method, args);
   const work = perform(run, message, step).finally(() => run.steps.end(step));
-  const ended = work.then(
+  const ended: Promise<boolean> = work.then(
     () => run.calls.delete(ended),
     () => run.calls.delete(ended),
   );

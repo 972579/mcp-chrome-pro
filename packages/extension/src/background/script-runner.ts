@@ -520,6 +520,7 @@ async function execute(
     repeats: noteRepeats(session, code),
     seen: new Map(),
     resized: new Map(),
+    restyled: new Set(),
     defer: (cleanup) => void (isOver ? cleanup() : deferred.push(cleanup)),
     finish,
     ended: false,

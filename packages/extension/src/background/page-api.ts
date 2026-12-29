@@ -85,6 +85,8 @@ export interface Run {
   slept: number;
   /** Window sizes that differ from the user's, by tab, see `setViewportSize`. */
   resized: Map<number, string>;
+  /** Tabs that pretend another colour scheme or medium, see `emulateMedia`. */
+  restyled: Set<number>;
   /** Changes of the main document that a polling loop of the script has seen, by tab. */
   seen: Map<number, number>;
   /**
@@ -761,9 +763,22 @@ export const pageMethods: Record<
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (tab) await chrome.windows.update(tab.windowId, { focused: true });
   },
-  /** Pretend another colour scheme or medium until the debugger lets go of the tab. */
-  emulateMedia: async (_run, tabId, options: Options = {}) => {
+  /**
+   * Pretend another colour scheme or medium until the script ends. It would end some time later
+   * anyway, with the connection, and nobody could tell which one a later script sees.
+   */
+  emulateMedia: async (run, tabId, options: Options = {}) => {
     const { media, colorScheme, reducedMotion } = options;
+    if (!run.restyled.has(tabId)) {
+      run.restyled.add(tabId);
+      const reset = { media: '', features: [] };
+      run.defer(() =>
+        send(tabId, 'Emulation.setEmulatedMedia', reset).then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+    }
     await send(tabId, 'Emulation.setEmulatedMedia', {
       media: media ?? '',
       features: [

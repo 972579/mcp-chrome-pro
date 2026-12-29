@@ -320,6 +320,14 @@ export async function previewStyles(
     'css.preview',
   );
   const { frameId } = target;
+  if (ctx.signal?.aborted) {
+    // Nobody waits for this any more, and the session may have ended and been tidied up already.
+    await callEngine(ctx.tabId, frameId, 'previewReset', { owner: session, id }).catch(
+      () => undefined,
+    );
+    await callEngine(ctx.tabId, frameId, 'unmark', { tokens: [token] }).catch(() => undefined);
+    throw ctx.signal.reason;
+  }
   const own = trials.get(session) ?? new Map<string, Trial>();
   trials.set(session, own);
   const key = `${ctx.tabId}:${frameId}`;

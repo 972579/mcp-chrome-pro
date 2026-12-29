@@ -90,6 +90,11 @@ export async function markPage(
   options: MarkOptions = {},
 ): Promise<{ size: { width: number; height: number }; note?: string }> {
   const { bitmap, note } = await capture(ctx, options);
+  if (ctx.signal?.aborted) {
+    // The session may have ended meanwhile, and then nobody would ever free the picture.
+    bitmap.close();
+    throw ctx.signal.reason;
+  }
   const { selector, fullPage } = options;
   const kept = (marks.get(session) ?? []).filter((mark) => {
     const isSame = mark.name === name && mark.tabId === ctx.tabId;

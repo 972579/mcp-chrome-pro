@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { launch } from './lib/chrome.mjs';
+import { countCalls } from './lib/counters.mjs';
 import { McpClient } from './lib/mcp.mjs';
 import { startSite } from './lib/site.mjs';
 
@@ -64,21 +65,6 @@ const timed = async (step) => {
   return [performance.now() - start, value];
 };
 
-/** Runs in the extension's worker: count calls into pages and debugger commands from now on. */
-function installCounters() {
-  const { sendCommand } = chrome.debugger;
-  const { executeScript } = chrome.scripting;
-  globalThis.counts = { executeScript: 0 };
-  chrome.debugger.sendCommand = (...args) => {
-    counts[args[1]] = (counts[args[1]] ?? 0) + 1;
-    return Reflect.apply(sendCommand, chrome.debugger, args);
-  };
-  chrome.scripting.executeScript = (...args) => {
-    counts.executeScript += 1;
-    return Reflect.apply(executeScript, chrome.scripting, args);
-  };
-}
-
 /** Start one build. @param {string} [build] Folder of an older one. @param {number} port MCP port. */
 async function start(build, port) {
   const chrome = await launch({ port, build });
@@ -87,24 +73,7 @@ async function start(build, port) {
     const { text } = await mcp.call('tabs', { action: 'open', url: site.origin + path });
     return Number(/\[tab (\d+)\]/.exec(text)[1]);
   };
-  const { targetInfos } = await chrome.cdp('Target.getTargets');
-  const worker = targetInfos.find(
-    ({ type, url }) => type === 'service_worker' && url.includes(chrome.extensionId),
-  );
-  const { sessionId } = await chrome.cdp('Target.attachToTarget', {
-    targetId: worker.targetId,
-    flatten: true,
-  });
-  const inWorker = async (expression) =>
-    (await chrome.cdp('Runtime.evaluate', { expression, returnByValue: true }, sessionId)).result
-      .value;
-  /** Count what a step does. */
-  const count = async (step) => {
-    await inWorker('globalThis.counts = { executeScript: 0 }');
-    const value = await step();
-    return { value, counts: await inWorker('counts') };
-  };
-  return { chrome, mcp, open, count, inWorker };
+  return { chrome, mcp, open };
 }
 
 /** Scenarios that share a browser. Each returns what it measured. */
@@ -116,6 +85,25 @@ const scenarios = {
     const list = [];
     for (let i = 0; i < 30; i += 1) list.push((await timed(() => mcp.run(code, { tab })))[0]);
     return summary(list);
+  },
+  /** The first step on a document, which has no engine yet. */
+  async firstStep({ mcp }) {
+    const lists = { click: [], evaluate: [] };
+    const codes = {
+      click: "await page.click('#go'); return await page.textContent('#out')",
+      evaluate: "return await page.evaluate(() => 'done')",
+    };
+    for (let i = 0; i < 12; i += 1)
+      for (const [name, code] of Object.entries(codes)) {
+        const url = `${site.origin}/cold?${name}${i}`;
+        const { text } = await mcp.call('tabs', { action: 'open', url, newTab: true });
+        const tab = Number(/\[tab (\d+)\]/.exec(text)[1]);
+        const [ms, value] = await timed(() => mcp.run(code, { tab }));
+        if (value !== 'done') throw new Error(value);
+        lists[name].push(ms);
+        await mcp.call('tabs', { action: 'close', tab });
+      }
+    return { click: summary(lists.click), evaluate: summary(lists.evaluate) };
   },
   async fill({ mcp, open }) {
     const tab = await open('/form');
@@ -265,7 +253,7 @@ try {
       note('cold', key, await cold(build, key === 'base' ? 12500 : 12510));
   for (const [key, build] of Object.entries(builds)) {
     running[key] = await start(build, key === 'base' ? 12498 : 12499);
-    await running[key].inWorker(`(${installCounters})()`);
+    running[key].count = await countCalls(running[key].chrome);
   }
   for (const [name, scenario] of Object.entries(scenarios))
     if (wanted.test(name))

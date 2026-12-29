@@ -33,6 +33,8 @@ interface Traffic {
   /** When a request of any kind last started or ended. */
   changedAt: number;
   stopListening: () => void;
+  /** Settles when the protocol domain is on, which one user does for all. */
+  enabled: Promise<unknown>;
 }
 
 const traffic = new Map<number, Traffic>();
@@ -53,6 +55,7 @@ export async function watchTraffic(tabId: number, holder: string): Promise<() =>
       dataChangedAt: Date.now(),
       changedAt: Date.now(),
       stopListening: () => undefined,
+      enabled: send(tabId, 'Network.enable', { maxPostDataSize: MAX_POST_DATA }),
     };
     const noteChange = (data: boolean) => {
       created.changedAt = Date.now();
@@ -98,7 +101,7 @@ export async function watchTraffic(tabId: number, holder: string): Promise<() =>
     release(tabId, holder);
   };
   try {
-    await send(tabId, 'Network.enable', { maxPostDataSize: MAX_POST_DATA });
+    await current.enabled;
   } catch (error) {
     stop();
     throw error;
@@ -170,6 +173,10 @@ export async function waitForNetworkIdle(
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => traffic.delete(tabId));
+// The next connection starts with the domain switched off.
+chrome.debugger.onDetach.addListener(({ tabId }) => {
+  if (tabId !== undefined) traffic.delete(tabId);
+});
 
 /** A request as the sandbox receives it. */
 export interface RequestData {
@@ -207,6 +214,35 @@ export interface ResponseData {
   body: string;
 }
 
+/** A body as the protocol delivers it. */
+export interface RawBody {
+  body: string;
+  base64Encoded: boolean;
+}
+
+/** Bodies that are being read now, by tab, session and request. */
+const readings = new Map<string, Promise<RawBody>>();
+
+/**
+ * Get a body from the browser. Everyone who asks for the same one at the same time shares one
+ * transfer, because bodies can be large; what they hide in it is up to them.
+ * @param tabId Tab that received it; the caller holds the connection.
+ * @param requestId Protocol id of the request.
+ * @param sessionId Child session the request belongs to.
+ * @returns The body; rejects when there is none, as for redirects.
+ */
+export function readBody(tabId: number, requestId: string, sessionId?: string): Promise<RawBody> {
+  const key = `${tabId} ${sessionId ?? ''} ${requestId}`;
+  let reading = readings.get(key);
+  if (!reading) {
+    reading = send<RawBody>(tabId, 'Network.getResponseBody', { requestId }, sessionId).finally(
+      () => readings.delete(key),
+    );
+    readings.set(key, reading);
+  }
+  return reading;
+}
+
 /**
  * Read the body of a finished response.
  * @param tabId Tab that received it; the caller holds the connection.
@@ -220,8 +256,7 @@ export async function responseBody(
   sessionId?: string,
 ): Promise<string> {
   try {
-    const params = { requestId };
-    const reply = await send(tabId, 'Network.getResponseBody', params, sessionId);
+    const reply = await readBody(tabId, requestId, sessionId);
     return reply.base64Encoded ? atob(reply.body) : reply.body;
   } catch {
     return '';

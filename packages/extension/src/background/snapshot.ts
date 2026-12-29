@@ -1,10 +1,10 @@
 /** Accessibility snapshots across frames, with filtering and size limits. */
 import {
   callEngine,
-  frameOfRef,
+  framesOfRefs,
   parseRef,
   runEngine,
-  type FrameTarget,
+  type FramePlace,
   type OperationContext,
 } from './engine-client';
 import { ToolError } from './errors';
@@ -191,16 +191,19 @@ export function limitSnapshot(text: string, maxChars: number): string {
  */
 async function expandFrames(
   tabId: number,
-  frame: { frameId: number; path: FrameTarget['path'] },
+  frame: FramePlace,
   text: string,
   depth: number,
 ): Promise<string> {
   if (depth >= MAX_FRAME_DEPTH || !/^\s*- iframe\b/m.test(text)) return text;
+  const matches = text
+    .split('\n')
+    .map((line) => ({ line, match: /^(\s*)- iframe\b.*\[ref=((?:f\d+)?e\d+)\]/.exec(line) }));
+  const refs = matches.flatMap(({ match }) => (match ? [match[2]] : []));
+  const children = await framesOfRefs(tabId, frame, refs).catch(() => undefined);
   const lines = await Promise.all(
-    text.split('\n').map(async (line) => {
-      const match = /^(\s*)- iframe\b.*\[ref=((?:f\d+)?e\d+)\]/.exec(line);
-      if (!match) return line;
-      const child = await frameOfRef(tabId, frame, match[2]).catch(() => undefined);
+    matches.map(async ({ line, match }) => {
+      const child = match && children?.get(match[2]);
       if (!child) return line;
       const reply = await callEngine(tabId, child.frameId, 'snapshot', {}).catch(() => undefined);
       if (reply?.s !== 'ok' || !reply.v) return line;

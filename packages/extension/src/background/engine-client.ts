@@ -259,16 +259,20 @@ async function matchFrames(
   };
   let sending: Promise<unknown> | undefined;
   /** Pass on the tokens that did not arrive yet. Child frames that need it together share one go. */
-  const sendTokens = () =>
-    (sending ??= Promise.all(
-      [...elements]
-        .filter(([, selector]) => !found.has(selector))
-        .map(([token, selector]) =>
-          callEngine(tabId, parentId, 'frame', { selector, token, send: true }, limitMs).catch(
-            () => undefined,
-          ),
-        ),
-    ).finally(() => (sending = undefined)));
+  const sendTokens = () => {
+    const requests = [...elements]
+      .filter(([, selector]) => !found.has(selector))
+      .map(([token, selector]) => ({ selector, token }));
+    return (sending ??= callEngine(
+      tabId,
+      parentId,
+      'frameTokens',
+      { requests, send: true },
+      limitMs,
+    )
+      .catch(() => undefined)
+      .finally(() => (sending = undefined)));
+  };
 
   // Usually the documents have their tokens from an earlier time. The first question also makes them
   // listen, because otherwise a token would reach the page's own code. A document that does not
@@ -298,25 +302,46 @@ async function matchFrames(
 }
 
 /**
+ * Get the tokens of some iframe elements, for `matchFrames`.
+ * @param tabId Tab id.
+ * @param frameId Frame that contains the elements.
+ * @param selectors Selectors of the elements.
+ * @returns The selectors by token. Those that match no iframe are missing.
+ */
+async function frameElements(
+  tabId: number,
+  frameId: number,
+  selectors: string[],
+): Promise<Map<string, string>> {
+  const requests = selectors.map((selector) => ({ selector, token: crypto.randomUUID() }));
+  if (!requests.length) return new Map();
+  const reply = await callEngine(tabId, frameId, 'frameTokens', { requests }).catch(
+    () => undefined,
+  );
+  const tokens = reply?.s === 'ok' ? (reply.v as (string | null)[]) : [];
+  return new Map(
+    tokens.flatMap((token, i) => (token === null ? [] : [[token, selectors[i]] as const])),
+  );
+}
+
+/**
  * Find the child frame that an iframe element shows.
  * @param tabId Tab id.
  * @param frameId Frame containing the iframe element.
  * @param selector Selector of the iframe element.
- * @param limitMs Longest time to wait for the child frame's answer.
  * @returns The child's frame id, or a reason to try again.
  */
 async function childFrame(
   tabId: number,
   frameId: number,
   selector: string,
-  limitMs = LOOKUP_MS,
 ): Promise<Attempt<number>> {
   const arg = { selector, token: crypto.randomUUID() };
   const reply = await callEngine(tabId, frameId, 'frame', arg);
   const token = toAttempt<string>(reply, `frame "${selector}"`);
   if (!token.done) return token;
   const elements = new Map([[token.value, selector]]);
-  const child = (await matchFrames(tabId, frameId, elements, limitMs)).get(selector);
+  const child = (await matchFrames(tabId, frameId, elements, LOOKUP_MS)).get(selector);
   return child === undefined
     ? { done: false, why: 'the iframe has not loaded or does not answer' }
     : { done: true, value: child };
@@ -383,14 +408,7 @@ export async function listFrames(
       { length: Math.min(count, MAX_LISTED_FRAMES) },
       (_, i) => `${all} >> nth=${i}`,
     );
-    const tokens = await Promise.all(
-      selectors.map(async (selector) => {
-        const arg = { selector, token: crypto.randomUUID() };
-        const reply = await callEngine(tabId, frameId, 'frame', arg).catch(() => undefined);
-        return reply?.s === 'ok' ? ([String(reply.v), selector] as const) : undefined;
-      }),
-    );
-    const elements = new Map(tokens.filter((entry) => entry !== undefined));
+    const elements = await frameElements(tabId, frameId, selectors);
     const children = await matchFrames(tabId, frameId, elements, SINGLE_LOOKUP_MS);
     const lists = await Promise.all(
       selectors.map(async (selector) => {
@@ -433,24 +451,35 @@ export async function listFrames(
 /** How each frame seen in a snapshot was reached, so its refs can be clicked later. */
 const refPaths = new Map<string, FrameTarget['path']>();
 
+/** A frame and the iframe elements that lead to it. */
+export type FramePlace = Pick<FrameTarget, 'frameId' | 'path'>;
+
 /**
- * Find the frame behind an iframe ref of a snapshot and remember how to reach it.
+ * Find the frames behind the iframe refs of a snapshot and remember how to reach them. All refs of a
+ * document are looked up together, because every lookup has to ask all of its iframes.
  * @param tabId Tab id.
- * @param parent Frame the ref belongs to and how it was reached.
- * @param ref Ref of the iframe element.
- * @returns The child frame, or undefined when it cannot be read now.
+ * @param parent Frame the refs belong to and how it was reached.
+ * @param refs Refs of iframe elements.
+ * @returns The child frames by ref. Those that cannot be read now are missing.
  */
-export async function frameOfRef(
+export async function framesOfRefs(
   tabId: number,
-  parent: { frameId: number; path: FrameTarget['path'] },
-  ref: string,
-): Promise<{ frameId: number; path: FrameTarget['path'] } | undefined> {
-  const selector = `aria-ref=${ref}`;
-  const child = await childFrame(tabId, parent.frameId, selector, SINGLE_LOOKUP_MS);
-  if (!child.done) return undefined;
-  const path = [...parent.path, { frameId: parent.frameId, selector }];
-  refPaths.set(`${tabId}:${child.value}`, path);
-  return { frameId: child.value, path };
+  parent: FramePlace,
+  refs: string[],
+): Promise<Map<string, FramePlace>> {
+  const selectors = refs.map((ref) => `aria-ref=${ref}`);
+  const elements = await frameElements(tabId, parent.frameId, selectors);
+  const children = await matchFrames(tabId, parent.frameId, elements, SINGLE_LOOKUP_MS);
+  const found = new Map<string, FramePlace>();
+  refs.forEach((ref, i) => {
+    const selector = selectors[i];
+    const frameId = children.get(selector);
+    if (frameId === undefined) return;
+    const path = [...parent.path, { frameId: parent.frameId, selector }];
+    refPaths.set(`${tabId}:${frameId}`, path);
+    found.set(ref, { frameId, path });
+  });
+  return found;
 }
 
 /**
@@ -464,11 +493,21 @@ async function explainMissing(tabId: number, selector: string): Promise<string> 
     const { chunks } = splitSelectorByFrame(selector);
     if (chunks.length > 1) return '';
     const frames = (await chrome.webNavigation.getAllFrames({ tabId })) ?? [];
-    for (const frame of frames.filter(({ parentFrameId }) => parentFrameId === 0).slice(0, 10)) {
-      const arg = { selector, kind: 'count' } as const;
-      const reply = await callEngine(tabId, frame.frameId, 'read', arg, LOOKUP_MS);
-      if (reply.s !== 'ok' || !reply.v) continue;
-      const path = new URL(frame.url).pathname;
+    // All at once, because each one that does not answer takes the full time.
+    const matches = await Promise.all(
+      frames
+        .filter(({ parentFrameId }) => parentFrameId === 0)
+        .slice(0, MAX_LISTED_FRAMES)
+        .map(async (frame) => {
+          const arg = { selector, kind: 'count' } as const;
+          const asking = callEngine(tabId, frame.frameId, 'read', arg, LOOKUP_MS);
+          const reply = await asking.catch(() => undefined);
+          return reply?.s === 'ok' && reply.v ? frame : undefined;
+        }),
+    );
+    const inside = matches.find((frame) => frame !== undefined);
+    if (inside) {
+      const path = new URL(inside.url).pathname;
       const iframe = path.length > 1 ? `iframe[src*="${path}"]` : 'iframe';
       return `\nIt exists inside an iframe: page.frameLocator('${iframe}').locator(…)`;
     }

@@ -1,7 +1,7 @@
 /** Labels on screenshots: every control the user can see, with the ref that scripts use for it. */
 import type { FrameLabels, LabelBox } from '@mcp-chrome-pro/engine';
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
-import { callEngine, frameOfRef, type FrameTarget } from './engine-client';
+import { callEngine, framesOfRefs, type FramePlace } from './engine-client';
 
 const MAX_LABELS = 150;
 const MAX_FRAME_DEPTH = 3;
@@ -36,7 +36,7 @@ interface Area {
  */
 async function collect(
   tabId: number,
-  frame: { frameId: number; path: FrameTarget['path'] },
+  frame: FramePlace,
   area: Area,
   depth: number,
 ): Promise<LabelBox[]> {
@@ -47,9 +47,11 @@ async function collect(
     .map((box) => ({ ...box, x: box.x + area.x, y: box.y + area.y }))
     .filter((box) => box.x < area.x + area.width && box.y < area.y + area.height);
   if (depth >= MAX_FRAME_DEPTH) return visible;
+  const refs = frames.map(({ ref }) => ref);
+  const children = await framesOfRefs(tabId, frame, refs).catch(() => undefined);
   const nested = await Promise.all(
     frames.map(async ({ ref, x, y, width, height }) => {
-      const child = await frameOfRef(tabId, frame, ref).catch(() => undefined);
+      const child = children?.get(ref);
       return child
         ? collect(tabId, child, { x: x + area.x, y: y + area.y, width, height }, depth + 1)
         : [];

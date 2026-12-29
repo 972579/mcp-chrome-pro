@@ -19,6 +19,7 @@ const b = useBrowser(12439, {
     response.end(
       `<title>Stuck</title><iframe id=bad src="http://localhost:${url.searchParams.get('port')}/half"></iframe><iframe name=good src="http://localhost:${url.searchParams.get('port')}/inner"></iframe>`,
     ),
+  '/all-stuck': `<title>All stuck</title>${'<iframe src="/half"></iframe>'.repeat(5)}`,
   '/pending': `<title>Pending</title>${good}<iframe id=pending src="/never"></iframe>`,
   '/blank': `<title>Blank</title>${good}<iframe id=blank></iframe><iframe id=doc srcdoc="<p>Text"></iframe><iframe id=box sandbox src="/inner"></iframe>`,
   '/plain': '<title>Plain</title><input id=text>',
@@ -95,6 +96,14 @@ test('snapshots, labels and hints go on without the iframe that does not answer'
   );
   assert.match(missing.text, /inside an iframe/);
   assert.ok(missingMs < 4000, `hint: ${missingMs} ms`);
+});
+
+test('a hint takes no longer when several iframes do not answer', async () => {
+  const tab = await open(b.mcp, '/all-stuck');
+  const code = "await page.click('#n', { timeout: 100 })";
+  const [{ text }, ms] = await timed(() => b.mcp.call('run', { tab, code }));
+  assert.match(text, /no element matches/);
+  assert.ok(ms < 1500, `${ms} ms`);
 });
 
 test('an iframe that has not loaded is not mistaken for the one next to it', async () => {

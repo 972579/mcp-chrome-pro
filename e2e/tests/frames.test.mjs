@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { countCalls } from '../lib/counters.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
 const inner = (name) =>
@@ -35,6 +36,11 @@ const b = useBrowser(12413, {
       `<title>Leaving</title><iframe id=other src="http://localhost:${url.searchParams.get('port')}/leaves"></iframe><iframe id=same src="/leaves"></iframe><script>onmessage=(e)=>document.getElementById(e.data)?.remove()</script>`,
     ),
   '/leaves': '<title>Leaves</title><p>Here</p>',
+  '/many': `<title>Many</title>${Array.from({ length: 16 }, (_, i) => `<iframe src="/number?${i}" width=120 height=50></iframe>`).join('')}`,
+  '/number': (url, _q, res) =>
+    res.end(
+      `<title>Number</title><button onclick="this.textContent='Clicked ${url.search.slice(1)}'">Button ${url.search.slice(1)}</button>`,
+    ),
   '/nested': (url, _q, res) =>
     res.end(
       `<title>Nested</title><iframe id=o src="http://localhost:${url.searchParams.get('port')}/siblings" width=700 height=400></iframe>`,
@@ -95,6 +101,25 @@ test('snapshots include iframes and their refs work', async () => {
     ),
     'B:ref',
   );
+});
+
+test('reading many iframes takes a few calls for each, not for each pair', async () => {
+  const tab = await b.open('/many');
+  await b.mcp.run("await page.waitForLoadState('load')", { tab });
+  const count = await countCalls(b.chrome);
+  // On first sight each document needs the engine and its token.
+  for (const most of [150, 60]) {
+    const { value, counts } = await count(() => b.mcp.call('snapshot', { tab, full: true }));
+    const buttons = [...value.text.matchAll(/button "Button (\d+)" \[ref=(\w+)\]/g)];
+    assert.deepEqual(
+      buttons.map(([, number]) => Number(number)),
+      Array.from({ length: 16 }, (_, i) => i),
+    );
+    assert.ok(counts.executeScript <= most, `${counts.executeScript} calls`);
+    const [, , ref] = buttons[11];
+    const code = `await page.locator('${ref}').click(); return await page.locator('${ref}').textContent()`;
+    if (most === 60) assert.equal(await b.mcp.run(code, { tab }), 'Clicked 11');
+  }
 });
 
 test('a wrong frame selector explains itself', async () => {

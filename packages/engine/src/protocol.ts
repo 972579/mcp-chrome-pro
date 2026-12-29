@@ -146,6 +146,8 @@ export interface EngineOps {
    * `send` the document is told as well; it must have been asked for `frameToken` before.
    */
   frame: { selector: string; token: string; send?: boolean; strict?: boolean };
+  /** The same for several elements; `v` has a token for each, or null when it is not an iframe. */
+  frameTokens: { requests: { selector: string; token: string }[]; send?: boolean };
   /**
    * Token of the iframe element that shows this document. Without one of the `expected` tokens it
    * waits up to `waitMs` for the next one; `v` is null when there was none.

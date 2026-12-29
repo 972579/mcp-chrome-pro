@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { countCalls } from '../lib/counters.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
 const search = `<title>Search</title><input id=q placeholder="Order number"><button id=go>Search orders</button><button id=bad>Fail</button><button id=cut>Cut</button><button id=pair>Pair</button><table id=t></table>
@@ -58,32 +59,19 @@ test('instant responses are never missed', async () => {
   assert.equal(await go(code, '/search?ms=0'), 25);
 });
 
-test('a finished wait does not read later responses', async () => {
+test('waits share the network events, and nobody reads a response twice or in vain', async () => {
   const tab = await b.open('/search?ms=0');
-  const { targetInfos } = await b.chrome.cdp('Target.getTargets');
-  const worker = targetInfos.find(
-    (t) => t.type === 'service_worker' && t.url.includes(b.chrome.extensionId),
-  );
-  const { sessionId } = await b.chrome.cdp('Target.attachToTarget', {
-    targetId: worker.targetId,
-    flatten: true,
-  });
-  const inWorker = async (expression) =>
-    (await b.chrome.cdp('Runtime.evaluate', { expression, returnByValue: true }, sessionId)).result
-      .value;
-  await inWorker(`globalThis.bodyReads = 0; globalThis.realSend = chrome.debugger.sendCommand;
-    chrome.debugger.sendCommand = (...args) => {
-      if (args[1] === 'Network.getResponseBody') bodyReads += 1;
-      return realSend.apply(chrome.debugger, args);
-    }; 0`);
-  try {
-    const code =
-      "for (let i = 0; i < 5; i++) await page.waitForResponse('/api/search', () => page.click('#go'))";
-    await b.mcp.run(code, { tab });
-    assert.equal(await inWorker('bodyReads'), 5);
-  } finally {
-    await inWorker('chrome.debugger.sendCommand = realSend; 0');
-  }
+  const count = await countCalls(b.chrome);
+  const go = "page.waitForResponse('/api/search', () => page.click('#go'))";
+  const one = await count(() => b.mcp.run(`for (let i = 0; i < 5; i++) await ${go}`, { tab }));
+  assert.equal(one.counts['Network.getResponseBody'], 5, 'a finished wait goes on reading');
+  assert.equal(one.counts['Network.enable'], 1);
+  const both = `const waits = [page.waitForResponse('/api/search'), page.waitForResponse(/search/)];
+    await page.fill('#q', 'same'); await page.click('#go');
+    return (await Promise.all(waits)).map((r) => r.json().q)`;
+  const two = await count(() => b.mcp.run(both, { tab }));
+  assert.deepEqual(two.value, ['same', 'same']);
+  assert.equal(two.counts['Network.getResponseBody'], 1);
 });
 
 test('a predicate chooses among several responses', async () => {

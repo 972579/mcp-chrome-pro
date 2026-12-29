@@ -629,6 +629,23 @@ function labels(): FrameLabels {
   return result;
 }
 
+/**
+ * Get the token of an iframe element, see the operation `frame`.
+ * @param arg Selector of the element, the token for one that has none yet, and whether to pass the
+ *   token on to the document in it.
+ * @returns The token the element has now; throws when it is not an iframe.
+ */
+function frameTokenOf({ selector, token, send, strict }: EngineOps['frame']): string {
+  const element = queryOne(selector, strict);
+  if (!(element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement)) {
+    throw new Error(`frameLocator needs an iframe, got ${injected!.previewNode(element)}`);
+  }
+  const known = elementTokens.get(element) ?? token;
+  elementTokens.set(element, known);
+  if (send) element.contentWindow?.postMessage({ [TOKEN_KEY]: known }, '*');
+  return known;
+}
+
 const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   target({ selector, states, strict, position, force, watch }) {
     const element = queryOne(selector, strict);
@@ -740,15 +757,15 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
       preview: injected!.previewNode(element),
     };
   },
-  frame({ selector, token, send, strict }) {
-    const element = queryOne(selector, strict);
-    if (!(element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement)) {
-      throw new Error(`frameLocator needs an iframe, got ${injected!.previewNode(element)}`);
-    }
-    const known = elementTokens.get(element) ?? token;
-    elementTokens.set(element, known);
-    if (send) element.contentWindow?.postMessage({ [TOKEN_KEY]: known }, '*');
-    return known;
+  frame: frameTokenOf,
+  frameTokens({ requests, send }) {
+    return requests.map((request) => {
+      try {
+        return frameTokenOf({ ...request, send });
+      } catch {
+        return null;
+      }
+    });
   },
   frameToken({ expected, waitMs = 0 }) {
     if (receivedToken && expected.includes(receivedToken)) return receivedToken;

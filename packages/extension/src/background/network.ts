@@ -1,10 +1,10 @@
 /** Recording of a page's network requests. */
-import { listen, send } from './debugger';
+import { listen } from './debugger';
 import { ToolError } from './errors';
 import { isPrivateUrl } from './private-pages';
 import { Recordings, type RecordingRun } from './recordings';
 import { redactBody, redactHeaders, redactUrl } from './redact';
-import { watchTraffic } from './traffic';
+import { readBody, watchTraffic } from './traffic';
 
 export interface NetworkOptions {
   /** Regular expression for addresses. */
@@ -105,12 +105,7 @@ export async function startNetwork(
       record.bytes = params.encodedDataLength;
       if (!BODY_TYPES.includes(record.type)) return;
       // Read at once: the browser drops bodies when the page navigates.
-      const body = send(
-        tabId,
-        'Network.getResponseBody',
-        { requestId: params.requestId },
-        sessionId,
-      )
+      const body = readBody(tabId, params.requestId, sessionId)
         .then((result) => {
           record.body = result.base64Encoded
             ? `[${result.body.length} base64 characters]`

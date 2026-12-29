@@ -249,7 +249,7 @@ interface Trial {
   lost: { steps: Step[]; wanted: WantedStyle[] };
 }
 
-/** By session, then by tab and frame. */
+/** By session, then by tab and iframe. */
 const trials = new Map<string, Map<string, Trial>>();
 /** Number of the last step of each session. */
 const lastSteps = new Map<string, number>();
@@ -265,7 +265,30 @@ const reasonOf = (session: string) => `styles of ${session}`;
 const trialsIn = (session: string, tabId: number): Trial[] =>
   [...(trials.get(session)?.values() ?? [])]
     .filter((trial) => trial.tabId === tabId)
-    .sort((a, b) => a.frameId - b.frameId);
+    .sort((a, b) => Number(!!a.frame) - Number(!!b.frame));
+
+/** Time for an iframe to be there again after its page was loaded anew. */
+const FRAME_MS = 2000;
+
+/**
+ * Find the document of a trial. An iframe is another one for Chrome when its page was loaded again,
+ * although it is the same for everybody else.
+ * @param ctx Tab, timeout and abort signal.
+ * @param trial Where styles were tried out; learns where the iframe is now.
+ * @returns Chrome frame id. That of before when the iframe is not there; it does not answer then.
+ */
+async function locate(ctx: OperationContext, trial: Trial): Promise<number> {
+  if (!trial.frame) return trial.frameId;
+  const arg = { selector: documentOf(trial.frame), state: 'attached' } as const;
+  const timeoutMs = Math.min(ctx.timeoutMs, FRAME_MS);
+  try {
+    const { target } = await runEngine({ ...ctx, timeoutMs }, 'waitFor', arg, 'the iframe');
+    trial.frameId = target.frameId;
+  } catch {
+    ctx.signal?.throwIfAborted();
+  }
+  return trial.frameId;
+}
 
 /** Forget what has no steps any more, and with it that the tab is worked on. */
 function tidy(session: string, tabId: number): void {
@@ -330,11 +353,11 @@ export async function previewStyles(
   }
   const own = trials.get(session) ?? new Map<string, Trial>();
   trials.set(session, own);
-  const key = `${ctx.tabId}:${frameId}`;
+  const key = `${ctx.tabId}:${frame ?? ''}`;
   const empty = { steps: [], wanted: [], lost: { steps: [], wanted: [] } };
   const trial: Trial = own.get(key) ?? { tabId: ctx.tabId, frameId, ...empty };
   own.set(key, trial);
-  trial.frame = frame;
+  Object.assign(trial, { frameId, frame });
   if (value.isFirst) moveToLost(trial);
   trial.steps.push({ id, css });
   trial.wanted = value.wanted;
@@ -409,9 +432,10 @@ export async function resetPreview(
   const ended: string[] = [];
   for (const trial of trialsIn(session, ctx.tabId)) {
     if (frame && trial.frame !== frame) continue;
-    const { frameId, lost } = trial;
+    const { lost } = trial;
     const isEnding = (step: Step) => id === undefined || step.id === id;
     if (trial.steps.some(isEnding)) {
+      const frameId = await locate(ctx, trial);
       const asking = callEngine(ctx.tabId, frameId, 'previewReset', { owner: session, id });
       const reply = await waiting(ctx, 'the page to answer', asking);
       if (reply.s === 'ok') trial.wanted = (reply.v as { wanted: WantedStyle[] }).wanted;
@@ -459,7 +483,8 @@ export async function exportPreviews(
   const parts: string[] = [];
   for (const trial of trialsIn(session, ctx.tabId)) {
     if (frame && trial.frame !== frame) continue;
-    const { frameId, lost } = trial;
+    const { lost } = trial;
+    const frameId = await locate(ctx, trial);
     const token = crypto.randomUUID();
     const steps = [...lost.steps, ...trial.steps];
     const arg = { owner: session, steps, token };
@@ -549,7 +574,8 @@ export async function verifyPreviews(ctx: OperationContext, session: string): Pr
   const missing: string[] = [];
   const unchecked: string[] = [];
   for (const trial of all) {
-    const { frameId, lost } = trial;
+    const { lost } = trial;
+    const frameId = await locate(ctx, trial);
     const wanted = combined(lost.wanted, trial.wanted);
     const token = crypto.randomUUID();
     const arg = { owner: session, wanted, token };

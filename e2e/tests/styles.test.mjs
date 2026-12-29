@@ -183,6 +183,10 @@ test('previews take all selectors that the browser takes', async () => {
   // Rules in others: only the buttons in the bar.
   const nested = '.bar { &:hover { gap: 1px } .btn { outline-width: 7px } }';
   assert.deepEqual(await preview(nested), [3, 1]);
+  // Only the `&` that is not a character stands for the rule around.
+  await b.mcp.run("await page.evaluate(() => b1.setAttribute('title', 'A&B'))", { tab });
+  for (const inner of ['& [title="A&B"]', '[title="A&B"]', '& [title=A\\&B]'])
+    assert.deepEqual(await preview(`.bar { ${inner} { outline-width: 7px } }`), [2, 1], inner);
 });
 
 test('previews work where the page forbids other styles, and mistakes are explained', async () => {

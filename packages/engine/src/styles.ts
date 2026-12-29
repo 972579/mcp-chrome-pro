@@ -148,10 +148,14 @@ export function selectorOf(rule: CSSStyleRule): string {
   while (around && !(around instanceof CSSStyleRule)) around = around.parentRule;
   if (!around) return rule.selectorText;
   const place = `:is(${selectorOf(around)})`;
-  const { selectorText } = rule;
-  return selectorText.includes('&')
-    ? selectorText.replaceAll('&', place)
-    : `${place} ${selectorText}`;
+  let isPlaced = false;
+  // An `&` in a string, such as the value of an attribute, or behind a backslash is a character.
+  const selector = rule.selectorText.replace(/"(?:\\.|[^"])*"|\\.|&/g, (part) => {
+    if (part !== '&') return part;
+    isPlaced = true;
+    return place;
+  });
+  return isPlaced ? selector : `${place} ${selector}`;
 }
 
 /** Parts of a selector that matter for `inAnyState`; everything else is a part of one character. */

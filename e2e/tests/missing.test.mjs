@@ -25,6 +25,8 @@ const b = useBrowser(12416, {
   },
   '/buttons': `<title>Buttons</title><button id=save-draft>保存草稿</button><button>提交审核</button><input placeholder="客户名称"><a href="#">导出报表</a><div style="display:none"><button>保存草稿2</button></div>`,
   '/slow-data': `<title>Slow data</title><p>loading</p><script>fetch('/api/search?ms=2800').then(r=>r.json()).then(()=>document.body.insertAdjacentHTML('beforeend','<button onclick="this.textContent=\\'done\\'">Late button</button>'))</script>`,
+  '/dialog': `<title>Dialog</title><nav>${Array.from({ length: 40 }, (_, i) => `<a href="#">查询 ${i}</a>`).join('')}</nav><button>查询</button>
+    <div role=dialog aria-label="选择仓库" id=pick><input placeholder="仓库名"><button aria-label="Icon: Search">🔍</button><button>重置</button></div>`,
   '/framed': '<title>Framed</title><h1>Outer</h1><iframe src="/buttons"></iframe>',
 });
 const go = (code, path) => b.open(path).then((tab) => b.mcp.run(code, { tab }));
@@ -53,6 +55,21 @@ test('a missing element fails early on an idle page and similar ones are listed'
       )
     ).text,
     /timed out after 100ms, no element matches/,
+  );
+});
+
+test('the hint stays in the part of the page that was meant', async () => {
+  const { text } = await fail(
+    "await page.fill('[placeholder]', 'A'); await page.getByRole('dialog', { name: '选择仓库' }).getByRole('button', { name: '查询' }).click()",
+    '/dialog',
+  );
+  assert.match(text, /What is in div#pick instead:\n/);
+  assert.match(text, /getByRole\('button', \{ name: 'Icon: Search' \}\)/);
+  assert.match(text, /getByRole\('button', \{ name: '重置' \}\)/);
+  assert.doesNotMatch(text, /查询 \d/);
+  assert.match(
+    text,
+    /\nDone before the error, so do not simply repeat it: fill "\[placeholder\]"\n/,
   );
 });
 

@@ -42,6 +42,42 @@ const CANCELLED = 'The call was cancelled.';
 /** Fixed waiting above which the result suggests a faster way. */
 const SLEEP_HINT_MS = 1000;
 
+/** Beginnings that scripts share from this length on are worth a hint. */
+const REPEAT_HINT_CHARS = 400;
+/** Scripts of a session that new ones are compared with. */
+const REMEMBERED_SCRIPTS = 10;
+
+/** Latest scripts by session; undefined once the session has had the hint. */
+const scripts = new Map<string, string[] | undefined>();
+
+/**
+ * Compare a script with the earlier ones of its session, and remember it.
+ * @param session MCP session id.
+ * @param code The script.
+ * @returns The length of the longest beginning they share, once per session and only when it is
+ *   worth a hint.
+ */
+export function noteRepeats(session: string, code: string): number | undefined {
+  if (scripts.has(session) && !scripts.get(session)) return undefined;
+  const earlier = scripts.get(session) ?? [];
+  const shared = (other: string) => {
+    let length = 0;
+    while (length < code.length && code[length] === other[length]) length += 1;
+    return length;
+  };
+  const longest = Math.max(0, ...earlier.map(shared));
+  const isWorthIt = longest >= REPEAT_HINT_CHARS;
+  scripts.set(session, isWorthIt ? undefined : [...earlier, code].slice(-REMEMBERED_SCRIPTS));
+  return isWorthIt ? longest : undefined;
+}
+
+/**
+ * Hint at a way to shorter scripts.
+ * @param length Number of repeated characters.
+ */
+const repeatHint = (length: number) =>
+  `Note: the first ${length} characters of this script are those of an earlier one. \`state\` keeps functions, too: state.read = async (page) => …, then await state.read(page) in later runs.`;
+
 /** Messages to the sandbox. */
 export type ToSandbox =
   | { type: 'run'; session: string; runId: number; code: string; page: PageInfo }
@@ -83,6 +119,8 @@ interface ActiveRun extends Run {
   steps: Steps;
   /** When the script reaches its time limit; undefined until it starts. */
   endsBy?: number;
+  /** Number of characters at the start that an earlier script had as well, if that is worth a hint. */
+  repeats?: number;
   finish: (result: Outcome) => void;
   /** Break the run off, wherever it is, without waiting for its worker. */
   stop: (reason: string) => void;
@@ -188,7 +226,16 @@ async function answer(
   const reply = (rest: { value?: unknown; error?: string; url?: string }) =>
     connection.postMessage({ type: 'reply', session, id, ...rest } satisfies ToSandbox);
   const step = run.steps.begin(method, args);
-  const work = perform(run, message, step).finally(() => run.steps.end(step));
+  const work = perform(run, message, step).then(
+    (value) => {
+      run.steps.end(step, true);
+      return value;
+    },
+    (error: unknown) => {
+      run.steps.end(step);
+      throw error;
+    },
+  );
   const ended: Promise<boolean> = work.then(
     () => run.calls.delete(ended),
     () => run.calls.delete(ended),
@@ -345,6 +392,7 @@ async function execute(
     calls: new Set(),
     steps: new Steps(timings),
     slept: 0,
+    repeats: noteRepeats(session, code),
     seen: new Map(),
     resized: new Set(),
     defer: (cleanup) => void deferred.push(cleanup),
@@ -471,12 +519,15 @@ async function format(
   const head = [
     tab ? `[tab ${tabId}] ${tab.title} ${tab.url}` : `[tab ${tabId}] closed`,
     ...run.notes,
+    ...(run.repeats ? [repeatHint(run.repeats)] : []),
     ...(run.slept >= SLEEP_HINT_MS
       ? [
           `Note: ${run.slept / 1000}s went into waitForTimeout. page.waitForResponse() and locator.waitFor() return as soon as the result is there.`,
         ]
       : []),
   ];
+  const done = error !== undefined && run.steps.describeFinished();
+  if (done) head.push(done);
   const text = fitOutput({ head, logs: run.logs, error, output, outputLength });
   return { content: [{ type: 'text', text }, ...run.images], isError: error !== undefined };
 }
@@ -488,6 +539,7 @@ async function format(
 export async function closeSandbox(session: string): Promise<void> {
   sessionEnds.get(session)?.abort(new ToolError(CLIENT_GONE));
   sessionEnds.delete(session);
+  scripts.delete(session);
   activeRuns.get(session)?.stop(CLIENT_GONE);
   if (port) (await port).postMessage({ type: 'kill', session } satisfies ToSandbox);
 }

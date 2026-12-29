@@ -317,19 +317,36 @@ describe('snapshot differences', () => {
     expect(diffSnapshots(lines(), lines().replace(/text/g, 'other'))).toBeUndefined());
   it('refer to the last snapshot of the same page, session and options', () => {
     vi.useFakeTimers();
-    const take = (session: string, url: string, text: string, options = '', complete = true) =>
-      shortenRepeated(session, { id: 1, url }, options, text, complete);
+    const take = (session: string, url: string, whole: string, options = '', text = whole) =>
+      shortenRepeated(session, { id: 1, url }, options, { text, whole });
     expect(take('a', '/x', lines())).toBe(lines());
     expect(take('b', '/x', lines())).toBe(lines());
     expect(take('a', '/x', lines())).toContain('Nothing changed');
     expect(take('a', '/x', lines({ 1: 'z' }))).toContain('+     - text z');
     expect(take('a', '/y', lines())).toBe(lines());
     expect(take('a', '/y', lines(), 'form')).toBe(lines());
-    expect(take('a', '/y', 'cut', 'form', false)).toBe('cut');
-    expect(take('a', '/y', lines(), 'form')).toBe(lines());
+    // A search in between changes nothing.
+    expect(shortenRepeated('a', { id: 1, url: '/y' }, 'form', { text: 'found' })).toBe('found');
+    expect(take('a', '/y', lines(), 'form')).toContain('Nothing changed');
     vi.advanceTimersByTime(FORGET_MS + 1);
     expect(take('a', '/y', lines(), 'form')).toBe(lines());
   });
+});
+
+it('compares pages as a whole that are too long to be shown', () => {
+  const page = (last: string) =>
+    [...Array.from({ length: 900 }, (_, i) => `- row "r${i}"`), `- text: ${last}`].join('\n');
+  const take = (whole: string) =>
+    shortenRepeated('long', { id: 7, url: '/z' }, '', { text: whole.slice(0, 2000), whole });
+  expect(take(page('one'))).toHaveLength(2000);
+  const second = take(page('two'));
+  expect(second).toMatch(/longer than what is shown; use search for the rest\.\n/);
+  expect(second).toMatch(/- - text: one\n\+ - text: two$/);
+  expect(take(page('two'))).toMatch(/^Nothing changed .*longer than what is shown/);
+  // Asking for more shows more.
+  const [url, whole] = ['/z', page('two')];
+  const more = { text: whole.slice(0, 5000), whole };
+  expect(shortenRepeated('long', { id: 7, url }, '', more)).toBe(more.text);
 });
 
 describe('snapshot text', () => {

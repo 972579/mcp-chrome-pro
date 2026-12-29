@@ -106,6 +106,14 @@ export interface LayoutInfo {
   layout: string[];
 }
 
+/** Elements that a selector may have meant. */
+export interface Suggestions {
+  /** The part of the page they are in, when the selector led there. */
+  inside?: string;
+  /** Locators in JavaScript syntax. */
+  locators: string[];
+}
+
 /** Something that looks wrong on a page. */
 export interface LayoutProblem {
   problem: 'overflow' | 'covered' | 'cut text' | 'distorted image';
@@ -204,7 +212,7 @@ export interface EngineOps {
    * element for that, also at texts that only a stylesheet adds.
    */
   snapshot: { selector?: string; depth?: number; search?: string; exact?: boolean };
-  /** Locators of visible elements that resemble what a selector was looking for. */
+  /** Visible elements that resemble what a selector was looking for, as `Suggestions`. */
   suggest: { selector: string };
   /** Size and layout of an element, as `LayoutInfo`. */
   layout: { selector: string; strict?: boolean };

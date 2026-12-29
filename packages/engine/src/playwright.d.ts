@@ -13,9 +13,11 @@ declare module '@playwright-injected' {
     | 'unchecked'
     | 'indeterminate';
   export interface ParsedSelector {
-    parts: unknown[];
+    parts: { name: string; source: string }[];
   }
   export class InjectedScript {
+    /** Elements of the last snapshot by ref; this is where refs are looked up. */
+    _lastAriaSnapshotForQuery?: { info: Map<string, { element: Element }> };
     constructor(window: Window, options: Record<string, unknown>);
     parseSelector(selector: string): ParsedSelector;
     querySelectorAll(selector: ParsedSelector, root: Node): Element[];

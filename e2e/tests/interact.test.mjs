@@ -258,7 +258,7 @@ test('snapshots shorten long lists, are limited and searchable', async () => {
   const tab = await b.open('/big');
   const full = await b.mcp.call('snapshot', { tab });
   assert.match(full.text, /… 585 more generic items/);
-  const short = await b.mcp.call('snapshot', { tab, maxChars: 500 });
+  const short = await b.mcp.call('snapshot', { tab, maxChars: 500, full: true });
   assert.ok(short.text.length < 800);
   assert.match(short.text, /more characters/);
   const found = await b.mcp.call('snapshot', { tab, search: 'Buy 599' });

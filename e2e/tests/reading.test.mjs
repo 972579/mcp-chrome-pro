@@ -103,8 +103,21 @@ test('a repeated snapshot shows only what changed', async () => {
   assert.match(await b.mcp.run('return await page.snapshot()', { tab }), /Item 5"/);
 });
 
+test('refs stay valid after a search and after a look at a part of the page', async () => {
+  const tab = await b.open('/rows?refs');
+  const { text } = await b.mcp.call('snapshot', { tab, full: true });
+  const [, ref] = /button "Edit 303" \[ref=(\w+)\]/.exec(text);
+  const read = () => b.mcp.run(`return await page.locator('${ref}').textContent()`, { tab });
+  await b.mcp.call('snapshot', { tab, search: 'Row 850' });
+  assert.equal(await read(), 'Edit 303');
+  await b.mcp.call('snapshot', { tab, selector: '#far' });
+  assert.equal(await read(), 'Edit 303');
+  await b.mcp.run("await page.evaluate(() => document.querySelector('table').remove())", { tab });
+  await assert.rejects(read(), /this ref is gone from the page/);
+});
+
 test('long lists are shortened in the page, and a search still finds everything in them', async () => {
-  const tab = await b.open('/rows');
+  const tab = await b.open('/rows?long');
   const read = async (search) =>
     (await b.mcp.call('snapshot', { tab, full: true, search })).text.split('\n');
   const lines = await read();

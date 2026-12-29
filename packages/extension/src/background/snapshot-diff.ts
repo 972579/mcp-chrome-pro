@@ -6,6 +6,8 @@ interface Shown {
   /** Options the snapshot was taken with; others make it incomparable. */
   options: string;
   text: string;
+  /** How many characters of it were shown before it was cut; Infinity for all. */
+  seen: number;
   at: number;
 }
 
@@ -107,35 +109,43 @@ export function diffSnapshots(before: string, after: string): string | undefined
 
 /**
  * Shorten a snapshot to what changed since the session's last one of the same page, and remember it
- * for the next time.
+ * for the next time. Pages that are too long to be shown as a whole are compared as a whole, too.
  * @param session MCP session id.
  * @param tab Tab id and address.
  * @param options Options of the snapshot, as text.
- * @param text The snapshot.
- * @param complete Whether nothing was cut off. Cut snapshots are neither compared nor remembered,
- *   because lines that moved past the end would look removed.
+ * @param snapshot `text` as it would be shown, and `whole`, all of it. Without `whole` it is the
+ *   result of a search, which is neither compared nor remembered.
  * @returns The difference with an explanation, or the snapshot itself.
  */
 export function shortenRepeated(
   session: string,
   tab: { id: number; url: string },
   options: string,
-  text: string,
-  complete: boolean,
+  { text, whole }: { text: string; whole?: string },
 ): string {
+  if (whole === undefined) return text;
   const key = `${session} ${tab.id}`;
   const last = shown.get(key);
-  if (complete) shown.set(key, { url: tab.url, options, text, at: Date.now() });
-  else shown.delete(key);
-  if (!complete || !last || last.url !== tab.url || last.options !== options) return text;
+  const seen = text === whole ? Infinity : text.length;
+  const entry = { url: tab.url, options, text: whole, seen, at: Date.now() };
+  shown.set(key, entry);
+  if (!last || last.url !== tab.url || last.options !== options) return text;
   if (Date.now() - last.at > FORGET_MS) return text;
-  const difference = diffSnapshots(last.text, text);
-  if (difference === undefined) return text;
+  // Whoever asks for more than before wants to see what was cut off.
+  if (seen > last.seen) return text;
+  entry.seen = last.seen;
+  const difference = diffSnapshots(last.text, whole);
+  // Of a long page more may have changed than is shown of it.
+  if (difference === undefined || difference.length > text.length * WORTH_IT) return text;
   const seconds = Math.round((Date.now() - last.at) / 1000);
   const rest = 'full: true shows everything';
+  const cut =
+    last.seen === Infinity
+      ? ''
+      : ' The page is longer than what is shown; use search for the rest.';
   return difference
-    ? `Only what changed since your snapshot ${seconds}s ago (+ added, - removed); other refs stay valid, ${rest}:\n${difference}`
-    : `Nothing changed since your snapshot ${seconds}s ago; its refs stay valid, ${rest}.`;
+    ? `Only what changed since your snapshot ${seconds}s ago (+ added, - removed); other refs stay valid, ${rest}.${cut}\n${difference}`
+    : `Nothing changed since your snapshot ${seconds}s ago; its refs stay valid, ${rest}.${cut}`;
 }
 
 /**

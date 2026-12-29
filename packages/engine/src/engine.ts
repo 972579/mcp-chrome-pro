@@ -9,8 +9,8 @@
 import { InjectedScript, type ElementState } from '@playwright-injected';
 import { findContent, toMarkdown } from './markdown';
 import { findProblems } from './problems';
-import { skipOutside, skipRepeated, skipUnmatched } from './skip';
-import { addPreview, holdStill, layoutOf, listPreviews, resetPreviews } from './styles';
+import { skipOutside, skipRepeated, skipUnmatched, type Skip } from './skip';
+import { addPreview, holdStill, layoutOf, listPreviews, nameOf, resetPreviews } from './styles';
 import type {
   ActionState,
   EngineOp,
@@ -21,6 +21,7 @@ import type {
   Landing,
   Point,
   ReadKind,
+  Suggestions,
 } from './protocol';
 
 /** Raised when an operation should be retried later. */
@@ -509,14 +510,69 @@ function similarity(wanted: string, text: string): number {
   return wanted.length > 1 ? hits / (wanted.length - 1) : 0;
 }
 
+/** A part of the page with no more controls than this is listed as a whole. */
+const FEW_CONTROLS = 25;
+/** Most controls that are listed. */
+const MAX_LISTED = 15;
+
 /**
- * Find visible elements that resemble what a selector describes.
+ * Find out where a selector stops matching.
  * @param selector Playwright selector that matched nothing.
- * @returns Up to four locators in JavaScript syntax, best first.
+ * @returns The single element that its first steps lead to, if there is one, and the steps after it.
  */
-function suggest(selector: string): string[] {
-  const { asLocator, getAriaRole, getElementAccessibleNameText, isElementVisible } =
-    injected!.utils;
+function splitAtMissing(selector: string): { scope?: Element; rest: string } {
+  const { parts } = injected!.parseSelector(selector);
+  const text = (from: number) =>
+    parts
+      .slice(from)
+      .map(({ name, source }) => `${name}=${source}`)
+      .join(' >> ');
+  for (let count = parts.length - 1; count > 0; count -= 1) {
+    const found = injected!.querySelectorAll({ parts: parts.slice(0, count) }, document);
+    if (found.length === 1) return { scope: found[0], rest: text(count) };
+    // The steps after several matches could mean any of them.
+    if (found.length) break;
+  }
+  return { rest: selector };
+}
+
+/**
+ * Find visible elements that resemble what a selector describes. When its first steps lead to a part
+ * of the page, such as a dialog, only that part counts, and only the steps after it.
+ * @param selector Playwright selector that matched nothing.
+ * @returns Up to four locators in JavaScript syntax, best first. Of a part with few controls it has
+ *   all of them, because what was meant is likely to be among them.
+ */
+function suggest(selector: string): Suggestions {
+  const { scope, rest } = splitAtMissing(selector);
+  const locator = (element: Element) =>
+    injected!.utils.asLocator('javascript', injected!.generateSelectorSimple(element));
+  if (scope) {
+    const controls = [...scope.querySelectorAll(SUGGESTABLE)].filter((element) =>
+      injected!.utils.isElementVisible(element),
+    );
+    const ranked = rank(rest, controls);
+    if (controls.length && controls.length <= FEW_CONTROLS) {
+      const others = controls.filter((element) => !ranked.includes(element));
+      const locators = [...ranked, ...others].map(locator);
+      return { inside: nameOf(scope), locators: [...new Set(locators)].slice(0, MAX_LISTED) };
+    }
+    if (ranked.length)
+      return { inside: nameOf(scope), locators: [...new Set(ranked.map(locator))].slice(0, 4) };
+  }
+  const all = [...document.querySelectorAll(SUGGESTABLE)].slice(0, MAX_SUGGESTION_CANDIDATES);
+  const ranked = rank(selector, all.filter(injected!.utils.isElementVisible));
+  return { locators: [...new Set(ranked.map(locator))].slice(0, 4) };
+}
+
+/**
+ * Sort elements by how much they resemble what a selector describes.
+ * @param selector Selector, or the part of it that matters.
+ * @param candidates Visible elements.
+ * @returns Those that resemble it, best first.
+ */
+function rank(selector: string, candidates: Element[]): Element[] {
+  const { getAriaRole, getElementAccessibleNameText } = injected!.utils;
   const quoted = [...selector.matchAll(/"((?:[^"\\]|\\.)+)"|'([^']+)'/g)].map((m) => m[1] ?? m[2]);
   const phrases = quoted.map((phrase) => phrase.toLowerCase().trim()).filter(Boolean);
   const bare = selector
@@ -525,14 +581,10 @@ function suggest(selector: string): string[] {
   const words = (bare.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter(
     (word) => !COMMON_WORDS.has(word),
   );
-  const role = /internal:role=(\w+)/.exec(selector)?.[1];
-  const found: { locator: string; score: number }[] = [];
-  const candidates = [...document.querySelectorAll(SUGGESTABLE)].slice(
-    0,
-    MAX_SUGGESTION_CANDIDATES,
-  );
+  // The last one is that of the element itself.
+  const role = [...selector.matchAll(/internal:role=(\w+)/g)].at(-1)?.[1];
+  const found: { element: Element; score: number }[] = [];
   for (const element of candidates) {
-    if (!isElementVisible(element)) continue;
     const name = getElementAccessibleNameText(element, false).toLowerCase().trim();
     const hint = (element.getAttribute('placeholder') ?? '').toLowerCase();
     const code = `${element.id} ${element.getAttribute('class') ?? ''} ${element.getAttribute('name') ?? ''}`;
@@ -544,13 +596,9 @@ function suggest(selector: string): string[] {
     if (role && getAriaRole(element) === role) score += 0.5;
     // Long texts contain many pairs by chance.
     if (name.length > 80) score -= 0.5;
-    found.push({
-      score,
-      locator: asLocator('javascript', injected!.generateSelectorSimple(element)),
-    });
+    found.push({ score, element });
   }
-  found.sort((a, b) => b.score - a.score);
-  return [...new Set(found.map((item) => item.locator))].slice(0, 4);
+  return found.sort((a, b) => b.score - a.score).map(({ element }) => element);
 }
 
 /** Assertions that hold for a selector without a match, as `not` and expression. */
@@ -595,13 +643,30 @@ const CONTROL_ROLES = new Set(
 );
 
 /**
+ * Take a snapshot. Refs of earlier ones stay valid as long as their elements are on the page, also
+ * when this one shows only a part of it or what was searched.
+ * @param root Element to start from.
+ * @param skip Says what to leave out.
+ * @param depth Levels to show; all without it.
+ * @returns The snapshot as text.
+ */
+function takeAria(root: Element, skip: Skip, depth?: number): string {
+  const earlier = injected!._lastAriaSnapshotForQuery?.info;
+  const text = injected!.ariaSnapshot(root, { mode: 'ai', depth, skip });
+  const info = injected!._lastAriaSnapshotForQuery!.info;
+  for (const [ref, entry] of earlier ?? [])
+    if (!info.has(ref) && entry.element.isConnected) info.set(ref, entry);
+  return text;
+}
+
+/**
  * Take a snapshot and find the controls that the user can see now.
  * @returns Boxes of the controls and of the iframes in the viewport.
  */
 function labels(): FrameLabels {
   const { getAriaRole, getElementAccessibleNameText } = injected!.utils;
   const root = document.body ?? document.documentElement;
-  const text = injected!.ariaSnapshot(root, { mode: 'ai', skip: skipOutside() });
+  const text = takeAria(root, skipOutside());
   const result: FrameLabels = { boxes: [], frames: [] };
   const labelled = new Set<Element>();
   for (const line of text.split('\n')) {
@@ -754,7 +819,7 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   snapshot({ selector, depth, search, exact }) {
     const root = selector ? queryOne(selector) : (document.body ?? document.documentElement);
     const skip = search === undefined ? skipRepeated() : skipUnmatched(search, exact);
-    return injected!.ariaSnapshot(root, { mode: 'ai', depth, skip });
+    return takeAria(root, skip, depth);
   },
   suggest({ selector }) {
     return suggest(selector);

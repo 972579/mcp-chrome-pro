@@ -57,11 +57,11 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     refusePrivateUrl(tab.url);
     const step = new Step('snapshot', timings);
     const ctx = { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS, signal, step };
-    const { text, complete } = await takeSnapshot(ctx, args);
+    const snapshot = await takeSnapshot(ctx, args);
     const place = { id: tab.id, url: tab.url ?? '' };
     // The full text is remembered, too, so the next snapshot can be compared with it.
-    const shorter = shortenRepeated(session, place, args.selector ?? '', text, complete);
-    return textResult(`${heading(tab, note)}\n${args.full ? text : shorter}`);
+    const shorter = shortenRepeated(session, place, args.selector ?? '', snapshot);
+    return textResult(`${heading(tab, note)}\n${args.full ? snapshot.text : shorter}`);
   },
 
   async screenshot({ session, signal, timings }, args) {

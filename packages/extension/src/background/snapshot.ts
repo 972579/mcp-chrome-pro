@@ -242,12 +242,13 @@ async function expandFrames(
  * Read a page, or part of it, as an accessibility tree with refs.
  * @param ctx Tab, timeout and abort signal.
  * @param options Root selector, line filter and size limit.
- * @returns Snapshot text, and whether it is all there is rather than an excerpt.
+ * @returns Snapshot text, and the same before it was cut. Without `whole` it is the result of a
+ *   search, which cannot be compared with other snapshots.
  */
 export async function takeSnapshot(
   ctx: OperationContext,
   options: SnapshotOptions = {},
-): Promise<{ text: string; complete: boolean }> {
+): Promise<{ text: string; whole?: string }> {
   // The first one is that of the page. Pages built from parts may have more in their shadow DOM.
   const selector = options.selector ?? 'body >> nth=0';
   const read = async (what: EngineOps['snapshot']): Promise<string> => {
@@ -262,12 +263,11 @@ export async function takeSnapshot(
   // The engine left out what it was sure not to match. Before saying that there is nothing, look
   // at everything.
   if (search && !text) text = await read({ search, exact: true });
-  if (options.search && !text)
-    return { text: `Nothing on the page matches /${options.search}/i.`, complete: false };
+  if (options.search && !text) return { text: `Nothing on the page matches /${options.search}/i.` };
   const limited = limitSnapshot(text, options.maxChars ?? DEFAULT_MAX_CHARS);
   return {
     text: limited || '(the page is empty)',
-    complete: limited === text && !options.search,
+    whole: options.search ? undefined : text,
   };
 }
 

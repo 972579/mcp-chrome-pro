@@ -1,5 +1,5 @@
 /** Calls into the in-page engine, and the mapping from selectors to page frames. */
-import type { EngineOp, EngineOps, EngineReply, Point } from '@mcp-chrome-pro/engine';
+import type { EngineOp, EngineOps, EngineReply, Point, Suggestions } from '@mcp-chrome-pro/engine';
 import { splitSelectorByFrame, stringifySelector } from '@mcp-chrome-pro/engine/locators';
 import { poll, sleep, within, type Attempt } from './clock';
 import { messageOf, ToolError } from './errors';
@@ -523,15 +523,17 @@ async function explainMissing(tabId: number, selector: string): Promise<string> 
           return reply?.s === 'ok' && reply.v ? frame : undefined;
         }),
     );
-    const inside = matches.find((frame) => frame !== undefined);
-    if (inside) {
-      const path = new URL(inside.url).pathname;
+    const holder = matches.find((frame) => frame !== undefined);
+    if (holder) {
+      const path = new URL(holder.url).pathname;
       const iframe = path.length > 1 ? `iframe[src*="${path}"]` : 'iframe';
       return `\nIt exists inside an iframe: page.frameLocator('${iframe}').locator(…)`;
     }
     const reply = await callEngine(tabId, 0, 'suggest', { selector });
-    const similar = reply.s === 'ok' ? (reply.v as string[]) : [];
-    return similar.length ? `\nSimilar elements:\n${similar.map((s) => `  ${s}`).join('\n')}` : '';
+    if (reply.s !== 'ok') return '';
+    const { inside, locators } = reply.v as Suggestions;
+    const head = inside ? `What is in ${inside} instead` : 'Similar elements';
+    return locators.length ? `\n${head}:\n${locators.map((s) => `  ${s}`).join('\n')}` : '';
   } catch {
     // The original error matters more than the hint.
     return '';

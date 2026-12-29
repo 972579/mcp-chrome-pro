@@ -5,6 +5,8 @@ Search, wait for the data, read: await page.getByLabel('Order').fill('42'); cons
 All pages of a list: const rows = []; for (;;) { rows.push(...await page.locator('tbody tr').allInnerTexts()); const next = page.getByRole('button', {name: 'Next'}); if (!await next.isEnabled()) break; const first = await page.locator('tbody tr').first().textContent(); await next.click(); await expect(page.locator('tbody tr').first()).not.toHaveText(first); } return rows;
 Several pages at the same time: return await Promise.all(urls.map(async (url) => { const tab = await tabs.open(url, {newTab: true}); try { return await tab.locator('h1').innerText(); } finally { await tab.close(); } })); Steps on different tabs run in parallel, about 8 tabs at a time are fine; steps on one tab need await.
 A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .catch(() => null) for one that may be left out. Do not repeat a step that saves or sends something without looking at the page first.`,
+  state:
+    'state keeps values and functions between the runs of this connection: state.rows = async (page, table) => page.locator(table + " tr").allInnerTexts(); in a later run: return await state.rows(page, "#orders"). Give functions the page as an argument, because each run has its own. state is lost when a script had to be terminated, which the error says, and when the client disconnects.',
   locator:
     'page.locator(sel): CSS (pierces open shadow DOM), xpath=…, text=…, or a snapshot ref such as "e12". More than one match is an error: narrow it, or use .first()/.nth(i). Refs belong to the latest snapshot.',
   click:

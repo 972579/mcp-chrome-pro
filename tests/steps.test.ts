@@ -74,6 +74,23 @@ describe('Steps', () => {
     expect(steps.describe()).toBeUndefined();
   });
 
+  it('tells what a failed script has done, in the order it was done', () => {
+    const steps = new Steps();
+    const run = (method: string, args: unknown[], succeeded = true) =>
+      steps.end(steps.begin(method, args), succeeded);
+    run('read', ['h1', 'textContent']);
+    run('waitFor', ['#a']);
+    expect(steps.describeFinished()).toBeUndefined();
+    run('fill', ['#user', 's3cret']);
+    run('click', ['#gone'], false);
+    run('goto', ['https://a.example/?token=s3cret']);
+    expect(steps.describeFinished()).toBe(
+      'Done before the error, so do not simply repeat it: fill "#user", goto',
+    );
+    for (let i = 0; i < 9; i += 1) run('click', [`#b${i}`]);
+    expect(steps.describeFinished()).toMatch(/: 11 steps, the last ones: click "#b3", .*"#b8"$/);
+  });
+
   it('tells what the call waits for now, not what it waited for before', async () => {
     const steps = new Steps();
     const step = steps.begin('click', ['#a']);

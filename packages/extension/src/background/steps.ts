@@ -32,6 +32,28 @@ const SELECTOR_FIRST = new Set([
   'inspect',
 ]);
 
+/** Methods that change something, so that doing them again may do harm. */
+const ACTING = new Set([
+  'goto',
+  'reload',
+  'goBack',
+  'goForward',
+  'click',
+  'fill',
+  'press',
+  'type',
+  'setChecked',
+  'selectOption',
+  'drag',
+  'dispatchEvent',
+  'pressKey',
+  'insertText',
+  'setInputFiles',
+  'request',
+]);
+/** Most finished steps that are named. */
+const MAX_NAMED_STEPS = 6;
+
 /** Names that scripts know, where the method behind them is called something else. */
 const PUBLIC_NAMES: Record<string, string> = {
   type: 'pressSequentially',
@@ -147,6 +169,8 @@ export class Step implements Pending {
   constructor(
     readonly what: string,
     private readonly timings?: Timings,
+    /** Whether it changes something. */
+    readonly acts = false,
   ) {}
 
   /**
@@ -169,6 +193,8 @@ export class Step implements Pending {
 /** The page calls of one script that have not ended. Every run has its own, so none are mixed up. */
 export class Steps {
   private readonly open = new Set<Step>();
+  /** Steps that changed something and succeeded, in order. */
+  private readonly finished: string[] = [];
 
   /** @param timings Where to add up what the calls wait for. */
   constructor(private readonly timings?: Timings) {}
@@ -179,17 +205,31 @@ export class Steps {
    * @param args Arguments from the script.
    */
   begin(method: string, args: unknown[]): Step {
-    const step = new Step(nameCall(method, args), this.timings);
+    const step = new Step(nameCall(method, args), this.timings, ACTING.has(method));
     this.open.add(step);
     return step;
   }
 
   /**
-   * Note that a page call has ended, however it did.
+   * Note that a page call has ended.
    * @param step The call.
+   * @param succeeded Whether it did what it should.
    */
-  end(step: Step): void {
+  end(step: Step, succeeded = false): void {
     this.open.delete(step);
+    if (succeeded && step.acts) this.finished.push(step.what);
+  }
+
+  /**
+   * Tell what a script did before it failed. Whoever corrects it must not do that again unseen.
+   * @returns One line; undefined when it changed nothing.
+   */
+  describeFinished(): string | undefined {
+    const { length } = this.finished;
+    if (!length) return undefined;
+    const named = this.finished.slice(-MAX_NAMED_STEPS).join(', ');
+    const count = length > MAX_NAMED_STEPS ? `${length} steps, the last ones: ` : '';
+    return `Done before the error, so do not simply repeat it: ${count}${named}`;
   }
 
   /** Forget everything, because the script has ended. Calls that are stuck would stay for ever. */

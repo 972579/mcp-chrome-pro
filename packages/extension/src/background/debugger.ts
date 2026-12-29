@@ -361,6 +361,7 @@ function plainError(error: unknown): unknown {
   const text = messageOf(error);
   const message = /^\{.*"message":"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? text;
   if (LEFT.test(message)) return new PageLeftError(LEFT_TEXT);
+  if (/no tab with (?:given )?id/i.test(message)) return new ToolError('The tab is closed.');
   return message === text ? error : new Error(message);
 }
 

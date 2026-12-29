@@ -103,6 +103,27 @@ test('a script stops when its client is gone', async () => {
   assert.equal(await client.run('return state.kept', { tab }), 1);
 });
 
+test('nothing is left of a session that ends in the middle of a step', async () => {
+  const count = async () => {
+    const { targetInfos } = await b.chrome.cdp('Target.getTargets');
+    return targetInfos.filter(({ type }) => type === 'worker').length;
+  };
+  const before = await count();
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      const client = await new McpClient(b.port).connect();
+      const tab = await openFor(client);
+      const step = 'await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 3000)))';
+      const running = client.call('run', { tab, code: step }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await client.close();
+      await running;
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(await count(), before);
+});
+
 test('a script that waits for its turn never starts, one that loops is terminated', async () => {
   const client = await new McpClient(b.port).connect();
   const tab = await openFor(client);

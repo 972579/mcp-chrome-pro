@@ -34,6 +34,8 @@ addEventListener('message', (event) => {
   if (message.type === 'kill') {
     workers.get(message.session)?.terminate();
     workers.delete(message.session);
-  } else workerFor(message.session).postMessage(message);
+  } else if (message.type === 'run') workerFor(message.session).postMessage(message);
+  // Answers can come after the session has ended. They must not start a worker that nobody ends.
+  else workers.get(message.session)?.postMessage(message);
 });
 parent.postMessage('ready', '*');

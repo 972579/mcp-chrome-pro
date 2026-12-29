@@ -4,6 +4,10 @@ import { test } from 'node:test';
 import { McpClient } from '../lib/mcp.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
+/** A page on which two elements take turns in having the id `x`. */
+const turns = `<!doctype html><title>Turns</title><style>.one{width:100px;color:red}.two{width:200px;color:blue}</style>
+<div class=one id=x>1</div><div class=two>2</div><script>const all=document.querySelectorAll('div');let i=0;
+const turn=()=>{all[i%2].id='';i++;all[i%2].id='x';setTimeout(turn)};turn()</script>`;
 const css = `body { color: rgb(1, 2, 3); font: 14px/1.5 sans-serif }
 .card { margin: 20px; color: red; transition: color 5s }
 .box .card { margin-top: 0 !important }
@@ -35,6 +39,7 @@ host.attachShadow({mode:'open'}).innerHTML='<p class=card>shadow</p>'</script>`)
     response.setHeader('content-type', 'text/css');
     response.end(css);
   },
+  '/turns': turns,
   '/inner':
     '<!doctype html><title>Inner</title><style>\n.card{padding:4px}</style><b class=card>inner</b>',
 });
@@ -110,6 +115,14 @@ test('elements can be inspected at the same time, and keep their attributes', as
     ...[1, 'padding: 4px 12px', 1, 'inner', 1, 'original'],
     [[], ['class', 'id', 'data-mcp-mark']],
   ]);
+});
+
+test('size and styles are those of the same element', async () => {
+  const tab = await open('/turns');
+  const code = `const all = []; for (let i = 0; i < 40; i++) all.push(await page.inspect('#x', { props: ['color'] }));
+    return all.map(({ element, box, styles }) => [element, box.width, styles[0].split(' ← ')[1].split(' ')[0]].join())`;
+  const seen = new Set(await b.mcp.run(code, { tab }));
+  assert.deepEqual([...seen].sort(), ['div#x.one,100,.one', 'div#x.two,200,.two']);
 });
 
 test('previews change the page, say what does not work, and can be taken back', async () => {

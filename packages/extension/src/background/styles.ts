@@ -4,6 +4,7 @@ import { markAttribute } from '@mcp-chrome-pro/engine/marks';
 import { decide, type Decision, type Declaration, type MatchedStyles } from './cascade';
 import { listen, send } from './debugger';
 import { callEngine, runEngine, type OperationContext } from './engine-client';
+import { messageOf } from './errors';
 import { withMarked, withNodes } from './frame-scripts';
 import { waiting } from './steps';
 
@@ -236,6 +237,16 @@ async function explain(
   return waiting(ctx, 'Chrome to explain the styles', work);
 }
 
+/**
+ * Remove marks from elements that could not be explained. Never rejects: the page may be gone.
+ * @param tabId Target tab.
+ * @param frameId Frame with the elements.
+ * @param tokens Tokens of the marks.
+ */
+async function unmark(tabId: number, frameId: number, tokens: string[]): Promise<void> {
+  await callEngine(tabId, frameId, 'unmark', { tokens }).catch(() => undefined);
+}
+
 /** Shorthands for the four sides, among whose names are others such as `margin-trim`. */
 const SIDES = /^(?:margin|padding|inset|scroll-margin|scroll-padding)$/;
 
@@ -287,16 +298,18 @@ export async function inspect(
 ): Promise<LayoutInfo & { file?: string; styles: string[] }> {
   const { strict } = options;
   const what = `inspect "${selector}"`;
-  const { value } = await runEngine<LayoutInfo, 'layout'>(
+  const token = crypto.randomUUID();
+  // Looked up once: the selector may lead to another element a moment later.
+  const { value, target } = await runEngine<LayoutInfo, 'layout'>(
     ctx,
     'layout',
-    { selector, strict },
+    { selector, token, strict },
     what,
   );
-  const token = crypto.randomUUID();
-  await runEngine(ctx, 'mark', { selector, token, strict }, what);
   const props = options.props === undefined ? undefined : [options.props].flat();
-  const { lines, file } = await explain(ctx, token, props);
+  const { lines, file } = await explain(ctx, token, props).catch((error) =>
+    unmark(ctx.tabId, target.frameId, [token]).then(() => Promise.reject(error)),
+  );
   return { ...value, ...(file ? { file } : {}), styles: lines };
 }
 

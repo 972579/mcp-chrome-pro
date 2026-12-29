@@ -215,8 +215,8 @@ export interface EngineOps {
   snapshot: { selector?: string; depth?: number; search?: string; exact?: boolean };
   /** Visible elements that resemble what a selector was looking for, as `Suggestions`. */
   suggest: { selector: string };
-  /** Size and layout of an element, as `LayoutInfo`. */
-  layout: { selector: string; strict?: boolean };
+  /** Size and layout of an element, as `LayoutInfo`. With a token it is marked as well, see `mark`. */
+  layout: { selector: string; token?: string; strict?: boolean };
   /** Try out CSS, see `PreviewResult`. The selector names the document. */
   preview: { selector: string; owner: string; css: string };
   /** End the previews of an owner, or one of them; `v` has their ids. */
@@ -263,6 +263,8 @@ export interface EngineOps {
   frameOrigin: { selector: string; reveal?: Point; point?: Point; strict?: boolean };
   /** Mark an element so the worker can find it through the debugger protocol. */
   mark: { selector: string; token: string; strict?: boolean };
+  /** Remove marks that nobody has looked up. */
+  unmark: { tokens: string[] };
   /** Mark every matching element; zero matches are fine. */
   markAll: { selector: string; token: string; strict?: boolean };
 }

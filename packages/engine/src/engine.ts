@@ -927,8 +927,10 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   suggest({ selector }) {
     return suggest(selector);
   },
-  layout({ selector, strict }) {
-    return layoutOf(queryOne(selector, strict));
+  layout({ selector, token, strict }) {
+    const element = queryOne(selector, strict);
+    if (token) element.setAttribute(markAttribute(token), '');
+    return layoutOf(element);
   },
   problems({ selector, strict }) {
     const root = queryOne(selector, strict);
@@ -1043,6 +1045,11 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   },
   mark({ selector, token, strict }) {
     queryOne(selector, strict).setAttribute(markAttribute(token), '');
+    return null;
+  },
+  unmark({ tokens }) {
+    for (const name of tokens.map(markAttribute))
+      queryAll(`[${name}]`).forEach((element) => element.removeAttribute(name));
     return null;
   },
   markAll({ selector, token }) {

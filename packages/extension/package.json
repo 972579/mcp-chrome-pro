@@ -11,6 +11,7 @@
     "typecheck": "wxt prepare && tsc --noEmit -p ."
   },
   "dependencies": {
+    "@jridgewell/trace-mapping": "0.3.31",
     "@mcp-chrome-pro/engine": "workspace:*",
     "@mcp-chrome-pro/protocol": "workspace:*",
     "gifenc": "^1.0.3"

@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./locators": "./src/locators.ts",
     "./marks": "./src/marks.ts",
+    "./css-rules": "./src/css-rules.ts",
     "./runs": "./src/runs.ts"
   },
   "scripts": {
@@ -15,6 +16,7 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
+    "chrome-devtools-frontend": "1.0.1662965",
     "esbuild": "^0.25.0"
   }
 }

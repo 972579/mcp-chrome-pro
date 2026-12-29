@@ -43,9 +43,23 @@ console.log(`sandbox.html ${((runtime.length + host.length) / 1024).toFixed(0)} 
 
 writeNotices({
   files: [],
-  packages: [path.join(root, 'node_modules/gifenc')],
+  packages: [
+    path.join(root, 'node_modules/gifenc'),
+    // With its two dependencies, which pnpm keeps next to it.
+    ...['trace-mapping', 'resolve-uri', 'sourcemap-codec'].map((name) =>
+      path.join(
+        fs.realpathSync(path.join(root, 'node_modules/@jridgewell/trace-mapping')),
+        '..',
+        name,
+      ),
+    ),
+  ],
   vendored: [
     { name: 'Playwright (Apache-2.0)', folder: path.join(root, '../engine/vendor/playwright') },
+    {
+      name: 'Chrome DevTools (BSD-3-Clause)',
+      folder: path.join(root, '../engine/vendor/devtools'),
+    },
   ],
   output: path.join(publicDir, 'THIRD_PARTY_NOTICES.md'),
 });

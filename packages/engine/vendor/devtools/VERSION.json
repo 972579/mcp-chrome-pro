@@ -1,0 +1,9 @@
+{
+  "package": "chrome-devtools-frontend",
+  "version": "1.0.1662965",
+  "files": [
+    "LICENSE",
+    "front_end/panels/elements/CSSRuleValidator.ts",
+    "front_end/panels/elements/CSSRuleValidatorHelper.ts"
+  ]
+}

@@ -6,10 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const packages = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../vendor/playwright/packages',
-);
+const engine = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const packages = path.join(engine, 'vendor/playwright/packages');
 
 /** Import aliases for the vendored files, usable by esbuild and Vite. */
 export const playwrightAliases = {
@@ -17,6 +15,31 @@ export const playwrightAliases = {
   '@playwright-isomorphic': path.join(packages, 'isomorphic'),
   '@isomorphic': path.join(packages, 'isomorphic'),
   '@injected': path.join(packages, 'injected/src'),
+  '@devtools': path.join(engine, 'vendor/devtools/front_end/panels/elements'),
+};
+
+/** What the vendored files of DevTools import from the rest of it. */
+const DEVTOOLS_IMPORT = /^\.\.\/\.\.\/(?:core|ui)\//;
+const isDevtools = (importer) => /[\\/]vendor[\\/]devtools[\\/]/.test(importer ?? '');
+const devtoolsShims = path.join(engine, 'src/devtools-shims.ts');
+
+/** Gives the vendored files of DevTools the few things they need, see src/devtools-shims.ts. */
+export const devtoolsPlugin = {
+  name: 'devtools',
+  /** For esbuild. */
+  setup(build) {
+    build.onResolve({ filter: DEVTOOLS_IMPORT }, ({ importer }) =>
+      isDevtools(importer) ? { path: devtoolsShims } : undefined,
+    );
+  },
+};
+
+/** The same for Vite, which runs the unit tests. */
+export const devtoolsVitePlugin = {
+  name: 'devtools',
+  enforce: 'pre',
+  resolveId: (source, importer) =>
+    DEVTOOLS_IMPORT.test(source) && isDevtools(importer) ? devtoolsShims : undefined,
 };
 
 /** Where a snapshot goes from an element to its children, and what it does there in our build. */

@@ -6,7 +6,7 @@ An MCP server that lets AI assistants work in the Chrome tabs you already have o
 
 - **Your tabs, as they are.** It uses the open tab that shows the page, with your sign-ins. If there is none, it opens one in the background. No tab groups, no stolen focus.
 - **Many steps per call.** The assistant writes a short script with Playwright's API: locate, act, wait, read, loop. One call replaces a dozen.
-- **Small.** Four tools, about 1,500 tokens of definitions. The extension is about 150 KB.
+- **Small.** Four tools, about 1,500 tokens of definitions. The extension is about 170 KB.
 - **Local.** Everything runs on your machine. The server listens on 127.0.0.1, refuses requests from web pages, and can require a token.
 
 ## Install
@@ -75,12 +75,48 @@ await page.reload();
 await expect(page.getByText('No orders yet')).toBeVisible();
 ```
 
+Data that is too much for an answer goes into a file, and several tabs can be worked on at the same time:
+
+```js
+const read = async (url) => {
+  const tab = await tabs.open(url, { newTab: true });
+  try {
+    return await tab.locator('table tr').allInnerTexts();
+  } finally {
+    await tab.close();
+  }
+};
+const rows = (await Promise.all(urls.map(read))).flat();
+return await page.save('orders.csv', rows); // {path, bytes}
+```
+
 It covers navigation, locators, mouse, keyboard, iframes (cross-origin too), shadow DOM, dialogs, popups, uploads, downloads and page events. `page.markdown()` reads an article without menus and forms. For web development there are console messages, network recording, requests with the page's cookies, performance traces and GIF recordings. `page.help()` lists the details, and Playwright methods that do not exist here say what to use instead.
 
-Two steps involve you:
+### Working on a page's styles
+
+The assistant can find out why something looks wrong, try a change on the open page, and check the result before it touches the source:
+
+```js
+const why = await page.inspect('.card', { props: ['margin'] });
+// margin-top: 0px ← .box .card { margin-top: 0 !important } (/app.css:3); overrides .card { margin: 20px } (/app.css:2)
+await page.visual.mark('before');
+const tried = await page.css.preview('.box .card', {
+  marginTop: '8px !important',
+  borderRadius: 12,
+});
+return [why.styles, tried, await page.visual.diff('before'), await page.layout()];
+```
+
+- `inspect` names the rule that decides about each property, its file and line, and the rules it overrides. In development builds of Vue, and of React up to 18, it also names the file of the component.
+- `css.preview` leaves the page's own styles alone and works where the page forbids others. It says which declarations have no effect and why. `css.reset()` takes everything back, `css.export()` returns the CSS. Previews end with a reload or with the session.
+- `layout` finds what makes a page wider than the window, covered controls, cut texts and distorted images.
+- `visual.mark` and `visual.diff` compare how the page looks, with an image of before and after.
+- `setViewportSize({ width: 390, height: 844, mobile: true })` emulates a phone until the script ends.
+
+### Steps that involve you
 
 - `page.handoff('Sign in, then press Done')` brings the tab to the front, shows the message there and waits until you press **Done**. Passwords, codes and captchas stay with you.
-- `page.pickElement()` asks you to click an element.
+- `page.pickElement()` asks you to click an element, also in an iframe.
 
 ### Stopping a script
 
@@ -105,7 +141,7 @@ Any number of clients can be connected. In different tabs they work at the same 
 
 - A tab counts as in use while a client's script runs there and for two minutes after the client last touched it, or until the client disconnects. Another client that asks for the same page gets a new tab.
 - Naming a tab by its id or as `"active"` always works, so one assistant can continue where another stopped. Scripts on the same tab then run one after another. A script waits up to 20 seconds for its turn.
-- Agents that share one connection, such as sub-agents of the same client, look like one client here. Each should open its own tab with `newTab: true` and pass its id in every call. Their scripts run one after another.
+- Agents that share one connection, such as sub-agents of the same client, look like one client here. Each should open its own tab with `newTab: true` and pass its id in every call. Their scripts run one after another, and one that has to wait for more than 20 seconds fails without doing anything.
 
 ## Speed
 
@@ -139,7 +175,7 @@ An assistant connected to this server can do in your browser what you can do. Us
 - The server accepts local clients only. Requests that carry an `Origin` header are refused, so web pages cannot use it. Allow one with `MCP_CHROME_PRO_ALLOWED_ORIGINS`.
 - Local files (`file://`) and extension pages can be neither opened nor read, also in tabs you opened yourself. To work on a local page, serve it over `http://localhost`.
 - Files are uploaded only from `~/.mcp-chrome-pro/files` and your Downloads folder, see [Settings](#settings) to allow more. Files given as URLs are downloaded only from public addresses.
-- Screenshots and recordings never replace an existing file.
+- Screenshots, recordings and saved data never replace an existing file. Data goes only into `~/.mcp-chrome-pro/files`, as text such as `.json` or `.csv`.
 - A recording belongs to the client that started it and ends when that client disconnects. Routes and event listeners end with the script.
 - Network recordings show passwords, tokens and cookies as `[hidden]`: in headers, addresses, JSON and form data. Events and routes hide them in headers only. This goes by the names of the fields, so a secret under an unusual name stays visible, and a script can still read whatever the page can.
 
@@ -159,14 +195,15 @@ The token is in `~/.mcp-chrome-pro/config.json`, which only your account can rea
 
 ## Settings
 
-| Setting          | How                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------ |
-| Port             | `mcp-chrome-pro install --port 12400`, then restart Chrome                                 |
-| One browser only | `mcp-chrome-pro install --browser chrome`; the default is every installed Chromium browser |
-| Token            | `mcp-chrome-pro auth on` or `off`, see [Requiring a token](#requiring-a-token)             |
-| Upload folders   | `mcp-chrome-pro install --upload-dir ~/work` adds one; the list is in `config.json`        |
-| Files folder     | `~/.mcp-chrome-pro/files` holds recordings and traces                                      |
-| Several profiles | The first one with the extension serves the port; the next takes over when it closes       |
+| Setting          | How                                                                                          |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| Port             | `mcp-chrome-pro install --port 12400`, then restart Chrome                                   |
+| One browser only | `mcp-chrome-pro install --browser chrome`; the default is every installed Chromium browser   |
+| Token            | `mcp-chrome-pro auth on` or `off`, see [Requiring a token](#requiring-a-token)               |
+| Upload folders   | `mcp-chrome-pro install --upload-dir ~/work` adds one; the list is in `config.json`          |
+| Files folder     | `~/.mcp-chrome-pro/files` holds recordings, traces and saved data                            |
+| Timings          | `"timing": true` in `~/.mcp-chrome-pro/config.json` adds to every result where the time went |
+| Several profiles | The first one with the extension serves the port; the next takes over when it closes         |
 
 ## Development
 

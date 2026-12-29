@@ -84,7 +84,7 @@ test('an iframe that does not answer hardly slows down work in the others', asyn
 });
 
 test('snapshots, labels and hints go on without the iframe that does not answer', async () => {
-  const tab = await b.open('/stuck');
+  const tab = await open(b.mcp, '/stuck');
   const [snapshot, ms] = await timed(() => b.mcp.call('snapshot', { tab, full: true }));
   assert.match(snapshot.text, /heading "Outer"[\s\S]*In the good one/);
   assert.ok(ms < 4000, `snapshot: ${ms} ms`);

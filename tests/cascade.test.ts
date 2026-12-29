@@ -111,12 +111,15 @@ describe('placeOf', () => {
 describe('names of properties', () => {
   it('stand for their longhands', () => {
     const computed = new Map(
-      'margin-top margin-left margin-block-start border-top-color border-left-color color --x'
+      'margin-top margin-left margin-trim margin-block-start border-top-color border-left-color color --x'
         .split(' ')
         .map((name) => [name, '']),
     );
     expect(longhandsOf(['marginTop'], computed)).toEqual(['margin-top']);
-    expect(longhandsOf(['margin'], computed)).toEqual(['margin-top', 'margin-left']);
+    expect(longhandsOf(['margin'], computed)).toEqual(
+      ['top', 'right', 'bottom', 'left'].map((side) => `margin-${side}`),
+    );
+    expect(longhandsOf(['inset'], computed)).toEqual(['top', 'right', 'bottom', 'left']);
     expect(longhandsOf(['borderColor'], computed)).toEqual([
       'border-top-color',
       'border-left-color',

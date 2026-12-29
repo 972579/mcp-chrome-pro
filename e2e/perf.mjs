@@ -7,6 +7,9 @@
  *   `--base` is a folder with the `bridge` (dist and package.json) and `extension` (unpacked) of an
  *   older build. Each scenario then runs with both, one right after the other. HEADED=1 shows the
  *   browser, which is needed to see what the debugging bar costs.
+ *
+ * The build that comes second is about half a millisecond slower in each call, also when both are the
+ * same. To judge differences as small as that, compare a build with a copy of itself first.
  */
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -209,6 +212,8 @@ const scenarios = {
     const code = "await page.click('#nothing', { timeout: 100 })";
     const [ms, { text }] = await timed(() => mcp.call('run', { tab, code }));
     if (!/no element matches/.test(text)) throw new Error(text);
+    // Its iframes keep connections to the server that the next scenario needs.
+    await mcp.call('tabs', { action: 'close', tab });
     return { ms: Number(ms.toFixed(1)) };
   },
   /** Several tabs in one script. The server takes 200 ms for each page. */

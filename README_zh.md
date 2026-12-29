@@ -6,7 +6,7 @@
 
 - **直接用你的标签页。** 页面已经打开就在原标签页操作，沿用你的登录状态；没打开才在后台新开。不建分组，不抢焦点。
 - **一次调用完成多步。** AI 用 Playwright 的写法写一小段脚本：定位、操作、等待、读取、循环，一次调用顶十几次。
-- **轻量。** 只有 4 个工具，定义约 1500 token；扩展约 150 KB。
+- **轻量。** 只有 4 个工具，定义约 1500 token；扩展约 170 KB。
 - **本地运行。** 所有内容都在你的电脑上执行，服务只监听 127.0.0.1，拒绝网页发来的请求，还可以要求令牌。
 
 ## 安装
@@ -75,12 +75,48 @@ await page.reload();
 await expect(page.getByText('暂无订单')).toBeVisible();
 ```
 
+数据太多、不适合直接返回时可以写成文件，也可以同时操作多个标签页：
+
+```js
+const read = async (url) => {
+  const tab = await tabs.open(url, { newTab: true });
+  try {
+    return await tab.locator('table tr').allInnerTexts();
+  } finally {
+    await tab.close();
+  }
+};
+const rows = (await Promise.all(urls.map(read))).flat();
+return await page.save('orders.csv', rows); // {path, bytes}
+```
+
 支持跳转、定位、鼠标、键盘、iframe（含跨域）、Shadow DOM、弹窗、新窗口、上传、下载和页面事件。`page.markdown()` 可以读取文章正文，去掉菜单和表单。开发调试方面支持控制台日志、网络请求记录、携带页面 Cookie 的请求、性能分析和 GIF 录制。详细说明可用 `page.help()` 查看；这里没有的 Playwright 方法，报错时会给出替代写法。
 
-有两种步骤需要你参与：
+### 调试页面样式
+
+AI 可以先查清页面为什么显示不对，在打开的页面上试改并检查效果，再去改源码：
+
+```js
+const why = await page.inspect('.card', { props: ['margin'] });
+// margin-top: 0px ← .box .card { margin-top: 0 !important } (/app.css:3); overrides .card { margin: 20px } (/app.css:2)
+await page.visual.mark('before');
+const tried = await page.css.preview('.box .card', {
+  marginTop: '8px !important',
+  borderRadius: 12,
+});
+return [why.styles, tried, await page.visual.diff('before'), await page.layout()];
+```
+
+- `inspect` 说明每个属性由哪条规则决定、在哪个文件哪一行、覆盖了哪些规则。Vue 和 React 18 及更早的开发版本还会给出组件文件。
+- `css.preview` 不改动页面自己的样式，在禁止外部样式的页面上也能用，并会指出哪些声明没有生效、为什么。`css.reset()` 全部撤销，`css.export()` 导出 CSS。页面刷新或会话结束后预览自动消失。
+- `layout` 找出让页面变宽的元素、被遮挡的控件、被截断的文字和变形的图片。
+- `visual.mark` 和 `visual.diff` 对比改动前后的页面，并附上对比图。
+- `setViewportSize({ width: 390, height: 844, mobile: true })` 模拟手机，脚本结束时自动还原。
+
+### 需要你参与的步骤
 
 - `page.handoff('请登录，完成后点“完成”')` 会把标签页切到前台，在页面上显示提示，等你点击**完成**后继续。密码、验证码始终由你自己输入。
-- `page.pickElement()` 请你点选一个元素。
+- `page.pickElement()` 请你点选一个元素，iframe 里的也可以。
 
 ### 停止脚本
 
@@ -105,7 +141,7 @@ await expect(page.getByText('暂无订单')).toBeVisible();
 
 - 客户端的脚本正在运行，或者 2 分钟内操作过，标签页就算被它占用；客户端断开后立即释放。这期间别的客户端打开同一个页面，会得到一个新标签页。
 - 用编号或 `"active"` 指定标签页时不受限制，所以一个助手可以接着另一个的进度继续。这时同一个标签页上的脚本会依次执行，每个最多等 20 秒。
-- 共用一个连接的 agent（例如同一个客户端的子 agent）在这里算同一个客户端。每个都应该用 `newTab: true` 打开自己的标签页，并在每次调用时传入它的编号。它们的脚本会依次执行。
+- 共用一个连接的 agent（例如同一个客户端的子 agent）在这里算同一个客户端。每个都应该用 `newTab: true` 打开自己的标签页，并在每次调用时传入它的编号。它们的脚本会依次执行，等待超过 20 秒的会直接报错，不做任何操作。
 
 ## 速度
 
@@ -139,7 +175,7 @@ AI 客户端 ── MCP ──> 桥接程序（Node.js）── Native Messaging
 - 服务只接受本机客户端。带 `Origin` 头的请求会被拒绝，因此网页无法调用；确有需要时可用 `MCP_CHROME_PRO_ALLOWED_ORIGINS` 放行。
 - 本地文件（`file://`）和扩展页面不能打开也不能读取，你自己打开的标签页也一样。需要操作本地网页时，请用 `http://localhost` 提供。
 - 只能上传 `~/.mcp-chrome-pro/files` 和“下载”文件夹里的文件，如需增加见[设置](#设置)。以网址提供的上传文件，只会从公网地址下载。
-- 截图和录制不会覆盖已有的文件。
+- 截图、录制和保存的数据不会覆盖已有的文件。数据只写入 `~/.mcp-chrome-pro/files`，且只能是 `.json`、`.csv` 这类文本文件。
 - 录制只属于发起它的客户端，客户端断开后自动停止。路由和事件监听随脚本结束而失效。
 - 网络记录会把请求头、网址、JSON 和表单里的密码、令牌、Cookie 显示为 `[hidden]`；事件和路由只隐藏请求头里的这些内容。判断依据是字段名，所以名称特殊的敏感信息仍会显示；脚本也仍然能读到页面自己能读到的内容。
 
@@ -159,14 +195,15 @@ mcp-chrome-pro auth on
 
 ## 设置
 
-| 设置             | 方法                                                                             |
-| ---------------- | -------------------------------------------------------------------------------- |
-| 端口             | `mcp-chrome-pro install --port 12400`，然后重启 Chrome                           |
-| 只注册一个浏览器 | `mcp-chrome-pro install --browser chrome`；默认注册所有已安装的 Chromium 浏览器  |
-| 令牌             | `mcp-chrome-pro auth on` 或 `off`，见[要求令牌](#要求令牌)                       |
-| 上传目录         | `mcp-chrome-pro install --upload-dir ~/work` 可增加一个；列表在 `config.json` 里 |
-| 文件目录         | 录制和性能分析文件保存在 `~/.mcp-chrome-pro/files`                               |
-| 多个用户配置     | 第一个装有扩展的配置占用端口，它关闭后由下一个接管                               |
+| 设置             | 方法                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| 端口             | `mcp-chrome-pro install --port 12400`，然后重启 Chrome                             |
+| 只注册一个浏览器 | `mcp-chrome-pro install --browser chrome`；默认注册所有已安装的 Chromium 浏览器    |
+| 令牌             | `mcp-chrome-pro auth on` 或 `off`，见[要求令牌](#要求令牌)                         |
+| 上传目录         | `mcp-chrome-pro install --upload-dir ~/work` 可增加一个；列表在 `config.json` 里   |
+| 文件目录         | 录制、性能分析和保存的数据都在 `~/.mcp-chrome-pro/files`                           |
+| 耗时明细         | 在 `~/.mcp-chrome-pro/config.json` 里加 `"timing": true`，每个结果会附上时间花在哪 |
+| 多个用户配置     | 第一个装有扩展的配置占用端口，它关闭后由下一个接管                                 |
 
 ## 开发
 

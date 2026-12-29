@@ -234,6 +234,9 @@ async function explain(
   return waiting(ctx, 'Chrome to explain the styles', work);
 }
 
+/** Shorthands for the four sides, among whose names are others such as `margin-trim`. */
+const SIDES = /^(?:margin|padding|inset|scroll-margin|scroll-padding)$/;
+
 /** Writes `marginTop` as `margin-top`; custom properties stay. */
 const kebab = (name: string) =>
   name.startsWith('--') ? name : name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
@@ -248,6 +251,10 @@ export function longhandsOf(props: string[], computed: ReadonlyMap<string, strin
     ...new Set(
       props.map(kebab).flatMap((name) => {
         if (computed.has(name)) return [name];
+        if (SIDES.test(name))
+          return ['top', 'right', 'bottom', 'left'].map((side) =>
+            name === 'inset' ? side : `${name}-${side}`,
+          );
         const [first, last] = name.split('-');
         const parts = [...computed.keys()]
           .filter((key) => !/-(?:block|inline)-/.test(key))

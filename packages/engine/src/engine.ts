@@ -12,7 +12,15 @@ import { findContent, toMarkdown } from './markdown';
 import { markAttribute } from './marks';
 import { findProblems } from './problems';
 import { skipOutside, skipRepeated, skipUnmatched, type Skip } from './skip';
-import { addPreview, holdStill, layoutOf, listPreviews, nameOf, resetPreviews } from './styles';
+import {
+  addPreview,
+  holdStill,
+  layoutOf,
+  listPreviews,
+  nameOf,
+  resetPreviews,
+  whenLoaded,
+} from './styles';
 import type {
   ActionState,
   EngineOp,
@@ -951,6 +959,9 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   still({ on }) {
     holdStill(on);
     return null;
+  },
+  loaded({ waitMs }) {
+    return whenLoaded(waitMs);
   },
   preview({ owner, css }) {
     const result = addPreview(owner, css);

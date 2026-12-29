@@ -38,7 +38,32 @@ const b = useBrowser(12444, {
   '/good': `<!doctype html><title>Good</title><style>body{margin:0}${good[0]}</style>${good[1]}<img style="width:60px"><img style="width:120px;height:40px;object-fit:cover"><script>${picture};scrollTo(0,70)</script>`,
   '/good-parts': inComponent(good),
   '/good-rtl': `<!doctype html><html dir=rtl><title>RTL</title><style>body{margin:0}${good[0].replaceAll('left:', 'right:')}</style>${good[1]}`,
+  '/slow-picture':
+    '<!doctype html><title>Slow picture</title><img src="/picture.svg" width=300 height=200>',
+  '/picture.svg': (_url, _request, response) =>
+    setTimeout(() => {
+      response.setHeader('content-type', 'image/svg+xml');
+      response.setHeader('cache-control', 'no-store');
+      response.end(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="red"/></svg>',
+      );
+    }, 700),
+  '/never': () => undefined,
   '/look': `<!doctype html><title>Look</title><style>body{font:16px sans-serif}@keyframes b{50%{opacity:0}}.blink{animation:b .3s infinite}.box{width:200px;height:60px;background:#8cf}</style><h1>Title</h1><p id=clock></p><div class=box>Box</div><p class=blink>blink</p><script>setInterval(()=>clock.textContent=Date.now(),20)</script>`,
+});
+
+test('a comparison waits for pictures that are still loading', async () => {
+  const tab = await b.open('/slow-picture');
+  await b.mcp.run("await page.waitForLoadState('load'); await page.visual.mark('before')", { tab });
+  const again = `await page.goto('${b.site.origin}/slow-picture', { waitUntil: 'domcontentloaded' }); return await page.visual.diff('before')`;
+  const { changedPercent } = await b.mcp.run(again, { tab });
+  assert.equal(changedPercent, 0);
+  // One that never comes does not hold it up for long.
+  const never =
+    "await page.evaluate(() => { new Image(); document.images[0].src = '/never' }); const start = Date.now(); await page.visual.mark('never'); return Date.now() - start";
+  const { text } = await b.mcp.call('run', { tab, code: never });
+  assert.ok(Number(/=> (\d+)/.exec(text)[1]) < 3500, text);
+  assert.match(text, /Note: 1 image had not loaded/);
 });
 
 test('layout names what is wrong and where', async () => {

@@ -649,11 +649,16 @@ export const pageMethods: Record<
     const { more, ...report } = value as LayoutReport;
     return more ? { ...report, moreProblems: more } : report;
   },
-  'visual.mark': (run, tabId, name: string, options?: MarkOptions & Options) =>
-    markPage(context(run, tabId, options), run.session, String(name), options),
+  async 'visual.mark'(run, tabId, name: string, options?: MarkOptions & Options) {
+    const ctx = context(run, tabId, options);
+    const { size, note } = await markPage(ctx, run.session, String(name), options);
+    if (note) run.notes.push(note);
+    return size;
+  },
   async 'visual.diff'(run, tabId, name: string, options?: DiffOptions & Options) {
     const ctx = context(run, tabId, options);
-    const { result, image } = await diffMark(ctx, run.session, String(name), options);
+    const { result, image, note } = await diffMark(ctx, run.session, String(name), options);
+    if (note) run.notes.push(note);
     if (image && run.images.length < MAX_IMAGES) {
       run.images.push(image);
       run.notes.push(

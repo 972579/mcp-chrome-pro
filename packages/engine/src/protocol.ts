@@ -230,6 +230,11 @@ export interface EngineOps {
    * the page can be compared.
    */
   still: { on: boolean };
+  /**
+   * Wait up to `waitMs` until the fonts and pictures of the page have loaded, without those that
+   * load only when somebody scrolls to them; `v` is the number of pictures that are still missing.
+   */
+  loaded: { waitMs: number };
   /** Describe the element at a viewport point as a reusable selector, as `PointedElement`. */
   describe: Point;
   /**

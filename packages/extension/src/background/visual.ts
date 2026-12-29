@@ -5,11 +5,14 @@ import { callEngine, runEngine, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
 import { boxesOf, compareImages, type Box, type Pixels } from './pixels';
 import { takeScreenshot, MAX_IMAGE_SIDE } from './screenshot';
+import { waiting } from './steps';
 
 /** Images that one session can keep; an earlier one makes room for a new one. */
 const MAX_MARKS = 6;
 /** Most regions in a result. */
 const MAX_REGIONS = 10;
+/** Longest time to wait for the pictures and fonts of a page. */
+const LOAD_MS = 2000;
 /** Space between the two pictures of a comparison. */
 const GAP = 12;
 
@@ -40,19 +43,32 @@ export interface DiffOptions {
   image?: boolean;
 }
 
+/** A picture of a page, and what the client should know about it. */
+interface Capture {
+  bitmap: ImageBitmap;
+  note?: string;
+}
+
 /**
- * Take a picture of a page that stands still.
+ * Take a picture of a page that stands still and has its pictures and fonts.
  * @param ctx Tab, timeout and abort signal.
  * @param options Which part.
+ * @returns The picture, with a note when something had not loaded in time.
  */
-async function capture(ctx: OperationContext, options: MarkOptions): Promise<ImageBitmap> {
+async function capture(ctx: OperationContext, options: MarkOptions): Promise<Capture> {
+  const loading = callEngine(ctx.tabId, 0, 'loaded', { waitMs: LOAD_MS });
+  const reply = await waiting(ctx, 'pictures to load', loading);
+  const missing = reply.s === 'ok' ? (reply.v as number) : 0;
+  const note = missing
+    ? `Note: ${missing} image${missing > 1 ? 's' : ''} had not loaded after ${LOAD_MS / 1000}s when the picture was taken.`
+    : undefined;
   await callEngine(ctx.tabId, 0, 'still', { on: true });
   try {
     const { selector, fullPage } = options;
     const shot = await takeScreenshot(ctx, { selector, fullPage, type: 'png' }, true);
     const { data, mimeType } = shot.images[0];
     const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-    return await createImageBitmap(new Blob([bytes], { type: mimeType }));
+    return { bitmap: await createImageBitmap(new Blob([bytes], { type: mimeType })), note };
   } finally {
     await callEngine(ctx.tabId, 0, 'still', { on: false }).catch(() => undefined);
   }
@@ -64,15 +80,15 @@ async function capture(ctx: OperationContext, options: MarkOptions): Promise<Ima
  * @param session MCP session, which the picture belongs to.
  * @param name Name to find it by; an earlier one with this name is replaced.
  * @param options Which part of the page.
- * @returns Size of the picture in CSS pixels.
+ * @returns Size of the picture in CSS pixels, and a note when there is something to say.
  */
 export async function markPage(
   ctx: OperationContext,
   session: string,
   name: string,
   options: MarkOptions = {},
-): Promise<{ width: number; height: number }> {
-  const bitmap = await capture(ctx, options);
+): Promise<{ size: { width: number; height: number }; note?: string }> {
+  const { bitmap, note } = await capture(ctx, options);
   const { selector, fullPage } = options;
   const kept = (marks.get(session) ?? []).filter((mark) => {
     const isSame = mark.name === name && mark.tabId === ctx.tabId;
@@ -81,7 +97,7 @@ export async function markPage(
   });
   while (kept.length >= MAX_MARKS) kept.shift()!.bitmap.close();
   marks.set(session, [...kept, { tabId: ctx.tabId, name, selector, fullPage, bitmap }]);
-  return { width: bitmap.width, height: bitmap.height };
+  return { size: { width: bitmap.width, height: bitmap.height }, note };
 }
 
 /** Get the pixels of a picture. */
@@ -134,13 +150,14 @@ async function drawBoth(
  * @param options What may differ.
  * @returns `result`: share of the pixels that differ in percent, and where, with the elements that
  *   are there now. `image`: before on the left and now on the right; left out when nothing differs.
+ *   `note`: something the client should know about the picture of now.
  */
 export async function diffMark(
   ctx: OperationContext,
   session: string,
   name: string,
   options: DiffOptions = {},
-): Promise<{ result: object; image?: ImageContent }> {
+): Promise<{ result: object; image?: ImageContent; note?: string }> {
   const own = (marks.get(session) ?? []).filter((mark) => mark.tabId === ctx.tabId);
   const mark = own.find((entry) => entry.name === name);
   if (!mark) {
@@ -150,7 +167,7 @@ export async function diffMark(
     );
   }
   const { selector, fullPage } = mark;
-  const after = await capture(ctx, { selector, fullPage });
+  const { bitmap: after, note } = await capture(ctx, { selector, fullPage });
   try {
     // Pictures start at the corner of the element, of the page, or of the window.
     const origin = selector
@@ -187,8 +204,8 @@ export async function diffMark(
       regions: described,
       ...(regions.length > shown.length ? { moreRegions: regions.length - shown.length } : {}),
     };
-    if (options.image === false || (!regions.length && !resized)) return { result };
-    return { result, image: await drawBoth(mark.bitmap, after, shown) };
+    if (options.image === false || (!regions.length && !resized)) return { result, note };
+    return { result, note, image: await drawBoth(mark.bitmap, after, shown) };
   } finally {
     after.close();
   }

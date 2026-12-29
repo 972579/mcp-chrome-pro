@@ -131,6 +131,34 @@ export function holdStill(on: boolean): void {
   still.roots.forEach((root) => adopt(root, sheet));
 }
 
+/**
+ * Wait until fonts and pictures are there. Pictures that load when they come into view are left out
+ * while they are out of sight.
+ * @param waitMs Longest time to wait.
+ * @returns Number of pictures that have not loaded by then.
+ */
+export async function whenLoaded(waitMs: number): Promise<number> {
+  const isInView = (element: Element) => {
+    const { top, bottom, left, right } = element.getBoundingClientRect();
+    return bottom > 0 && right > 0 && top < innerHeight && left < innerWidth;
+  };
+  const missing = () =>
+    styleRoots()
+      .flatMap((root) => [...root.querySelectorAll('img')])
+      .filter((image) => !image.complete && (image.loading !== 'lazy' || isInView(image)));
+  const waits: Promise<unknown>[] = missing().map(
+    (image) =>
+      new Promise<void>((resolve) => {
+        image.addEventListener('load', () => resolve(), { once: true });
+        image.addEventListener('error', () => resolve(), { once: true });
+      }),
+  );
+  if (document.fonts.status === 'loading') waits.push(document.fonts.ready);
+  if (!waits.length) return 0;
+  await Promise.race([Promise.all(waits), new Promise((resolve) => setTimeout(resolve, waitMs))]);
+  return missing().length;
+}
+
 /** All style rules of a sheet, those inside of `@media` and the like included. */
 function styleRules(rules: CSSRuleList): CSSStyleRule[] {
   return [...rules].flatMap((rule) => [

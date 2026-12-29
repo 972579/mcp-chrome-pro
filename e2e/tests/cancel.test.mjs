@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { repoRoot } from '../lib/chrome.mjs';
 import { McpClient } from '../lib/mcp.mjs';
 import { useBrowser } from '../lib/setup.mjs';
+import { workerOf } from '../lib/worker.mjs';
 
 /** Times at which the pages reported a step, by key. */
 const hits = {};
@@ -58,6 +59,27 @@ test('a cancelled script stops at once and keeps the session usable', async () =
   // The specification forbids an answer, but the connection must not stay open for ever.
   assert.equal(await call, undefined);
   assert.equal(await client.run('return state.kept', { tab }), 1, 'state survives');
+});
+
+test('a call that is cancelled while the sandbox starts does nothing', async () => {
+  const inWorker = await workerOf(b.chrome);
+  // Chrome may close the sandbox at any time. The next script opens it again.
+  for (const way of ['cancel', 'close']) {
+    const client = await new McpClient(b.port).connect();
+    const tab = await openFor(client);
+    await client.run('return 1', { tab });
+    await inWorker('chrome.offscreen.closeDocument()');
+    await sleep(100);
+    const code = `await page.waitForTimeout(100); await page.evaluate(() => fetch('/hit?k=${way}').then(() => 0));`;
+    const call = client
+      .post({ id: way, method: 'tools/call', params: { name: 'run', arguments: { code, tab } } })
+      .catch(() => undefined);
+    await sleep(8);
+    await (way === 'cancel' ? cancel(client, way) : client.close());
+    await call;
+    await sleep(400);
+    assert.equal(hits[way], undefined, way);
+  }
 });
 
 test('a script stops when its client is gone', async () => {

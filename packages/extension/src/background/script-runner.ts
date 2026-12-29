@@ -290,8 +290,10 @@ export async function runScript(
   const busy = () => sessionBusyMessage(session);
   const turn = await timings.measure('its turn', takeTurn(`session ${session}`, busy, givenUp));
   try {
+    const connection = await connect();
+    // Nothing is awaited between this and the moment when the run listens to the signal itself.
     givenUp.throwIfAborted();
-    return await execute(session, code, pick, timeoutMs, startBy, cancelled, timings);
+    return await execute(connection, session, code, pick, timeoutMs, startBy, givenUp, timings);
   } finally {
     turn.end();
   }
@@ -320,24 +322,25 @@ async function finishLeftovers(
 
 /**
  * Run one script now, or as soon as no other session's script uses its tab.
+ * @param connection Port to the sandbox.
  * @param session MCP session id.
  * @param code Async function body.
  * @param pick Finds the tab that `page` starts on.
  * @param timeoutMs Time limit, counted from when the script starts.
  * @param startBy Until when the script may wait for its first tab.
- * @param cancelled Aborted when the client gives up the call.
+ * @param givenUp Aborted when nobody waits for the result any more; not yet when this is called.
  * @param timings Adds up what the call waits for.
  */
 async function execute(
+  connection: chrome.runtime.Port,
   session: string,
   code: string,
   pick: PickTab,
   timeoutMs: number,
   startBy: number,
-  cancelled: AbortSignal,
+  givenUp: AbortSignal,
   timings: Timings,
 ): Promise<ToolResult> {
-  const connection = await connect();
   const abort = new AbortController();
   /** Whether the script has ended. Calls that it did not wait for may still be at work. */
   let over = false;
@@ -473,7 +476,7 @@ async function execute(
   aborted.catch(() => undefined);
 
   activeRuns.set(session, run);
-  cancelled.addEventListener('abort', onCancel, { once: true });
+  givenUp.addEventListener('abort', onCancel, { once: true });
   try {
     // A slow page must not keep a cancelled call, and with it the session's next one, waiting.
     const { tab: picked, note } = await timings.measure('the tab', Promise.race([pick(), aborted]));
@@ -496,7 +499,7 @@ async function execute(
     return await format(run, tab.id, result);
   } finally {
     clearTimeout(timer);
-    cancelled.removeEventListener('abort', onCancel);
+    givenUp.removeEventListener('abort', onCancel);
     activeRuns.delete(session);
     run.steps.clear();
     events.close();

@@ -264,7 +264,8 @@ export async function responseBody(
 }
 
 interface Expectation {
-  found: (ResponseData | { error: string })[];
+  /** Matching responses, or why there is none, and when each came. */
+  found: { item: ResponseData | { error: string }; at: number }[];
   /** Addresses of data requests that did not match, for the timeout message. */
   others: string[];
   wake: () => void;
@@ -286,7 +287,7 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
   const release = await watchTraffic(tabId, 'response');
   const expectation: Expectation = { found: [], others: [], wake: () => {}, stop: () => {} };
   const report = (item: ResponseData | { error: string }) => {
-    expectation.found.push(item);
+    expectation.found.push({ item, at: Date.now() });
     expectation.wake();
   };
   const stopListening = listen(tabId, (method, params, sessionId) => {
@@ -361,7 +362,9 @@ export async function nextResponse(
       if (signal?.aborted) onAbort();
     });
   }
-  const response = expectation.found[index];
+  const { item: response, at } = expectation.found[index];
+  // The script may have asked for it late, because it took long to decide about the one before.
+  if (at > deadline) throw new ToolError(noResponse(expectation, timeoutMs));
   if ('error' in response) throw new ToolError(`waitForResponse: ${response.error}`);
   return response;
 }

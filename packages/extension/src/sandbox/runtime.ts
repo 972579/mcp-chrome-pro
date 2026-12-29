@@ -839,7 +839,14 @@ class Page {
         for (let index = 0; ; index += 1) {
           const data = await this._call<ResponseData>('response.wait', id, index, limits);
           const response = new PageResponse(data);
-          if (typeof match !== 'function' || (await match(response))) return response;
+          if (typeof match !== 'function') return response;
+          const late = pause(Math.max(limits.until - Date.now(), 0)).then(() => 'late' as const);
+          const isMatch = await Promise.race([match(response), late]);
+          if (isMatch === 'late')
+            throw new Error(
+              `waitForResponse: the predicate did not decide about ${response.url()} within ${timeout}ms`,
+            );
+          if (isMatch) return response;
         }
       } finally {
         // Not awaited, because the script need not wait for it. The end of the run cleans up, too.

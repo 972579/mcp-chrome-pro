@@ -88,6 +88,22 @@ test('a predicate that turns down one response after another does not wait for e
   assert.ok(ms < 2500, `${ms} ms`);
 });
 
+test('a predicate that takes long does not make the wait longer', async () => {
+  // The answer that fits is asked for when the time is already up.
+  const code = `const started = Date.now();
+    await page.evaluate(() => { fetch('/api/search?n=1&ms=0'); setTimeout(() => fetch('/api/search?n=2&ms=0'), 250); });
+    const wait = page.waitForResponse(async (r) => {
+      if (r.json().n === '2') return true;
+      await page.waitForTimeout(400);
+      return false;
+    }, () => page.evaluate(() => fetch('/api/search?n=1&ms=0').then(() => 0)), { timeout: 150 });
+    const error = await wait.then(() => 'accepted', (error) => error.message);
+    return [error, Date.now() - started]`;
+  const [error, ms] = await go(code);
+  assert.match(error, /the predicate did not decide about .*n=1.* within 150ms/);
+  assert.ok(ms < 380, `${ms} ms`);
+});
+
 test('returning the response shows its data', async () => {
   const value = await go(
     "return await page.waitForResponse('/api/search', () => page.click('#go'))",

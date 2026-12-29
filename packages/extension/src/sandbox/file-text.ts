@@ -24,7 +24,10 @@ function csv(rows: unknown[]): string {
   let lines: unknown[][];
   if (rows.length && rows.every(isRecord)) {
     const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
-    lines = [keys, ...rows.map((row) => keys.map((key) => row[key]))];
+    // Not what objects have by themselves: a column can be named `constructor`.
+    const field = (row: object, key: string) =>
+      Object.hasOwn(row, key) ? (row as Record<string, unknown>)[key] : undefined;
+    lines = [keys, ...rows.map((row) => keys.map((key) => field(row, key)))];
   } else lines = rows.map((row) => (Array.isArray(row) ? row : [row]));
   return lines.map((line) => `${line.map(csvField).join(',')}\n`).join('');
 }

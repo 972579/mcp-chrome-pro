@@ -56,5 +56,8 @@ describe('fileText', () => {
       ]),
     ).toBe('id,tags,name\n1,"[""x""]",\n2,,\n');
     expect(fileText('a.csv', [])).toBe('');
+    // Every object has something under these names.
+    const rows = [{ id: 1 }, { id: 2, constructor: '张三', toString: 'x' }];
+    expect(fileText('a.csv', rows)).toBe('id,constructor,toString\n1,,\n2,张三,x\n');
   });
 });

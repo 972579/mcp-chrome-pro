@@ -303,6 +303,26 @@ export async function activate(tabId: number): Promise<void> {
   await connection.activated;
 }
 
+/** What Chrome says about a command that was under way when its connection ended. */
+const CUT_OFF = /detached while handling/i;
+/** Time for the event that says why the connection has ended. It comes right after the error. */
+const REASON_MS = 100;
+
+/**
+ * Send a command through an open connection.
+ * @returns The command's result. When the connection ends meanwhile, whoever is told of the reason
+ *   gets to act on it first.
+ */
+async function command<T>(target: object, method: string, params?: object): Promise<T> {
+  try {
+    return (await chrome.debugger.sendCommand(target as any, method, params as any)) as T;
+  } catch (error) {
+    if (!CUT_OFF.test(messageOf(error))) throw error;
+    await sleep(REASON_MS);
+    throw new DebuggerUnavailableError('The connection to the tab ended during this step.');
+  }
+}
+
 /**
  * Send a protocol command, attaching for the duration of the call when nobody holds the tab.
  * @param tabId Target tab.
@@ -320,19 +340,11 @@ export async function send<T = any>(
   const connection = connections.get(tabId);
   if (connection?.holders.size) {
     await connection.ready;
-    return (await chrome.debugger.sendCommand(
-      { tabId, sessionId } as any,
-      method,
-      params as any,
-    )) as T;
+    return command<T>({ tabId, sessionId }, method, params);
   }
   await hold(tabId, 'command');
   try {
-    return (await chrome.debugger.sendCommand(
-      { tabId, sessionId } as any,
-      method,
-      params as any,
-    )) as T;
+    return await command<T>({ tabId, sessionId }, method, params);
   } finally {
     release(tabId, 'command');
   }

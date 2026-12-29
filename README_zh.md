@@ -6,7 +6,7 @@
 
 - **直接用你的标签页。** 页面已经打开就在原标签页操作，沿用你的登录状态；没打开才在后台新开。不建分组，不抢焦点。
 - **一次调用完成多步。** AI 用 Playwright 的写法写一小段脚本：定位、操作、等待、读取、循环，一次调用顶十几次。
-- **轻量。** 只有 4 个工具，定义约 1500 token；扩展约 170 KB。
+- **轻量。** 只有 4 个工具，定义约 1700 token；扩展约 210 KB。
 - **本地运行。** 所有内容都在你的电脑上执行，服务只监听 127.0.0.1，拒绝网页发来的请求，还可以要求令牌。
 
 ## 安装
@@ -94,24 +94,29 @@ return await page.save('orders.csv', rows); // {path, bytes}
 
 ### 调试页面样式
 
-AI 可以先查清页面为什么显示不对，在打开的页面上试改并检查效果，再去改源码：
+AI 会先查清页面为什么显示不对，在打开的页面上反复试改到满意，改完源码后再核对源码是否真的达到同样效果。只依赖浏览器本身和标准 source map，任何框架都能用。
 
 ```js
-const why = await page.inspect('.card', { props: ['margin'] });
-// margin-top: 0px ← .box .card { margin-top: 0 !important } (/app.css:3); overrides .card { margin: 20px } (/app.css:2)
-await page.visual.mark('before');
-const tried = await page.css.preview('.box .card', {
-  marginTop: '8px !important',
-  borderRadius: 12,
-});
-return [why.styles, tried, await page.visual.diff('before'), await page.layout()];
+await page.measure('.toolbar > *');
+// 一行元素，间距 8, 8, 12px；b → button：右侧 12px，中线对齐……
+await page.inspect('.card', { props: ['margin'] });
+// margin-top: 0px ← .box .card { margin-top: 0 !important } (src/card.scss:3); overrides .card { margin: 20px } (src/card.scss:2)
+await page.css.preview('.box .card', { marginTop: '8px !important', borderRadius: 12 });
+await page.css.export();
+// .box .card { margin-top: 8px !important; /* replaces .box .card { margin-top: 0 !important } (src/card.scss:3) */ ……
+await page.css.verify(); // 改完源码后：{ ok: true, checked: 2 }
 ```
 
-- `inspect` 说明每个属性由哪条规则决定、在哪个文件哪一行、覆盖了哪些规则。Vue 和 React 18 及更早的开发版本还会给出组件文件。
-- `css.preview` 不改动页面自己的样式，在禁止外部样式的页面上也能用，并会指出哪些声明没有生效、为什么。`css.reset()` 全部撤销，`css.export()` 导出 CSS。页面刷新或会话结束后预览自动消失。
-- `layout` 找出让页面变宽的元素、被遮挡的控件、被截断的文字和变形的图片。
+- `inspect` 说明每个属性由哪条规则决定、在哪个文件哪一行、覆盖了哪些规则，以及声明为什么不起作用。能追踪 CSS 变量，也能查看 `:hover` 和 `::before`。Vue 和 React 18 及更早的开发版本还会给出组件文件。
+- `css.preview` 不改动页面自己的样式，在禁止外部样式的页面上也能用。它会说明改变了什么（包括尺寸），以及没有生效的声明缺什么。新值会取代旧值，`css.undo()` 退回上一步。
+- `css.variants` 把几种方案拼在一张图里，方便你挑选。
+- `css.export` 给出最终结果，并注明该改源码里的哪条规则、在哪里。`css.verify` 在改完源码后核对效果，页面刷新过也可以。
+- `measure` 给出间距和对齐情况；`css.compare` 列出两个元素的样式差异，可以跨标签页。
+- `layout` 找出让页面变宽的元素、被遮挡的控件、被截断或重叠的文字、超出容器或被压缩的元素、变形的图片，可以一次检查多个窗口宽度。
 - `visual.mark` 和 `visual.diff` 对比改动前后的页面，并附上对比图。
 - `setViewportSize({ width: 390, height: 844, mobile: true })` 模拟手机，脚本结束时自动还原。
+
+试改样式期间，Chrome 的调试提示条会在最后一步之后保留一分钟（平时是十秒），这样页面不会在两步之间上下跳动。
 
 ### 需要你参与的步骤
 
@@ -212,10 +217,11 @@ pnpm install
 pnpm build
 pnpm test        # 单元测试
 pnpm test:e2e    # 用临时配置启动真实 Chrome；HEADED=1 可看到界面
+pnpm test:soak   # 随机操作约一分钟，检查有没有残留
 ```
 
-`pnpm vendor:playwright [标签]` 用于更新页面引擎。
+`pnpm vendor:playwright [标签]` 用于更新页面引擎，`pnpm vendor:devtools` 用于更新判断样式为何不生效的规则。
 
 ## 许可证
 
-[MIT](LICENSE)。包含 Playwright 的代码（Apache-2.0）。
+[MIT](LICENSE)。包含 Playwright（Apache-2.0）和 Chrome DevTools（BSD-3-Clause）的代码。

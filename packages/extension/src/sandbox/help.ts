@@ -17,14 +17,30 @@ A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .c
     'page.markdown({selector, links, maxChars}): the article or main content as Markdown, without menus, forms and hidden parts. links:true keeps addresses. locator.markdown() does one element.',
   save: 'const {path} = await page.save("orders.csv", rows) writes data to a new file and returns where it is; use it instead of returning more than some thousand characters. Text stays as it is, .csv takes lists or objects, everything else becomes JSON. UTF-8; for Excel put "\\ufeff" before a text. Files go to ~/.mcp-chrome-pro/files.',
   screenshot:
-    'page.screenshot({fullPage, selector, clip:{x,y,width,height}, type:"jpeg|png"}) attaches an image to the result; long pages become up to 4 images. {labels:true} marks the controls in the viewport with their refs, for icons and maps.',
+    'page.screenshot({fullPage, selector, clip:{x,y,width,height}, type:"jpeg|png"}) attaches an image to the result; long pages become up to 4 images. Small elements are enlarged; {scale: 1-4} decides about that, and {padding: 20} shows what is around the element. {labels:true} marks the controls in the viewport with their refs, for icons and maps.',
   inspect:
-    'await page.inspect("#save", {props: ["margin", "color"]}) or locator.inspect() tells why an element looks as it does: size, flex or grid context, and for each property the rule that decides, its file and line, and the rules it overrides. Without props: all that the page sets. `file` is the component in development builds of Vue and React up to 18.',
-  css: 'await page.css.preview(".card", {marginTop: 8, color: "teal"}) or page.css.preview("css text") tries styles out without touching the page\'s own; also where addStyleTag is blocked. It returns an id, what changed, and withoutEffect: declarations that a stronger rule overrides, so they would not work in the source either. Then page.screenshot(). page.css.reset(id) ends one, reset() all, export() returns the CSS. Previews last until reset, a reload, or the end of the session. Last argument {frame: "iframe#x"} for an iframe.',
+    'await page.inspect("#save", {props: ["margin", "color"]}) or locator.inspect() tells why an element looks as it does: size, elements around and in it, flex or grid context, and for each property the rule that decides, its file and line (that of the Sass or Less source where a source map leads there), the rules it overrides, and why it has no effect. Without props: all that the page sets. {state: "hover"} looks at it as if somebody pointed at it (also active, focus, focus-visible), {pseudo: "::before"} at that part. variables says where custom properties come from, mistakes what the browser does not understand; `file` is the component in development builds of Vue and React up to 18.',
+  css: `await page.css.preview(".card", {marginTop: 8, color: "teal"}) or page.css.preview("css text") tries styles out without touching the page's own; also where addStyleTag is blocked. A later value for the same selector and property replaces the earlier one. It returns changed, sizes (before → after), withoutEffect (a stronger rule, or the layout ignores it, with the reason), hadThisValueBefore, notNow (only for :hover and the like) and invalid.
+undo() takes the last step back, reset(id) one, reset() all. export() returns the CSS that is left, with a comment on each line: the rule of the page to change, and its file and line.
+variants(".card", {tight: {padding: 4}, loose: {padding: 16}}) shows several in one picture, for the user to choose, and leaves the page as it was.
+verify() after the source was changed, and after a reload if the page needs one: compares the page's own styles with what was tried out and says what is missing. compare(a, b) lists in what two elements differ and why; locators of another tab are fine.
+Previews last until reset, a reload, or the end of the session; export() and verify() know them after a reload, too. Last argument {frame: "iframe#x"} for an iframe.`,
   layout:
-    'await page.layout({selector}) measures what is wrong with a page: overflow (what makes it wider than the window), controls in the window that something covers, texts that are cut without an ellipsis, distorted images. For other sizes call it after setViewportSize in the same run.',
+    'await page.layout({selector}) measures what is wrong with a page: overflow (what makes it wider than the window), controls that something covers and why (z-index), texts that are cut, stick out or lie on each other, elements that stick out of their box or that a flex row has squeezed, distorted images. With selector it also reports uneven gaps and elements that are not quite in line. {widths: [390, 768, 1440]} looks at several window sizes in one call.',
+  styling: `From "this looks wrong" to the changed source, on any page and with any framework.
+1. Look: await page.screenshot({selector: ".toolbar", padding: 20}); return [await page.measure(".toolbar > *"), await page.layout({selector: ".toolbar"})]
+2. Find out why: return await page.inspect(".toolbar .save", {props: ["margin", "height"]})
+3. Try, several times if need be: await page.visual.mark("before"); const r = await page.css.preview(".toolbar .save", {marginTop: 0}); await page.screenshot({selector: ".toolbar"}); return r
+   Not sure which is best? page.css.variants(".toolbar", {tight: {gap: 4}, loose: {gap: 12}}) shows the user all in one picture.
+4. return await page.css.export() says which rule to change in which file. Edit that rule there. What is in minified files, in a style attribute or "added by a script" has its source elsewhere: search the project for the selector.
+5. Reload if the page does not do so by itself, then return [await page.css.verify(), await page.visual.diff("before")]. verify() is the proof that the source does it; without it a preview may still be what you see.
+For "make it like that one": page.css.compare(a, b). For hover styles: page.hover(selector) before the screenshot, in the same run. For phones: page.layout({widths: [390, 768, 1440]}).`,
+  measure:
+    'await page.measure("label", "input", ".btn") gives size and place of all visible elements that match, how each one lies to the one before it (gap, which edges are in line, by how many pixels others differ), and for three or more whether gaps and sizes are the same. measure(".row > *") does a whole row.',
+  emulateMedia:
+    'await page.emulateMedia({colorScheme: "dark", reducedMotion: "reduce", media: "print"}) until the script ends. Do what needs it in the same run.',
   visual:
-    'await page.visual.mark("before") keeps how the page looks; after a change, also in a later run or after a reload, await page.visual.diff("before", {ignore: [".clock"], threshold: 0.1}) returns the share of changed pixels, the regions with their elements, and an image with both next to each other. mark takes {selector} or {fullPage: true}. Animations are held at their end.',
+    'await page.visual.mark("before") keeps how the page looks; after a change, also in a later run or after a reload, await page.visual.diff("before", {ignore: [".clock"], threshold: 0.1}) returns the share of changed pixels, the regions with their elements, and an image with both next to each other. mark takes {selector} or {fullPage: true}. Animations are held at their end, and pictures and fonts are waited for. Use the same window size for both.',
   setViewportSize:
     'await page.setViewportSize({width: 390, height: 844, mobile: true, scale: 3}) until the script ends or setViewportSize(null). So take screenshots of several sizes in one run: for (const width of [390, 768, 1440]) { await page.setViewportSize({width, height: 900}); await page.screenshot(); }. mobile lays out like a phone, which means 980px wide for pages without a viewport meta tag, and has touch; the user agent stays.',
   console:
@@ -81,6 +97,12 @@ export function help(name?: string): string {
     waitForEvent: 'on',
     frame: 'frames',
     preview: 'css',
+    compare: 'css',
+    variants: 'css',
+    verify: 'css',
+    styles: 'styling',
+    style: 'styling',
+    responsive: 'layout',
     viewport: 'setViewportSize',
   };
   return (

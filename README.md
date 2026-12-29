@@ -6,7 +6,7 @@ An MCP server that lets AI assistants work in the Chrome tabs you already have o
 
 - **Your tabs, as they are.** It uses the open tab that shows the page, with your sign-ins. If there is none, it opens one in the background. No tab groups, no stolen focus.
 - **Many steps per call.** The assistant writes a short script with Playwright's API: locate, act, wait, read, loop. One call replaces a dozen.
-- **Small.** Four tools, about 1,500 tokens of definitions. The extension is about 170 KB.
+- **Small.** Four tools, about 1,700 tokens of definitions. The extension is about 210 KB.
 - **Local.** Everything runs on your machine. The server listens on 127.0.0.1, refuses requests from web pages, and can require a token.
 
 ## Install
@@ -94,24 +94,29 @@ It covers navigation, locators, mouse, keyboard, iframes (cross-origin too), sha
 
 ### Working on a page's styles
 
-The assistant can find out why something looks wrong, try a change on the open page, and check the result before it touches the source:
+The assistant finds out why something looks wrong, tries changes on the open page until they are right, and then checks that the source really does the same. This works with every framework, because it relies only on what the browser itself knows, and on source maps.
 
 ```js
-const why = await page.inspect('.card', { props: ['margin'] });
-// margin-top: 0px ← .box .card { margin-top: 0 !important } (/app.css:3); overrides .card { margin: 20px } (/app.css:2)
-await page.visual.mark('before');
-const tried = await page.css.preview('.box .card', {
-  marginTop: '8px !important',
-  borderRadius: 12,
-});
-return [why.styles, tried, await page.visual.diff('before'), await page.layout()];
+await page.measure('.toolbar > *');
+// a row with gaps of 8, 8, 12px; b → button: 12px to the right; middles in line …
+await page.inspect('.card', { props: ['margin'] });
+// margin-top: 0px ← .box .card { margin-top: 0 !important } (src/card.scss:3); overrides .card { margin: 20px } (src/card.scss:2)
+await page.css.preview('.box .card', { marginTop: '8px !important', borderRadius: 12 });
+await page.css.export();
+// .box .card { margin-top: 8px !important; /* replaces .box .card { margin-top: 0 !important } (src/card.scss:3) */ …
+await page.css.verify(); // after the source was changed: { ok: true, checked: 2 }
 ```
 
-- `inspect` names the rule that decides about each property, its file and line, and the rules it overrides. In development builds of Vue, and of React up to 18, it also names the file of the component.
-- `css.preview` leaves the page's own styles alone and works where the page forbids others. It says which declarations have no effect and why. `css.reset()` takes everything back, `css.export()` returns the CSS. Previews end with a reload or with the session.
-- `layout` finds what makes a page wider than the window, covered controls, cut texts and distorted images.
+- `inspect` names the rule that decides about each property, its file and line, the rules it overrides, and why a declaration has no effect. It follows CSS variables and looks at `:hover` and `::before`, too. In development builds of Vue, and of React up to 18, it also names the file of the component.
+- `css.preview` leaves the page's own styles alone and works where the page forbids others. It says what changed, also in size, and what every declaration without effect lacks. A new value replaces the earlier one; `css.undo()` takes the last step back.
+- `css.variants` shows several versions in one picture, so that you can choose.
+- `css.export` returns what is left, with the rule to change and its place in the source. `css.verify` compares the page's own styles with it afterwards, also after a reload.
+- `measure` gives gaps and alignment, `css.compare` lists in what two elements differ, also in two tabs.
+- `layout` finds what makes a page wider than the window, covered controls, texts that are cut or lie on each other, elements that stick out or were squeezed, and distorted images, in several window sizes if you like.
 - `visual.mark` and `visual.diff` compare how the page looks, with an image of before and after.
 - `setViewportSize({ width: 390, height: 844, mobile: true })` emulates a phone until the script ends.
+
+While styles are being tried out, Chrome's debugging bar stays for a minute after the last step instead of ten seconds, so that the page does not jump between two steps.
 
 ### Steps that involve you
 
@@ -212,10 +217,11 @@ pnpm install
 pnpm build
 pnpm test        # unit tests
 pnpm test:e2e    # real Chrome in a temporary profile; HEADED=1 shows it
+pnpm test:soak   # does things at random for a minute and looks for what is left behind
 ```
 
-`pnpm vendor:playwright [tag]` updates the page engine.
+`pnpm vendor:playwright [tag]` updates the page engine, `pnpm vendor:devtools` the rules that say why a style has no effect.
 
 ## License
 
-[MIT](https://github.com/972579/mcp-chrome-pro/blob/master/LICENSE). Includes code from Playwright (Apache-2.0).
+[MIT](https://github.com/972579/mcp-chrome-pro/blob/master/LICENSE). Includes code from Playwright (Apache-2.0) and Chrome DevTools (BSD-3-Clause).

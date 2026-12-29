@@ -206,6 +206,27 @@ const scenarios = {
     const { 'Network.enable': enable, 'Network.getResponseBody': bodies } = counts;
     return { ms: Number(ms.toFixed(1)), enable, bodies };
   },
+  /** Explaining and trying out styles, on a page of ordinary size and on a very large one. */
+  async styles({ mcp, open }) {
+    const result = {};
+    for (const [name, path, selector] of [
+      ['small', '/form', 'button'],
+      ['large', '/large', 'td >> nth=5'],
+    ]) {
+      const tab = await open(path);
+      const codes = {
+        inspect: `return (await page.inspect('${selector}', { props: ['color', 'padding'] })).styles.length`,
+        preview: `const { id } = await page.css.preview('${selector.split(' ')[0]}', { paddingTop: 7 }); await page.css.reset(id); return id`,
+        layout: 'return (await page.layout()).problems.length',
+      };
+      for (const [what, code] of Object.entries(codes)) {
+        const list = [];
+        for (let i = 0; i < 9; i += 1) list.push((await timed(() => mcp.run(code, { tab })))[0]);
+        result[`${name} ${what}`] = summary(list.slice(1)).median;
+      }
+    }
+    return result;
+  },
   /** How long the hint takes when an element is missing and iframes do not answer. */
   async missing({ mcp, open }) {
     const tab = await open(`/dead-frames`);

@@ -23,6 +23,8 @@ const b = useBrowser(12434, {
     part.attachShadow({ mode: 'open' }).append(root)</script>`,
   '/shows-parts': '<title>Shows parts</title><iframe src="/parts"></iframe>',
   '/inner': '<button onclick="this.textContent=\'inner hit\'">Inside</button>',
+  // A page that uses its elements again for other things, as frameworks do.
+  '/reused': `<title>Reused</title><button id=one onclick="document.title='hit '+this.textContent">View</button><div id=list>${Array.from({ length: 60 }, (_, i) => `<button onclick="document.title='hit '+this.textContent">Delete order ${i}</button>`).join('')}</div>`,
   '/article': `<title>Article</title><nav><a href=/x>Menu entry</a></nav><div class=layout><aside>Advert</aside><div class=content>
     <h1>Big <em>news</em></h1><p>${words(60)} with a <a href="/form">link</a> and <code>code</code>.</p><h2>List</h2><ol><li>One<ul><li>Nested</ul><li>Two</ol>
     <table><tr><th>A<th>B<tr><td>1<td>2|3</table><pre><code class="language-js">let a = 1;\n  b();</code></pre><blockquote>Quote</blockquote><p style="display:none">Secret</p><button>Share</button></div></div><footer>Imprint</footer>`,
@@ -114,6 +116,33 @@ test('refs stay valid after a search and after a look at a part of the page', as
   assert.equal(await read(), 'Edit 303');
   await b.mcp.run("await page.evaluate(() => document.querySelector('table').remove())", { tab });
   await assert.rejects(read(), /this ref is gone from the page/);
+});
+
+test('refs do not lead to an element that has become something else', async () => {
+  const tab = await b.open('/reused');
+  const read = async (args) => (await b.mcp.call('snapshot', { tab, ...args })).text;
+  const refOf = (text, name) => new RegExp(`button "${name}" \\[ref=(\\w+)\\]`).exec(text)[1];
+  const click = (ref) =>
+    b.mcp.run(`await page.click('${ref}', { timeout: 300 }); return page.title()`, { tab });
+
+  const view = refOf(await read({ full: true }), 'View');
+  await b.mcp.run("await page.evaluate(() => { one.textContent = 'Remove'; })", { tab });
+  const remove = refOf(await read({ full: true }), 'Remove');
+  assert.notEqual(remove, view);
+  await assert.rejects(click(view), /this ref is gone from the page/);
+  assert.equal(await click(remove), 'hit Remove');
+
+  // This one is in the part of a long list that a snapshot does not look at, so it has no new ref.
+  const order = refOf(await read({ search: 'Delete order 42' }), 'Delete order 42');
+  await read({ full: true });
+  assert.equal(await click(order), 'hit Delete order 42', 'nothing has changed yet');
+  await b.mcp.run(
+    "await page.evaluate(() => [...list.children].forEach((row, i) => { row.textContent = 'Delete order ' + (i + 7); }))",
+    { tab },
+  );
+  await read({ full: true });
+  await assert.rejects(click(order), /this ref is gone from the page/);
+  assert.equal(await b.mcp.run('return page.title()', { tab }), 'hit Delete order 42');
 });
 
 test('long lists are shortened in the page, and a search still finds everything in them', async () => {

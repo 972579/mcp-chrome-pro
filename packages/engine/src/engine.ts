@@ -642,9 +642,48 @@ const CONTROL_ROLES = new Set(
   ),
 );
 
+/** What Playwright keeps on an element that had a ref in a snapshot. */
+const refOf = (element: Element) =>
+  (element as { _ariaRef?: { ref: string; role: string; name: string } })._ariaRef;
+
 /**
- * Take a snapshot. Refs of earlier ones stay valid as long as their elements are on the page, also
- * when this one shows only a part of it or what was searched.
+ * Whether a ref still stands for what the snapshot with it said. Pages use elements again, for
+ * example for another row of a list, and a ref must not lead to a "Delete" that was a "View" then.
+ * @param element Element that had the ref.
+ */
+function isSame(element: Element): boolean {
+  // Playwright gives iframes no name.
+  if (/^I?FRAME$/.test(element.nodeName)) return true;
+  const { getAriaRole, getElementAccessibleNameText, normalizeWhiteSpace } = injected!.utils;
+  const known = refOf(element)!;
+  return (
+    known.role === (getAriaRole(element) ?? 'generic') &&
+    known.name === normalizeWhiteSpace(getElementAccessibleNameText(element, false))
+  );
+}
+
+/** Stands for an element that is no longer what it was; refs to it are gone. */
+const GONE = document.createElement('i');
+
+/**
+ * Keep the ref of an element that the latest snapshot does not show. Names take a while to work
+ * out, so this looks whether the element is still the same only when the ref is used, and once for
+ * each snapshot: a button may change its name when it is pressed.
+ * @param kept Element that had the ref.
+ */
+function keepRef(kept: Element) {
+  let same: boolean | undefined;
+  return {
+    kept,
+    get element() {
+      return (same ??= isSame(kept)) ? kept : GONE;
+    },
+  };
+}
+
+/**
+ * Take a snapshot. Refs of earlier ones stay valid as long as their elements are on the page with
+ * the same role and name, also when this one shows only a part of it or what was searched.
  * @param root Element to start from.
  * @param skip Says what to leave out.
  * @param depth Levels to show; all without it.
@@ -654,8 +693,12 @@ function takeAria(root: Element, skip: Skip, depth?: number): string {
   const earlier = injected!._lastAriaSnapshotForQuery?.info;
   const text = injected!.ariaSnapshot(root, { mode: 'ai', depth, skip });
   const info = injected!._lastAriaSnapshotForQuery!.info;
-  for (const [ref, entry] of earlier ?? [])
-    if (!info.has(ref) && entry.element.isConnected) info.set(ref, entry);
+  for (const [ref, entry] of earlier ?? []) {
+    if (info.has(ref)) continue;
+    const element = entry.kept ?? entry.element;
+    // An element with another ref has been seen to be something else.
+    if (element.isConnected && refOf(element)?.ref === ref) info.set(ref, keepRef(element));
+  }
   return text;
 }
 

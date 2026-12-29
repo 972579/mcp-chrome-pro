@@ -17,7 +17,10 @@ declare module '@playwright-injected' {
   }
   export class InjectedScript {
     /** Elements of the last snapshot by ref; this is where refs are looked up. */
-    _lastAriaSnapshotForQuery?: { info: Map<string, { element: Element }> };
+    _lastAriaSnapshotForQuery?: {
+      /** `kept` is what an entry of ours has besides, see `keepRef` in engine.ts. */
+      info: Map<string, { readonly element: Element; readonly kept?: Element }>;
+    };
     constructor(window: Window, options: Record<string, unknown>);
     parseSelector(selector: string): ParsedSelector;
     querySelectorAll(selector: ParsedSelector, root: Node): Element[];
@@ -27,6 +30,7 @@ declare module '@playwright-injected' {
       getAriaRole(element: Element): string | null;
       getElementAccessibleNameText(element: Element, includeHidden: boolean): string;
       isElementVisible(element: Element): boolean;
+      normalizeWhiteSpace(text: string): string;
     };
     generateSelectorSimple(element: Element): string;
     previewNode(node: Node): string;

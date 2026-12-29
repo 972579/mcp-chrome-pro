@@ -29,8 +29,15 @@ class NoMatch extends NotReady {}
 /** Minimum time an animated element must keep its position before it counts as stable. */
 const STABLE_MS = 30;
 
-/** Message key a parent frame uses to tell an iframe's document apart from its siblings. */
-const TOKEN_KEY = '__mcpFrameToken';
+/** The part of Chrome's API for injected scripts that is needed here. */
+declare const chrome: { runtime: { getManifest(): { version: string } } };
+
+/**
+ * Message key a parent frame uses to tell an iframe's document apart from its siblings. It contains
+ * the version because an update of the extension does not remove the engine of the old version from
+ * open pages. That one still listens, and would keep the messages for this one to itself.
+ */
+const TOKEN_KEY = `__mcpFrameToken:${chrome.runtime.getManifest().version}`;
 let receivedToken: string | undefined;
 /** Called when a token arrives, by those who wait for one. */
 const tokenWaits = new Set<() => void>();

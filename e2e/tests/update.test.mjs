@@ -9,7 +9,15 @@ import { useBrowser } from '../lib/setup.mjs';
 
 const npm = fakeNpm();
 npm.publish({ latest: '9.0.0', error: 'permission denied' });
-const b = useBrowser(12436, undefined, { packageRoot: npm.packageRoot, managed: true });
+const pages = {
+  '/inner': '<title>Inner</title><input id=n>',
+  // One iframe in the process of the page and one of another site.
+  '/outer': (url, _request, response) =>
+    response.end(
+      `<title>Outer</title><iframe id=near src="/inner"></iframe><iframe id=far src="http://localhost:${url.searchParams.get('port')}/inner"></iframe>`,
+    ),
+};
+const b = useBrowser(12436, pages, { packageRoot: npm.packageRoot, managed: true });
 after(() => npm.remove());
 
 const versions = (extension, bridge = extension) =>
@@ -91,4 +99,25 @@ test('an update waits for consent while a script runs, and then lets no other on
   await popup.until(versions('9.1.0'));
   await script;
   assert.equal(await (await new McpClient(b.port).connect()).run('return 1 + 1'), 2);
+});
+
+// The engine of the old version stays in open pages. It used to take the messages by which the new
+// one finds out which document an iframe shows, so such iframes did not answer until a reload.
+test('iframes used before an update still answer after it, without a reload of the page', async () => {
+  npm.publish({ latest: '9.2.0' });
+  b.mcp = await new McpClient(b.port).connect();
+  const tab = await b.open(`/outer?port=${b.site.port}`);
+  const fill = `for (const id of ['near', 'far']) await page.frameLocator('#' + id).locator('#n').fill('kept ' + id)`;
+  await b.mcp.run(fill, { tab });
+  let popup = await openPopup(b.chrome);
+  await popup.press('Check for updates');
+  await popup.press('Update to 9.2.0');
+  popup = await reopened(popup);
+  await popup.until(versions('9.2.0'));
+
+  const client = await new McpClient(b.port).connect();
+  const read = `const values = []; for (const id of ['near', 'far']) values.push(await page.frameLocator('#' + id).locator('#n').inputValue());
+    return [...values, (await page.frames()).length]`;
+  assert.deepEqual(await client.run(read, { tab }), ['kept near', 'kept far', 3]);
+  await popup.close();
 });

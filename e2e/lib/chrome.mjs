@@ -31,10 +31,11 @@ export function findChrome() {
 
 /**
  * Launch Chrome in a temporary profile and load unpacked extensions through the debugging pipe.
- * @param {{port: number, extensions?: string[], headless?: boolean, packageRoot?: string, managed?: boolean, build?: string}} options
+ * @param {{port: number, extensions?: string[], headless?: boolean, packageRoot?: string, managed?: boolean, build?: string, args?: string[]}} options
  *   MCP port and additional extension folders. `packageRoot` is another copy of the npm package to
  *   take the bridge from. `build` is a folder with an older `bridge` and `extension` to compare with. With `managed` the extension is loaded from the folder that the bridge
- *   keeps up to date, as after a normal installation. Set HEADED=1 to see the browser.
+ *   keeps up to date, as after a normal installation. `args` are more switches for Chrome. Set
+ *   HEADED=1 to see the browser.
  * @returns {Promise<object>} `cdp(method, params, sessionId)`, `profile`, `home`, `close()`. The
  *   bridge's process id is in `host.pid` in `home`.
  */
@@ -45,6 +46,7 @@ export async function launch({
   packageRoot = path.join(repoRoot, 'packages/bridge'),
   managed = false,
   build,
+  args = [],
 }) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chrome-pro-e2e-'));
   const home = path.join(profile, 'bridge-home');
@@ -107,6 +109,7 @@ export async function launch({
       '--window-size=1280,900',
       ...(headless ? ['--headless=new'] : ['--window-position=4000,4000']),
       ...(process.env.CI ? ['--no-sandbox'] : []),
+      ...args,
       'about:blank',
     ],
     // A process group of its own, so that `close` can also end the processes Chrome started.

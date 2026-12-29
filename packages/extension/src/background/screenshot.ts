@@ -69,6 +69,19 @@ export async function captureImage(tabId: number, params: object): Promise<strin
   }
 }
 
+/** Pixels per CSS pixel that scripts pretend, by tab, see `pretendScale`. */
+const pretended = new Map<number, number>();
+
+/**
+ * Remember that a tab pretends to be on another screen, because Chrome's answers do not say so.
+ * @param tabId Target tab.
+ * @param scale Pixels of the screen per CSS pixel; undefined for the user's own screen.
+ */
+export function pretendScale(tabId: number, scale?: number): void {
+  if (scale) pretended.set(tabId, scale);
+  else pretended.delete(tabId);
+}
+
 /**
  * Divide an area into images that a model can read. Wide areas are scaled down, high ones cut into
  * parts of equal height.
@@ -151,7 +164,12 @@ export async function takeScreenshot(
     const clip = options.selector ? await elementArea(ctx, options.selector) : options.clip;
     const metrics = await send(tabId, 'Page.getLayoutMetrics');
     const viewport = metrics.cssVisualViewport;
-    const pixelRatio = metrics.visualViewport.clientWidth / viewport.clientWidth || 1;
+    // Areas are captured in pixels of the window, of which a zoomed page has more or fewer than its
+    // own, and images have as many pixels as the screen.
+    const zoom: number = viewport.zoom || 1;
+    const density =
+      pretended.get(tabId) ??
+      (metrics.visualViewport.clientWidth / viewport.clientWidth / zoom || 1);
     const content = metrics.cssContentSize;
     const visible = {
       x: viewport.pageX,
@@ -167,7 +185,13 @@ export async function takeScreenshot(
       const capturing = captureImage(tabId, {
         format,
         ...(format === 'jpeg' ? { quality: 80 } : {}),
-        clip: { ...part, scale: scale / pixelRatio },
+        clip: {
+          x: part.x * zoom,
+          y: part.y * zoom,
+          width: part.width * zoom,
+          height: part.height * zoom,
+          scale: scale / zoom / density,
+        },
         captureBeyondViewport: !!options.fullPage || !!clip,
         optimizeForSpeed: true,
       });

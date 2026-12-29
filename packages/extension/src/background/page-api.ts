@@ -35,7 +35,7 @@ import { startGif, stopGif, type GifOptions } from './gif';
 import * as navigation from './navigation';
 import { pickElement } from './picker';
 import { addRoute, fetchRoute, removeRoutes } from './routes';
-import { takeScreenshot, type ScreenshotOptions } from './screenshot';
+import { pretendScale, takeScreenshot, type ScreenshotOptions } from './screenshot';
 import type { ScriptEvents } from './script-events';
 import { waiting, type Step } from './steps';
 import { limitText, takeSnapshot, type SnapshotOptions } from './snapshot';
@@ -180,9 +180,15 @@ interface ViewportSize {
   scale?: number;
 }
 
-/** Tell the page whether the screen can be touched. */
+/**
+ * Tell the page whether the screen can be touched. Scrollbars of phones show up when the page
+ * changes and fade again, which pictures of the page must not depend on, so there are none.
+ */
 const emulateTouch = (tabId: number, enabled: boolean) =>
-  send(tabId, 'Emulation.setTouchEmulationEnabled', { enabled, maxTouchPoints: enabled ? 5 : 1 });
+  Promise.all([
+    send(tabId, 'Emulation.setTouchEmulationEnabled', { enabled, maxTouchPoints: enabled ? 5 : 1 }),
+    send(tabId, 'Emulation.setScrollbarsHidden', { hidden: enabled }),
+  ]);
 
 /** Size of the window as the page sees it now. The pixel ratio is not in it: it changes earlier. */
 async function windowSize(tabId: number): Promise<string> {
@@ -205,6 +211,7 @@ async function resizeWindow(tabId: number, change: () => Promise<unknown>): Prom
 
 /** Give the page the size of its window back. Never rejects: the tab may be gone. */
 async function restoreViewport(tabId: number): Promise<void> {
+  pretendScale(tabId);
   const change = () =>
     Promise.all([send(tabId, 'Emulation.clearDeviceMetricsOverride'), emulateTouch(tabId, false)]);
   await resizeWindow(tabId, change).catch(() => undefined);
@@ -768,6 +775,7 @@ export const pageMethods: Record<
     const { width, height, scale = 0, mobile = false } = size;
     if (!run.resized.has(tabId)) run.defer(() => restoreViewport(tabId));
     run.resized.add(tabId);
+    pretendScale(tabId, scale);
     const metrics = { width, height, deviceScaleFactor: scale, mobile };
     await resizeWindow(tabId, async () => {
       await send(tabId, 'Emulation.setDeviceMetricsOverride', metrics);

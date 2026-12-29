@@ -222,6 +222,41 @@ test('inspect follows variables, and looks at parts and states of elements', asy
   );
 });
 
+test('several variants are shown in one picture, and none of them stays', async () => {
+  const run = await start();
+  await run(preview('.card', { color: 'teal' }));
+  const tab = await b.open('/page');
+  const code = `return await page.css.variants('.card', { tight: { padding: 2 }, loose: { padding: 30, colour: 'red' } })`;
+  const { text, images } = await b.mcp.call('run', { tab, code });
+  assert.equal(images.length, 1);
+  assert.match(text, /Note: image 1 shows the variants with their names/);
+  const result = JSON.parse(/=> (.*)$/m.exec(text)[1]);
+  assert.deepEqual(result.tight.changed, ['.card padding: 4px → 2px']);
+  assert.deepEqual(result.loose.changed, ['.card padding: 4px → 30px']);
+  assert.deepEqual(result.loose.invalid, ['colour: red']);
+  // The page has what was tried out before, and nothing else.
+  assert.deepEqual(await run(`return [${valueOf('padding-top')}, ${valueOf('color')}]`), [
+    '4px',
+    'rgb(0, 128, 128)',
+  ]);
+  assert.doesNotMatch(await run('return await page.css.export()'), /padding/);
+  const bad = await b.mcp.call('run', {
+    tab,
+    code: "await page.css.variants({ good: '.card { top: 0 }', bad: '.nothing { top: 0 }' })",
+  });
+  assert.match(bad.text, /css\.variants "bad": No element matches/);
+  assert.equal(
+    await run('return await page.evaluate(() => document.adoptedStyleSheets.length)'),
+    1,
+  );
+  assert.equal(
+    await run(
+      'return await page.evaluate(() => /data-mcp/.test(document.documentElement.outerHTML))',
+    ),
+    false,
+  );
+});
+
 test('compiled styles lead to the source they were written in', async () => {
   const tab = await b.open('/compiled');
   const look = (selector) =>

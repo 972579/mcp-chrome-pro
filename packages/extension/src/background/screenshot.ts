@@ -24,6 +24,13 @@ export interface ScreenshotOptions {
   type?: 'jpeg' | 'png';
   /** Mark the controls in the viewport with their refs. */
   labels?: boolean;
+  /**
+   * Image pixels per CSS pixel, at most 4, to see details. Without it small elements are enlarged,
+   * see `enlargementOf`, and everything else is as large as on the page.
+   */
+  scale?: number;
+  /** Space around the element, in CSS pixels, to see what is next to it. */
+  padding?: number;
 }
 
 export interface Screenshot {
@@ -86,15 +93,35 @@ export function pretendScale(tabId: number, scale?: number): void {
   else pretended.delete(tabId);
 }
 
+/** Longest side that a small element gets at most when it is enlarged. */
+const ENLARGED_SIDE = 900;
+const MAX_ENLARGEMENT = 3;
+
+/**
+ * How much to enlarge a small element. A line of one pixel or a button that is not quite in the
+ * middle cannot be seen otherwise, and small images cost a model next to nothing.
+ * @param width Width in CSS pixels.
+ * @param height Height in CSS pixels.
+ * @returns A whole number; 1 for elements that are large enough.
+ */
+export function enlargementOf(width: number, height: number): number {
+  const fitting = Math.floor(ENLARGED_SIDE / Math.max(width, height, 1));
+  return Math.min(Math.max(fitting, 1), MAX_ENLARGEMENT);
+}
+
 /**
  * Divide an area into images that a model can read. Wide areas are scaled down, high ones cut into
  * parts of equal height.
  * @param area Area to capture, in CSS pixels.
+ * @param wantedScale Image pixels per CSS pixel, if there is room for that.
  * @returns The parts from top to bottom, image pixels per CSS pixel, and the height that is left
  *   out because the area is too high.
  */
-export function divideArea(area: Area): { parts: Area[]; scale: number; missing: number } {
-  const scale = Math.min(1, MAX_IMAGE_SIDE / area.width);
+export function divideArea(
+  area: Area,
+  wantedScale = 1,
+): { parts: Area[]; scale: number; missing: number } {
+  const scale = Math.min(wantedScale, MAX_IMAGE_SIDE / area.width);
   const highest = MAX_IMAGE_SIDE / scale;
   const wanted = Math.max(1, Math.ceil(area.height / highest));
   const count = Math.min(wanted, MAX_PARTS);
@@ -127,6 +154,8 @@ function explain(area: Area, { parts, scale, missing }: ReturnType<typeof divide
     notes.push(
       `Scaled to ${Math.round(scale * 100)}%: divide image positions by ${scale.toFixed(3)} for page.mouse.`,
     );
+  if (scale > 1)
+    notes.push(`Enlarged: ${Number(scale.toFixed(2))} image pixels are one CSS pixel.`);
   return notes.length ? `Note: ${notes.join(' ')}` : undefined;
 }
 
@@ -145,8 +174,28 @@ async function elementArea(ctx: OperationContext, selector: string): Promise<Are
   return { ...origin.value, width: box.width, height: box.height };
 }
 
+/** Largest number of image pixels per CSS pixel. */
+const MAX_SCALE = 4;
+
 /**
- * Capture a tab, its full page, one element or a region, at one pixel per CSS pixel. Waits for the
+ * Make an area larger on all sides, but not larger than the page.
+ * @param area Area in the page.
+ * @param padding How much to add on each side.
+ * @param page Size of the page.
+ */
+function widened(area: Area, padding: number, page: { width: number; height: number }): Area {
+  const [x, y] = [Math.max(area.x - padding, 0), Math.max(area.y - padding, 0)];
+  const right = Math.max(Math.min(area.x + area.width + padding, page.width), area.x + area.width);
+  const bottom = Math.max(
+    Math.min(area.y + area.height + padding, page.height),
+    area.y + area.height,
+  );
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/**
+ * Capture a tab, its full page, one element or a region, at one pixel per CSS pixel unless another
+ * scale is asked for or a small element is enlarged. Waits for the
  * debugging bar when an earlier action made it appear.
  * @param ctx Tab, timeout and abort signal.
  * @param options What to capture.
@@ -189,6 +238,7 @@ export async function takeScreenshot(
     let area: Area = visible;
     if (options.fullPage) area = { x: 0, y: 0, width: content.width, height: content.height };
     else if (clip) area = { ...clip, x: clip.x + viewport.pageX, y: clip.y + viewport.pageY };
+    if (options.selector && options.padding) area = widened(area, options.padding, content);
     const format = options.type ?? 'jpeg';
     const capture = async (part: Area, scale: number): Promise<ImageContent> => {
       const capturing = captureImage(tabId, {
@@ -207,12 +257,22 @@ export async function takeScreenshot(
       const data = await waiting(ctx, 'the image', answerOf(capturing, IMAGE_LIMIT_MS, ctx.signal));
       return { type: 'image', data, mimeType: `image/${format}` };
     };
+    // Playwright's own option of this name takes "css" and "device".
+    const wanted =
+      typeof options.scale === 'number' && options.scale > 0
+        ? Math.min(options.scale, MAX_SCALE)
+        : undefined;
     if (whole && !options.labels) {
       const { x, y } = area;
-      const [width, height] = [area.width, area.height].map((side) => Math.min(side, MAX_SIDE));
-      return { images: [await capture({ x, y, width, height }, 1)] };
+      const scale = wanted ?? 1;
+      const most = MAX_SIDE / Math.max(scale, 1);
+      const [width, height] = [area.width, area.height].map((side) => Math.min(side, most));
+      return { images: [await capture({ x, y, width, height }, scale)] };
     }
-    const division = whole ? { parts: [area], scale: 1, missing: 0 } : divideArea(area);
+    const enlarged = options.selector ? enlargementOf(area.width, area.height) : 1;
+    const division = whole
+      ? { parts: [area], scale: 1, missing: 0 }
+      : divideArea(area, options.labels ? 1 : (wanted ?? enlarged));
     const note = explain(area, division);
     // Boxes and image must show the same moment, so nothing else happens in between.
     const boxes = options.labels ? await findLabels(tabId, area) : [];

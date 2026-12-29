@@ -61,6 +61,7 @@ import {
   undoPreview,
   verifyPreviews,
 } from './styles';
+import { compareVariants, type VariantOptions } from './variants';
 import { analyzeTrace, startTrace, stopTrace } from './trace';
 import { expectResponses, forgetResponses, nextResponse, waitForNetworkIdle } from './traffic';
 import { globToRegex, type UrlPattern } from '../url-pattern';
@@ -321,6 +322,7 @@ export const readOnlyMethods = new Set([
   'css.export',
   'css.undo',
   'css.verify',
+  'css.variants',
   'markdown',
   'snapshot',
   'screenshot',
@@ -680,6 +682,23 @@ export const pageMethods: Record<
     previewStyles(context(run, tabId, options), run.session, css, options?.frame),
   'css.reset': (run, tabId, id?: string, options?: Options) =>
     resetPreview(context(run, tabId, options), run.session, id, options?.frame),
+  /** Show several styles in one picture, and leave the page as it was. */
+  async 'css.variants'(
+    run,
+    tabId,
+    variants: Record<string, string>,
+    options?: VariantOptions & Options,
+  ) {
+    if (run.images.length >= MAX_IMAGES)
+      throw new ToolError(`One script can attach at most ${MAX_IMAGES} images.`);
+    const ctx = context(run, tabId, options);
+    const { result, image } = await compareVariants(ctx, run.session, variants, options);
+    run.images.push(image);
+    run.notes.push(
+      `Note: image ${run.images.length} shows the variants with their names. None of them is on the page now; page.css.preview() puts one there.`,
+    );
+    return result;
+  },
   'css.undo': (run, tabId) => undoPreview(context(run, tabId), run.session),
   /** Compare the page's own styles with what was tried out. Waits for the debugging bar. */
   async 'css.verify'(run, tabId) {

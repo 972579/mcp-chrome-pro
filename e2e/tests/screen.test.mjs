@@ -70,7 +70,8 @@ test('images have one pixel per CSS pixel, whatever the zoom and the screen', as
         near(await find(tab, images[0], 'red'), [width, height, ...box], what);
         const corner = [width - 20, height - 20, width, height];
         near(await find(tab, images[0], 'blue'), [width, height, ...corner], what);
-        near(await find(tab, images[1], 'red'), [100, 120, 0, 0, 100, 120], `${what} element`);
+        // Small elements are three times as large.
+        near(await find(tab, images[1], 'red'), [300, 360, 0, 0, 300, 360], `${what} element`);
         near(await find(tab, images[2], 'red'), [width, 1500, ...box], `${what} whole page`);
       }
   } finally {

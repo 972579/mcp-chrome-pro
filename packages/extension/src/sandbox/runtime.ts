@@ -748,6 +748,20 @@ class Page {
           ? this._call('css.reset', undefined, id)
           : this._call('css.reset', id, options),
       undo: () => this._call('css.undo'),
+      /** `variants(selector, {name: styles})` or `variants({name: css})`; shows all in one picture. */
+      variants: (first: string | Options, second?: Options, third?: Options) => {
+        if (typeof first !== 'string') return this._call('css.variants', first, second);
+        const rules = Object.entries(second ?? {}).map(([name, styles]) => [
+          name,
+          typeof styles === 'string' ? styles : styleRule(first, styles),
+        ]);
+        // States and parts of elements are not for looking elements up.
+        const selector = first.replace(
+          /::[\w-]+|:(?:hover|active|focus(?:-visible|-within)?)\b/g,
+          '',
+        );
+        return this._call('css.variants', Object.fromEntries(rules), { selector, ...third });
+      },
       export: (options?: Options) => this._call('css.export', options),
       verify: () => this._call('css.verify'),
     };

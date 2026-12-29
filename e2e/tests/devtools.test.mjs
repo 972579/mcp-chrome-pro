@@ -120,18 +120,28 @@ test('screenshots of the viewport, the full page and an element, in the backgrou
     images.map(({ data }) => size(data)[1]),
     [1290, 1290],
   );
-  assert.deepEqual(
-    size((await b.mcp.call('screenshot', { tab, selector: '#box' })).images[0].data),
-    [120, 80],
-  );
+  // Small elements are enlarged for a model, so that details can be seen, but not in files.
+  const box = await b.mcp.call('screenshot', { tab, selector: '#box' });
+  assert.deepEqual(size(box.images[0].data), [360, 240]);
+  assert.match(box.text, /Note: Enlarged: 3 image pixels are one CSS pixel/);
+  const boxFile = path.join(b.chrome.home, 'box.png');
+  await b.mcp.call('screenshot', { tab, selector: '#box', path: boxFile });
+  assert.deepEqual(size(fs.readFileSync(boxFile).toString('base64')), [120, 80]);
   const file = path.join(b.chrome.home, 'shot.png');
   assert.match((await b.mcp.call('screenshot', { tab, path: file })).text, /Saved to/);
   isViewport(size(fs.readFileSync(file).toString('base64')));
   const run = await b.mcp.call('run', {
     tab,
-    code: "await page.screenshot(); await page.locator('#box').screenshot()",
+    code: "await page.screenshot({ scale: 'css' }); const box = page.locator('#box'); await box.screenshot({ scale: 1 }); await box.screenshot({ scale: 2, padding: 10 })",
   });
-  assert.equal(run.images.length, 2);
+  const [page, exact, padded] = run.images.map(({ data }) => size(data));
+  isViewport(page);
+  assert.deepEqual(exact, [120, 80]);
+  // Less than 10 pixels where the page ends.
+  assert.ok(
+    padded[0] > 240 && padded[0] <= 280 && padded[1] > 160 && padded[1] <= 200,
+    `${padded}`,
+  );
 });
 
 test('a phone is emulated until the script ends', async () => {

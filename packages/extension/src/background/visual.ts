@@ -5,7 +5,8 @@ import { keepAttached } from './debugger';
 import { callEngine, runEngine, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
 import { boxesOf, compareImages, type Box, type Pixels } from './pixels';
-import { takeScreenshot, MAX_IMAGE_SIDE } from './screenshot';
+import { bitmapOf, drawTogether } from './pictures';
+import { takeScreenshot } from './screenshot';
 import { waiting } from './steps';
 
 /** Images that one session can keep; an earlier one makes room for a new one. */
@@ -14,8 +15,6 @@ const MAX_MARKS = 6;
 const MAX_REGIONS = 10;
 /** Longest time to wait for the pictures and fonts of a page. */
 const LOAD_MS = 2000;
-/** Space between the two pictures of a comparison. */
-const GAP = 12;
 
 /** A page as it looked at some time. */
 interface Mark {
@@ -70,9 +69,7 @@ async function capture(ctx: OperationContext, options: MarkOptions): Promise<Cap
   try {
     const { selector, fullPage } = options;
     const shot = await takeScreenshot(ctx, { selector, fullPage, type: 'png' }, true);
-    const { data, mimeType } = shot.images[0];
-    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-    return { bitmap: await createImageBitmap(new Blob([bytes], { type: mimeType })), note };
+    return { bitmap: await bitmapOf(shot.images[0]), note };
   } finally {
     await callEngine(ctx.tabId, 0, 'still', { on: false }).catch(() => undefined);
   }
@@ -111,40 +108,6 @@ function pixelsOf(bitmap: ImageBitmap): Pixels {
   const context = canvas.getContext('2d', { willReadFrequently: true })!;
   context.drawImage(bitmap, 0, 0);
   return context.getImageData(0, 0, bitmap.width, bitmap.height);
-}
-
-/**
- * Draw both pictures next to each other, with frames around what differs.
- * @param before Earlier picture.
- * @param after Picture of now.
- * @param regions What differs.
- */
-async function drawBoth(
-  before: ImageBitmap,
-  after: ImageBitmap,
-  regions: Box[],
-): Promise<ImageContent> {
-  const width = before.width + GAP + after.width;
-  const height = Math.max(before.height, after.height);
-  const scale = Math.min(1, MAX_IMAGE_SIDE / width, MAX_IMAGE_SIDE / height);
-  const canvas = new OffscreenCanvas(Math.round(width * scale), Math.round(height * scale));
-  const context = canvas.getContext('2d')!;
-  context.fillStyle = '#777';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.scale(scale, scale);
-  context.strokeStyle = '#e8112d';
-  context.lineWidth = 2 / scale;
-  for (const [bitmap, left] of [[before, 0] as const, [after, before.width + GAP] as const]) {
-    context.drawImage(bitmap, left, 0);
-    for (const box of regions)
-      context.strokeRect(left + box.x - 2, box.y - 2, box.width + 4, box.height + 4);
-  }
-  const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return { type: 'image', data: btoa(binary), mimeType: 'image/jpeg' };
 }
 
 /**
@@ -210,7 +173,8 @@ export async function diffMark(
       ...(regions.length > shown.length ? { moreRegions: regions.length - shown.length } : {}),
     };
     if (options.image === false || (!regions.length && !resized)) return { result, note };
-    return { result, note, image: await drawBoth(mark.bitmap, after, shown) };
+    const pictures = [mark.bitmap, after].map((bitmap) => ({ bitmap, regions: shown }));
+    return { result, note, image: await drawTogether(pictures, 2) };
   } finally {
     after.close();
   }

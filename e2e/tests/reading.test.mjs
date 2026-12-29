@@ -70,8 +70,7 @@ test('results tell where the time went when the settings ask for it', async () =
   for (const { text } of await ask()) assert.doesNotMatch(text, /Timing/);
   fs.writeFileSync(file, '{"timing":true}');
   try {
-    for (const { text } of await ask())
-      assert.match(text, /\nTiming: \d+ ms; waited for .*the page to answer \d+/);
+    for (const { text } of await ask()) assert.match(text, /\nTiming: \d+ ms/);
   } finally {
     fs.rmSync(file);
   }

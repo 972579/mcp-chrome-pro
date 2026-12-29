@@ -129,6 +129,24 @@ async function standStill(ctx: OperationContext): Promise<void> {
 }
 
 /**
+ * What page code uses to find out where something is or how high it is. The debugging bar changes
+ * only the height of a page, so widths are not among them: scripts mostly use `offsetWidth` to see
+ * whether an element is visible, and `getClientRects().length` serves for the same.
+ */
+const MEASURES =
+  /\b(?:getBoundingClientRect|getBoxQuads|offset(?:Top|Height)|client(?:Top|Height)|scroll(?:Top|Height|Y|To|By|IntoView\w*)|pageYOffset|(?:inner|outer)Height|visualViewport|screenY|(?:element|elements|caret\w+)FromPoint|IntersectionObserver|ResizeObserver|matchMedia)\b|\bgetClientRects\(\)(?!\s*\.length)|\bgetComputedStyle\b[\s\S]*(?:height|top|bottom|inset|transform)/i;
+
+/**
+ * Whether page code depends on vertical positions or heights, which are wrong while the debugging
+ * bar moves the page. All other code can run at once.
+ * @param source Source of the function or expression. What the functions of the page do that it
+ *   calls is not known; they have to cope with a window that changes its size anyway.
+ */
+export function measuresPage(source: string): boolean {
+  return MEASURES.test(source);
+}
+
+/**
  * Read the text that a script wants to enter. A missing value is usually a mistake further up in
  * the script; it must neither empty a field nor be typed as the word "undefined".
  * @param value Text or number; `null` arrives as `undefined`.
@@ -463,10 +481,10 @@ export const pageMethods: Record<
       what,
     );
   },
-  /** Evaluate in the page. Waits for the debugging bar, because the script may measure positions. */
+  /** Evaluate in the page. Waits for the debugging bar when the code measures positions. */
   evaluate: async (run, tabId, source, isFunction, arg) => {
     const ctx = context(run, tabId);
-    await standStill(ctx);
+    if (measuresPage(source)) await standStill(ctx);
     return actions.evaluate(ctx, source, isFunction, arg);
   },
   /**
@@ -483,7 +501,7 @@ export const pageMethods: Record<
     options?: Options,
   ) {
     const ctx = context(run, tabId, options);
-    await standStill(ctx);
+    if (measuresPage(source)) await standStill(ctx);
     const token = crypto.randomUUID();
     const { target } = await runEngine(
       ctx,
@@ -516,7 +534,7 @@ export const pageMethods: Record<
   /** Evaluate in an iframe, given by the selector of its element. */
   async evaluateInFrame(run, tabId, selector: string, source: string, arg: unknown) {
     const ctx = context(run, tabId);
-    await standStill(ctx);
+    if (measuresPage(source)) await standStill(ctx);
     const html = `${selector} >> internal:control=enter-frame >> html >> nth=0`;
     const { target } = await runEngine(
       ctx,

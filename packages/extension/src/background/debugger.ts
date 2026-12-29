@@ -157,13 +157,15 @@ export function release(tabId: number, holder: string): void {
  * Runs in the page: wait until its size has stopped changing. The debugging bar takes about 170ms
  * to slide in above the visible tab and shrinks the page, mostly step by step; positions measured
  * meanwhile are outdated by the time a click arrives.
- * @param least Milliseconds to watch at least, because the page may not have started to move.
+ * @param least Milliseconds to watch at least when the size does not change, because the page may
+ *   not have started to move. Once it has moved and stopped, there is nothing more to wait for.
  * @returns Resolves after 100ms without a change, or after one second.
  */
 function steadyViewport(least: number): Promise<void> {
   return new Promise((resolve) => {
     const start = performance.now();
-    let size = '';
+    let size = `${innerWidth}x${innerHeight}`;
+    let moved = false;
     let since = start;
     let frames = 0;
     const check = () => {
@@ -171,11 +173,12 @@ function steadyViewport(least: number): Promise<void> {
       const current = `${innerWidth}x${innerHeight}`;
       if (current !== size) {
         size = current;
+        moved = true;
         since = now;
         frames = 0;
       } else frames += 1;
       // Counting frames as well keeps a page that was busy for a while from passing at once.
-      const steady = now - start >= least && now - since >= 100 && frames >= 4;
+      const steady = (moved || now - start >= least) && now - since >= 100 && frames >= 4;
       if (steady || now - start > 1000) resolve();
       else requestAnimationFrame(check);
     };

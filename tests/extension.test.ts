@@ -4,7 +4,11 @@ import { untilAborted, within } from '../packages/extension/src/background/clock
 import { parseRef } from '../packages/extension/src/background/engine-client';
 import { findKey, modifierMask, parseChord } from '../packages/extension/src/background/keyboard';
 import { requestExpression } from '../packages/extension/src/background/network';
-import { describeUnread, textToEnter } from '../packages/extension/src/background/page-api';
+import {
+  describeUnread,
+  measuresPage,
+  textToEnter,
+} from '../packages/extension/src/background/page-api';
 import { isPrivateUrl } from '../packages/extension/src/background/private-pages';
 import {
   isSecretName,
@@ -192,6 +196,31 @@ describe('optionToSelect', () => {
         'selectOption cannot use',
       );
     expect(() => optionToSelect(3)).toThrow('Give "3" or {index: 3}');
+  });
+});
+
+describe('measuresPage', () => {
+  it.each([
+    '() => document.querySelector("a").getBoundingClientRect().top',
+    '(e) => e.getClientRects()[0]',
+    '() => innerHeight',
+    '(e) => e.offsetHeight > 100',
+    '() => window.scrollTo(0, 0)',
+    '() => document.elementFromPoint(5, 5).id',
+    '(e) => getComputedStyle(e).height',
+  ])('waits for the page to stand still before %s', (source) => {
+    expect(measuresPage(source)).toBe(true);
+  });
+
+  it.each([
+    '() => document.title',
+    '() => [...document.querySelectorAll("tr")].filter((e) => e.offsetWidth).map((e) => e.innerText)',
+    '(e) => e.offsetParent !== null',
+    '(e) => e.getClientRects().length > 0',
+    '(e) => getComputedStyle(e).display !== "none"',
+    '() => fetch("/api").then((r) => r.json())',
+  ])('does not wait before %s', (source) => {
+    expect(measuresPage(source)).toBe(false);
   });
 });
 

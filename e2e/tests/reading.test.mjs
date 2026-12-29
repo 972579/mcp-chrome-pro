@@ -55,6 +55,17 @@ const b = useBrowser(12434, {
     ];
     response.end(`<title>Fields</title><form>${fields.join('')}${end.map(row).join('')}</form>`);
   },
+  '/similar': `<title>Similar</title><form>${Array.from({ length: 60 }, (_, i) => {
+    const field = {
+      30: '<input type=number aria-label=Amount>',
+      40: '<input type=search aria-label=Customer>',
+    };
+    return i < 59
+      ? `<div>${field[i] ?? `<input aria-label="field ${i}">`}<button type=button>Help ${i}</button></div>`
+      : '<div><button>Send it</button></div>';
+  }).join('')}</form>
+    <ul>${Array.from({ length: 60 }, (_, i) => `<li><label><input type=checkbox ${i === 44 ? 'checked' : ''}>choice ${i}</label></li>`).join('')}</ul>
+    <ol>${Array.from({ length: 60 }, (_, i) => `<li><input type=radio name=r${i} aria-label=a checked><input type=radio name=r${i} aria-label=b></li>`).join('')}</ol>`,
   // Buttons 200 px from the top of the window at any position of the page, one of them in an iframe.
   '/scrolled': `<title>Scrolled</title><style>body{margin:0;height:5000px}button{width:100px;height:50px;border:0;background:#fff}
     #page{position:fixed;left:300px;top:200px}iframe{position:fixed;left:600px;top:150px;width:200px;height:200px;border:0}</style>
@@ -291,9 +302,25 @@ test('the end of a long form is shown, whatever its rows are made of', async () 
     assert.match(text, /button "Send it" \[ref=/, row);
     assert.match(text, /checkbox "I agree" \[ref=/, row);
     assert.match(text, /textbox "field 14"/, row);
-    assert.match(text, /… 35 more \w+ items; use search to find one/, row);
-    assert.doesNotMatch(text, /field 15/, row);
+    assert.match(text, /… 3[45] more \w+ items; use search to find one/, row);
+    assert.doesNotMatch(text, /field (?:15|48)"/, row);
   }
+});
+
+test('what is special in a long list is shown, however similar its item looks', async () => {
+  const tab = await b.open('/similar');
+  const { text } = await b.mcp.call('snapshot', { tab, full: true });
+  const shown = (role) =>
+    [...text.matchAll(new RegExp(`- ${role} "([^"]*)"`, 'g'))].map((match) => match[1]);
+  // Every row has a button, only the last one sends the form.
+  assert.equal(shown('button').at(-1), 'Send it');
+  assert.deepEqual(shown('spinbutton'), ['Amount']);
+  assert.deepEqual(shown('searchbox'), ['Customer']);
+  // Of the boxes, the first 15 and the checked one.
+  assert.equal(shown('checkbox').length, 16);
+  assert.match(text, /checkbox "choice 44" \[checked\]/);
+  // Nothing is special about a choice that each row has.
+  assert.equal(shown('radio').length, 30);
 });
 
 test('labels name the visible controls, also in iframes, without touching the page', async () => {

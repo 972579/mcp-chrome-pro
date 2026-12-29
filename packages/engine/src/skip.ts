@@ -14,6 +14,8 @@ const NOTHING = ' ';
 
 /** Items that stay visible in a long list, because they say what the page is about right now. */
 const MARKED = '[aria-selected=true],[aria-checked=true],:checked';
+/** The same inside of an item. Every list to choose from has a chosen option, so those do not count. */
+const MARKED_INSIDE = '[aria-selected=true],[aria-checked=true],input:checked';
 
 /** Elements that count as items although they are laid out like text. */
 const INLINE_ITEMS = 'a,button,[role],[onclick]';
@@ -25,6 +27,14 @@ const NOTABLE = new Set(
 
 /** Items that are shown for each kind of notable element that the first items do not have. */
 const NEW_KIND_SAMPLE = 5;
+
+/**
+ * Items at the end of a form that are always shown. What sends it is often a button like those next
+ * to the fields, so that nothing but its place tells that it is another one.
+ */
+const FORM_END = 3;
+/** Kinds of elements that a form is filled in with. */
+const FIELDS = ['textbox', 'searchbox', 'spinbutton', 'select', 'textarea'];
 
 /**
  * Items at the start and at the end of a list among which others than the first are looked for.
@@ -43,8 +53,10 @@ function kindOf(element: Element): string {
   const role = element.getAttribute('role');
   if (role) return role;
   if (!(element instanceof HTMLInputElement)) return element.localName;
-  if (/^(?:button|submit|reset|image)$/.test(element.type)) return 'button';
-  return /^(?:checkbox|radio|range|file|color)$/.test(element.type) ? element.type : 'textbox';
+  const { type } = element;
+  if (/^(?:button|submit|reset|image)$/.test(type)) return 'button';
+  if (/^(?:checkbox|radio|range|file|color)$/.test(type)) return type;
+  return { number: 'spinbutton', search: 'searchbox' }[type] ?? 'textbox';
 }
 
 /** Whether an element is worth being seen even late in a list. Components may be anything. */
@@ -109,6 +121,39 @@ function skipItems(plan: (run: Element[]) => Map<Node, string>): Skip {
 }
 
 /**
+ * Find the items that something chosen is in, such as the rows whose box is checked.
+ * @param run Items of a long list.
+ * @returns The items; none when there are many, because then it is nothing special.
+ */
+function markedInside(run: Element[]): Element[] {
+  const parent = run[0].parentNode!;
+  const items = new Set<Node>();
+  for (const element of parent.querySelectorAll(MARKED_INSIDE)) {
+    let item: Node = element;
+    while (item.parentNode !== parent) item = item.parentNode!;
+    items.add(item);
+  }
+  return items.size > RUN_SAMPLE ? [] : run.filter((item) => items.has(item));
+}
+
+/**
+ * Find the last items of a form.
+ * @param run Items of a long list.
+ * @returns None when the list is not the end of a form.
+ */
+function endOfForm(run: Element[]): Element[] {
+  let next = run.at(-1)!.nextElementSibling;
+  while (next && !isRendered(next)) next = next.nextElementSibling;
+  if (next) return [];
+  const isField = (element: Element) => FIELDS.includes(kindOf(element));
+  const isForm =
+    !!run[0].closest('form,[role=form]') ||
+    isField(run[0]) ||
+    [...run[0].querySelectorAll('input,select,textarea,[role]')].some(isField);
+  return isForm ? run.slice(-FORM_END) : [];
+}
+
+/**
  * Find items that are not like the first ones: the row with the button that sends a long form, or
  * a heading between many paragraphs.
  * @param run Items of a long list.
@@ -142,8 +187,8 @@ function unlikeFirst(run: Element[]): Element[] {
 }
 
 /**
- * Skip all but the first items of long lists, and say how many there were. Marked ones stay, and
- * those that are not like the first ones.
+ * Skip all but the first items of long lists, and say how many there were. Marked ones stay, those
+ * that are not like the first ones, and the end of a form.
  */
 export function skipRepeated(): Skip {
   return skipItems((run) => {
@@ -152,7 +197,9 @@ export function skipRepeated(): Skip {
       ...rest
         .filter((item) => item.matches(MARKED) || item === document.activeElement)
         .slice(0, RUN_SAMPLE),
+      ...markedInside(run),
       ...unlikeFirst(run),
+      ...endOfForm(run),
     ]);
     const skipped = rest.filter((item) => !shown.has(item));
     const plan = new Map<Node, string>(skipped.map((item) => [item, '']));

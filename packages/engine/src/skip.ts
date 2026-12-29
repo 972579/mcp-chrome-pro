@@ -3,6 +3,7 @@
  * of elements, and working out the role, name and state of each takes most of a second. Of a long
  * list only the first items are shown anyway, and of a search only what matches.
  */
+import { hasGeneratedText, mayGenerateText } from './generated';
 import { MAX_RUN, RUN_SAMPLE, skippedText } from './runs';
 
 /** Text to put in place of a node that is skipped, or undefined when it has to be looked at. */
@@ -194,15 +195,32 @@ export function plainTexts(search: string): string[] | undefined {
 }
 
 /** Attributes whose text a snapshot can show. */
-const TEXT_ATTRIBUTES = ['aria-label', 'title', 'alt', 'placeholder', 'href'];
+const TEXT_ATTRIBUTES = [
+  'aria-label',
+  'aria-valuetext',
+  'aria-valuenow',
+  'title',
+  'alt',
+  'placeholder',
+  'href',
+];
+
+/** Names of inputs without one of their own, by type; without spaces and in lower case. */
+const DEFAULT_NAMES: Record<string, string> = {
+  submit: 'submit',
+  reset: 'reset',
+  image: 'submit',
+  file: 'choosefile',
+};
 
 /**
  * Whether a snapshot of an element can contain one of some texts. Errs on the side of yes.
  * @param item Element.
  * @param texts Texts without spaces, in lower case.
+ * @param generated Whether stylesheets may add text.
  */
-function mayContain(item: Element, texts: string[]): boolean {
-  const has = (text: string | null) => {
+function mayContain(item: Element, texts: string[], generated: boolean): boolean {
+  const has = (text?: string | null) => {
     if (!text) return false;
     const plain = withoutSpaces(text);
     return texts.some((wanted) => plain.includes(wanted));
@@ -215,17 +233,20 @@ function mayContain(item: Element, texts: string[]): boolean {
     if (element.hasAttribute('aria-labelledby') || element.hasAttribute('aria-owns')) return true;
     if (TEXT_ATTRIBUTES.some((name) => has(element.getAttribute(name)))) return true;
     if ('labels' in element && 'value' in element) {
-      const { labels, value } = element as HTMLInputElement;
+      const { labels, value, type } = element as HTMLInputElement;
       if (has(String(value)) || [...(labels ?? [])].some((label) => has(label.textContent)))
         return true;
+      if (has(DEFAULT_NAMES[type])) return true;
     }
+    // Together with other texts it may be what is wanted, so what it says does not matter.
+    if (generated && hasGeneratedText(element)) return true;
   }
   return false;
 }
 
 /**
- * Skip the items of long lists that cannot match a search. Text that only a stylesheet adds is not
- * seen, so a search without a result should be repeated without this.
+ * Skip the items of long lists that cannot match a search. There may be ways to name an element that
+ * are not looked at here, so a search without a result should be repeated without this.
  * @param search Regular expression source.
  * @param exact Leave out only what is not rendered.
  * @returns The skip function; it leaves out nothing but what is not rendered when the search is not
@@ -234,7 +255,9 @@ function mayContain(item: Element, texts: string[]): boolean {
 export function skipUnmatched(search: string, exact = false): Skip {
   const texts = exact ? undefined : plainTexts(search);
   return skipItems((run) => {
-    const unmatched = texts ? run.filter((item) => !mayContain(item, texts)) : [];
+    if (!texts) return new Map();
+    const generated = mayGenerateText(run[0].getRootNode());
+    const unmatched = run.filter((item) => !mayContain(item, texts, generated));
     return new Map(unmatched.map((item) => [item, NOTHING]));
   });
 }

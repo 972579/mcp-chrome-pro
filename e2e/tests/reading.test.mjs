@@ -36,6 +36,16 @@ const b = useBrowser(12434, {
     ];
     response.end(`<title>Fields</title><form>${fields.join('')}${end.map(row).join('')}</form>`);
   },
+  // The first of many buttons has its name from its text, the others that match have it from elsewhere.
+  '/named': `<title>Named</title><style>#styled::before{content:"Con"} .icon::before{content:"\\e900"}</style><main>${Array.from(
+    { length: 60 },
+    (_, i) =>
+      i === 57
+        ? '<button id=styled>firm</button>'
+        : `<button class=icon>${i ? `b${i}` : 'Confirm'}</button>`,
+  ).join(
+    '',
+  )}</main><form>${Array.from({ length: 60 }, (_, i) => (i === 57 ? '<input type=submit>' : `<input type=button value="${i ? `b${i}` : 'Submit all'}">`)).join('')}</form>`,
   // A page that uses its elements again for other things, as frameworks do.
   '/reused': `<title>Reused</title><button id=one onclick="document.title='hit '+this.textContent">View</button><div id=list>${Array.from({ length: 60 }, (_, i) => `<button onclick="document.title='hit '+this.textContent">Delete order ${i}</button>`).join('')}</div>`,
   '/article': `<title>Article</title><nav><a href=/x>Menu entry</a></nav><div class=layout><aside>Advert</aside><div class=content>
@@ -175,6 +185,16 @@ test('long lists are shortened in the page, and a search still finds everything 
     await b.mcp.run(`return await page.locator('${ref}').textContent()`, { tab }),
     'Edit 850',
   );
+});
+
+test('a search finds names that are not written in the page as well', async () => {
+  const tab = await b.open('/named');
+  const find = async (search) =>
+    [...(await b.mcp.call('snapshot', { tab, search })).text.matchAll(/button "(.*?)"/g)].map(
+      (match) => match[1],
+    );
+  assert.deepEqual(await find('Confirm'), ['Confirm', 'Confirm']);
+  assert.deepEqual(await find('Submit'), ['Submit all', 'Submit']);
 });
 
 test('the end of a long form is shown, whatever its rows are made of', async () => {

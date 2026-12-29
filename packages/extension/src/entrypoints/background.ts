@@ -2,10 +2,8 @@ import { defineBackground } from 'wxt/utils/define-background';
 import type { ToolCall } from '@mcp-chrome-pro/protocol';
 import { connectBridge, linkState, reconnectBridge } from '../background/bridge-link';
 import { trackNavigations } from '../background/navigation';
-import { Recordings } from '../background/recordings';
-import { closeSandbox, warmUp } from '../background/script-runner';
-import { forgetShown } from '../background/snapshot-diff';
-import { forgetSession } from '../background/tabs';
+import { warmUp } from '../background/script-runner';
+import { endAllSessions, endSession } from '../background/sessions';
 import { callTool, cancelCall } from '../background/tools';
 import {
   checkForUpdate,
@@ -22,16 +20,9 @@ export default defineBackground(() => {
     {
       tool: (call: ToolCall) => callTool(call),
       cancel: async ({ id }: { id: string }) => cancelCall(id),
-      async sessionClosed({ session }: { session: string }) {
-        forgetSession(session);
-        forgetShown(session);
-        // Stops the session's script first, so it cannot start another recording afterwards.
-        const closed = closeSandbox(session);
-        Recordings.end(session);
-        await closed;
-      },
+      sessionClosed: ({ session }: { session: string }) => endSession(session),
     },
-    () => Recordings.end(),
+    () => void endAllSessions(),
     () => void onBridgeReady(),
   );
   warmUp();

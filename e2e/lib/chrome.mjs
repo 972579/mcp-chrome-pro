@@ -31,9 +31,9 @@ export function findChrome() {
 
 /**
  * Launch Chrome in a temporary profile and load unpacked extensions through the debugging pipe.
- * @param {{port: number, extensions?: string[], headless?: boolean, packageRoot?: string, managed?: boolean}} options
+ * @param {{port: number, extensions?: string[], headless?: boolean, packageRoot?: string, managed?: boolean, build?: string}} options
  *   MCP port and additional extension folders. `packageRoot` is another copy of the npm package to
- *   take the bridge from. With `managed` the extension is loaded from the folder that the bridge
+ *   take the bridge from. `build` is a folder with an older `bridge` and `extension` to compare with. With `managed` the extension is loaded from the folder that the bridge
  *   keeps up to date, as after a normal installation. Set HEADED=1 to see the browser.
  * @returns {Promise<object>} `cdp(method, params, sessionId)`, `profile`, `home`, `close()`. The
  *   bridge's process id is in `host.pid` in `home`.
@@ -44,19 +44,22 @@ export async function launch({
   headless = !process.env.HEADED,
   packageRoot = path.join(repoRoot, 'packages/bridge'),
   managed = false,
+  build,
 }) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chrome-pro-e2e-'));
   const home = path.join(profile, 'bridge-home');
   fs.mkdirSync(home);
   const launcher = path.join(home, 'host.sh');
-  const cli = path.join(packageRoot, 'dist/cli.js');
+  const cli = path.join(build ? path.join(build, 'bridge') : packageRoot, 'dist/cli.js');
   // The popup looks for updates; npm must not go online for that in a test.
   fs.writeFileSync(
     launcher,
     `#!/bin/sh\necho $$ >'${home}/host.pid'\nexport npm_config_offline=true MCP_CHROME_PRO_HOME='${home}' MCP_CHROME_PRO_PORT=${port}\nexec '${process.execPath}' '${cli}' host 2>>'${home}/host.log'\n`,
     { mode: 0o755 },
   );
-  let extension = path.join(repoRoot, 'packages/extension/.output/chrome-mv3');
+  let extension = build
+    ? path.join(build, 'extension')
+    : path.join(repoRoot, 'packages/extension/.output/chrome-mv3');
   if (managed) {
     extension = path.join(home, 'extension');
     fs.cpSync(path.join(packageRoot, 'dist/extension'), extension, { recursive: true });

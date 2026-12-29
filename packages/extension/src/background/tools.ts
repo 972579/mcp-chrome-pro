@@ -5,8 +5,10 @@ import { messageOf, ToolError } from './errors';
 import { refusePrivateUrl } from './private-pages';
 import { takeScreenshot } from './screenshot';
 import { runScript } from './script-runner';
+import { noteSession } from './sessions';
 import { assertSelector, takeSnapshot } from './snapshot';
 import { shortenRepeated } from './snapshot-diff';
+import { Step, Timings } from './steps';
 import { openUrl, rememberTab, requireTab, resolveTab, type TabSpec } from './tabs';
 
 const READ_TIMEOUT_MS = 5000;
@@ -19,6 +21,8 @@ interface Caller {
   session: string;
   /** Aborted when the client gives up the call. */
   signal: AbortSignal;
+  /** Adds up what the call waits for. */
+  timings: Timings;
 }
 
 /**
@@ -39,18 +43,20 @@ function textResult(text: string): ToolResult {
 }
 
 const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>> = {
-  async run({ session, signal }, args) {
+  async run({ session, signal, timings }, args) {
     if (typeof args.code !== 'string' || !args.code.trim())
       throw new ToolError('code must be a non-empty string');
     const pick = () => resolveTab(session, args.tab as TabSpec, args.url);
-    return runScript(session, args.code, pick, runTimeout(args.timeoutMs), signal);
+    return runScript(session, args.code, pick, runTimeout(args.timeoutMs), signal, timings);
   },
 
-  async snapshot({ session, signal }, args) {
+  async snapshot({ session, signal, timings }, args) {
     if (args.selector !== undefined) assertSelector(args.selector);
-    const { tab, note } = await resolveTab(session, args.tab as TabSpec, args.url);
+    const picking = resolveTab(session, args.tab as TabSpec, args.url);
+    const { tab, note } = await timings.measure('the tab', picking);
     refusePrivateUrl(tab.url);
-    const ctx = { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS, signal };
+    const step = new Step('snapshot', timings);
+    const ctx = { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS, signal, step };
     const { text, complete } = await takeSnapshot(ctx, args);
     const place = { id: tab.id, url: tab.url ?? '' };
     // The full text is remembered, too, so the next snapshot can be compared with it.
@@ -58,14 +64,15 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     return textResult(`${heading(tab, note)}\n${args.full ? text : shorter}`);
   },
 
-  async screenshot({ session, signal }, args) {
-    const { tab, note } = await resolveTab(session, args.tab as TabSpec, args.url);
+  async screenshot({ session, signal, timings }, args) {
+    const picking = resolveTab(session, args.tab as TabSpec, args.url);
+    const { tab, note } = await timings.measure('the tab', picking);
     refusePrivateUrl(tab.url);
     if (typeof args.path === 'string') await askBridge('checkTarget', { name: args.path });
     const type = typeof args.path === 'string' && /\.png$/i.test(args.path) ? 'png' : 'jpeg';
     const { selector, fullPage, labels } = args;
     const shot = await takeScreenshot(
-      { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS, signal },
+      { tabId: tab.id, timeoutMs: READ_TIMEOUT_MS, signal, step: new Step('screenshot', timings) },
       { selector, fullPage, labels, type },
       typeof args.path === 'string',
     );
@@ -113,15 +120,20 @@ const running = new Map<string, AbortController>();
 
 /**
  * Run a tool call. Failures become error results, never rejections.
- * @param call Tool name, arguments, MCP session and the id for `cancelCall`.
+ * @param call Tool name, arguments, MCP session, the id for `cancelCall`, and whether to add where
+ *   the time went.
  */
-export async function callTool({ id, session, name, args }: ToolCall): Promise<ToolResult> {
+export async function callTool({ id, session, name, args, timing }: ToolCall): Promise<ToolResult> {
   const abort = new AbortController();
   running.set(id, abort);
+  noteSession(session);
+  const timings = new Timings();
   try {
     const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
     if (!tool) throw new ToolError(`Unknown tool "${name}"`);
-    return await tool({ session, signal: abort.signal }, args ?? {});
+    const result = await tool({ session, signal: abort.signal, timings }, args ?? {});
+    if (timing) result.content.push(...textResult(timings.describe()).content);
+    return result;
   } catch (error) {
     return { ...textResult(`Error: ${messageOf(error)}`), isError: true };
   } finally {

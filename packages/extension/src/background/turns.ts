@@ -18,12 +18,14 @@ export interface Turn {
  * @param key What is needed, for example `tab 12`.
  * @param busy Gives the error message when it does not become free in time.
  * @param signal Ends the waiting, for example because the client is gone.
+ * @param patienceMs Longest time to wait.
  * @returns The turn, which the caller must end; rejects when it did not get one.
  */
 export async function takeTurn(
   key: string,
   busy: () => string,
   signal?: AbortSignal,
+  patienceMs: number = RUN_LIMITS.queueMs,
 ): Promise<Turn> {
   const before = lines.get(key);
   let end!: () => void;
@@ -37,7 +39,7 @@ export async function takeTurn(
   if (!before) return { waited: false, end };
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new ToolError(busy())), RUN_LIMITS.queueMs);
+      const timer = setTimeout(() => reject(new ToolError(busy())), patienceMs);
       const onAbort = () => {
         clearTimeout(timer);
         reject(signal!.reason);

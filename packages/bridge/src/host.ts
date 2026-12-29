@@ -83,6 +83,8 @@ export async function runHost(): Promise<void> {
       return { running: 0 };
     },
   });
+  /** Tell the extension to stop a call that nobody waits for. */
+  const cancel = (id: string) => void peer.request('cancel', { id }, 5000).catch(() => undefined);
   readMessages(process.stdin, (message) => peer.receive(message as WireMessage));
   process.stdin.on('end', () => process.exit(0));
   process.stdin.on('error', () => process.exit(0));
@@ -102,13 +104,17 @@ export async function runHost(): Promise<void> {
           : TOOL_TIMEOUT_MS;
       running += 1;
       try {
-        return await peer.request('tool', call, budget);
+        // Read for every call, so that switching it on needs no restart of the browser.
+        const { timing } = loadConfig();
+        // The client is told that the call failed. It must not go on in the user's browser then, and
+        // above all it must not start only now.
+        return await peer.request('tool', { ...call, timing }, budget, () => cancel(call.id));
       } finally {
         running -= 1;
         leaveWhenIdle();
       }
     },
-    onCallCancelled: (id) => void peer.request('cancel', { id }, 5000).catch(() => undefined),
+    onCallCancelled: cancel,
     onSessionClosed: (session) =>
       void peer.request('sessionClosed', { session }, 5000).catch(() => undefined),
   });

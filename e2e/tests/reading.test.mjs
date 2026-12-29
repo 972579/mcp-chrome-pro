@@ -59,6 +59,24 @@ test('wide pages are scaled, and the note tells how to convert positions', async
   assert.match(text, /Scaled to 7\d%: divide image positions by 0\.7\d+ /);
 });
 
+test('results tell where the time went when the settings ask for it', async () => {
+  const tab = await b.open('/form');
+  const file = path.join(b.chrome.home, 'config.json');
+  const ask = () =>
+    Promise.all([
+      b.mcp.call('run', { tab, code: "await page.click('#c'); return 1" }),
+      b.mcp.call('snapshot', { tab }),
+    ]);
+  for (const { text } of await ask()) assert.doesNotMatch(text, /Timing/);
+  fs.writeFileSync(file, '{"timing":true}');
+  try {
+    for (const { text } of await ask())
+      assert.match(text, /\nTiming: \d+ ms; waited for .*the page to answer \d+/);
+  } finally {
+    fs.rmSync(file);
+  }
+});
+
 test('a repeated snapshot shows only what changed', async () => {
   const tab = await b.open('/items');
   const first = (await b.mcp.call('snapshot', { tab })).text;

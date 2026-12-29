@@ -1,12 +1,13 @@
 /** Screenshots through the debugger protocol; works for background tabs. */
 import type { Point } from '@mcp-chrome-pro/engine';
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
-import { read } from './actions';
+import { read, STANDSTILL } from './actions';
 import { sleep } from './clock';
 import { hold, release, send, steady } from './debugger';
 import { runEngine, toPagePoint, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
 import { describeLabels, drawLabels, findLabels } from './labels';
+import { waiting } from './steps';
 
 interface Area {
   x: number;
@@ -144,9 +145,9 @@ export async function takeScreenshot(
   const { tabId } = ctx;
   if (options.labels && (options.fullPage || options.selector || options.clip))
     throw new ToolError('labels show the controls of the viewport; leave out the other options');
-  await hold(tabId, 'screenshot');
+  await waiting(ctx, 'the debugger', hold(tabId, 'screenshot'));
   try {
-    await steady(tabId);
+    await waiting(ctx, STANDSTILL, steady(tabId));
     const clip = options.selector ? await elementArea(ctx, options.selector) : options.clip;
     const metrics = await send(tabId, 'Page.getLayoutMetrics');
     const viewport = metrics.cssVisualViewport;
@@ -163,13 +164,14 @@ export async function takeScreenshot(
     else if (clip) area = { ...clip, x: clip.x + viewport.pageX, y: clip.y + viewport.pageY };
     const format = options.type ?? 'jpeg';
     const capture = async (part: Area, scale: number): Promise<ImageContent> => {
-      const data = await captureImage(tabId, {
+      const capturing = captureImage(tabId, {
         format,
         ...(format === 'jpeg' ? { quality: 80 } : {}),
         clip: { ...part, scale: scale / pixelRatio },
         captureBeyondViewport: !!options.fullPage || !!clip,
         optimizeForSpeed: true,
       });
+      const data = await waiting(ctx, 'the image', capturing);
       return { type: 'image', data, mimeType: `image/${format}` };
     };
     if (whole && !options.labels) {

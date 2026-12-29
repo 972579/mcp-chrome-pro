@@ -15,7 +15,7 @@ import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
 import { refusePrivateUrl } from './private-pages';
 import { ScriptEvents } from './script-events';
-import { Steps, type Step } from './steps';
+import { Steps, type Step, type Timings } from './steps';
 import { busyMessage, startUse } from './tab-use';
 import { pageInfo, requireTab, type PageInfo } from './tabs';
 import { watchTraffic } from './traffic';
@@ -74,6 +74,8 @@ interface ActiveRun extends Run {
   calls: Set<Promise<unknown>>;
   /** What the script is busy with, for the error about its time limit. */
   steps: Steps;
+  /** When the script reaches its time limit; undefined until it starts. */
+  endsBy?: number;
   finish: (result: { output?: string; error?: string }) => void;
   /** Break the run off, wherever it is, without waiting for its worker. */
   stop: (reason: string) => void;
@@ -83,7 +85,8 @@ interface ActiveRun extends Run {
 export type PickTab = () => Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }>;
 
 const activeRuns = new Map<string, ActiveRun>();
-const queues = new Map<string, Promise<unknown>>();
+/** Aborted when a session ends, so that its scripts that wait for their turn never start. */
+const sessionEnds = new Map<string, AbortController>();
 let lastRunId = 0;
 let port: Promise<chrome.runtime.Port> | undefined;
 
@@ -193,8 +196,21 @@ async function answer(
 }
 
 /**
+ * Explain why a script did not start: an earlier one of the same session takes too long.
+ * @param session MCP session id.
+ * @returns When the earlier one ends at the latest, and what to do instead.
+ */
+function sessionBusyMessage(session: string): string {
+  const endsBy = activeRuns.get(session)?.endsBy;
+  const seconds = endsBy ? Math.ceil((endsBy - Date.now()) / 1000) : 0;
+  const end = seconds > 0 ? ` It ends within ${seconds}s at the latest.` : '';
+  return `An earlier script of this connection is still running after ${RUN_LIMITS.queueMs / 1000}s, so this one was not started and nothing was done.${end} Scripts of one connection run one after another, so try again later.`;
+}
+
+/**
  * Run a script for a session. Scripts of one session run one after another; scripts of several
- * sessions wait for each other only when they use the same tab.
+ * sessions wait for each other only when they use the same tab. Nobody waits for longer than
+ * `RUN_LIMITS.queueMs` in all, because the bridge tells the client then that the call has failed.
  * @param session MCP session id.
  * @param code Async function body.
  * @param pick Finds the tab that `page` starts on. Called when it is the script's turn, so that it
@@ -202,27 +218,29 @@ async function answer(
  * @param timeoutMs Time limit; the worker is terminated when a script ignores it.
  * @param cancelled Aborted when the client gives up the call. The script then does nothing more,
  *   whether it is running or still waiting for its turn.
+ * @param timings Adds up what the call waits for.
  * @returns MCP result with logs, the returned value and attached screenshots.
  */
-export function runScript(
+export async function runScript(
   session: string,
   code: string,
   pick: PickTab,
   timeoutMs: number,
   cancelled: AbortSignal,
+  timings: Timings,
 ): Promise<ToolResult> {
-  const previous = queues.get(session) ?? Promise.resolve();
-  const current = previous.then(() => {
-    // The session ended while this script waited, so nobody wants its result any more.
-    if (!queues.has(session)) throw new ToolError(CLIENT_GONE);
-    if (cancelled.aborted) throw new ToolError(CANCELLED);
-    return execute(session, code, pick, timeoutMs, cancelled);
-  });
-  queues.set(
-    session,
-    current.catch(() => undefined),
-  );
-  return current;
+  const startBy = Date.now() + RUN_LIMITS.queueMs;
+  let ended = sessionEnds.get(session);
+  if (!ended) sessionEnds.set(session, (ended = new AbortController()));
+  const givenUp = AbortSignal.any([cancelled, ended.signal]);
+  const busy = () => sessionBusyMessage(session);
+  const turn = await timings.measure('its turn', takeTurn(`session ${session}`, busy, givenUp));
+  try {
+    givenUp.throwIfAborted();
+    return await execute(session, code, pick, timeoutMs, startBy, cancelled, timings);
+  } finally {
+    turn.end();
+  }
 }
 
 /**
@@ -252,14 +270,18 @@ async function finishLeftovers(
  * @param code Async function body.
  * @param pick Finds the tab that `page` starts on.
  * @param timeoutMs Time limit, counted from when the script starts.
+ * @param startBy Until when the script may wait for its first tab.
  * @param cancelled Aborted when the client gives up the call.
+ * @param timings Adds up what the call waits for.
  */
 async function execute(
   session: string,
   code: string,
   pick: PickTab,
   timeoutMs: number,
+  startBy: number,
   cancelled: AbortSignal,
+  timings: Timings,
 ): Promise<ToolResult> {
   const connection = await connect();
   const abort = new AbortController();
@@ -268,17 +290,18 @@ async function execute(
   /** Tabs this run has to itself, or waits for. */
   const turns = new Map<number, Promise<boolean>>();
   const endTurns: (() => void)[] = [];
-  /** When the script reaches its time limit; undefined until it starts. */
-  let endsBy: number | undefined;
   /**
    * Get a tab for this run alone, once.
    * @param tabId Tab id.
    * @returns Whether another script had to finish first.
    */
   const reserve = async (tabId: number): Promise<boolean> => {
-    const busy = () => busyMessage(session, tabId, RUN_LIMITS.queueMs);
-    const { waited, end } = await takeTurn(`tab ${tabId}`, busy, abort.signal);
-    const endUse = startUse(session, tabId, endsBy ?? Date.now() + timeoutMs);
+    // Once the script runs, its own time limit ends the waiting in any case.
+    const patienceMs = run.endsBy ? RUN_LIMITS.queueMs : Math.max(startBy - Date.now(), 0);
+    const busy = () => busyMessage(session, tabId, patienceMs);
+    const turn = takeTurn(`tab ${tabId}`, busy, abort.signal, patienceMs);
+    const { waited, end } = await timings.measure('its turn', turn);
+    const endUse = startUse(session, tabId, run.endsBy ?? Date.now() + timeoutMs);
     endTurns.push(end, endUse);
     return waited;
   };
@@ -315,7 +338,7 @@ async function execute(
     dialogs: [],
     logs: [],
     calls: new Set(),
-    steps: new Steps(),
+    steps: new Steps(timings),
     slept: 0,
     defer: (cleanup) => void deferred.push(cleanup),
     finish,
@@ -334,7 +357,7 @@ async function execute(
       if (cleanups.has(tabId)) return;
       cleanups.set(tabId, () => undefined);
       try {
-        await hold(tabId, 'run');
+        await timings.measure('the debugger', hold(tabId, 'run'));
       } catch (error) {
         cleanups.delete(tabId);
         // Reading and DOM-event fallbacks still work without the debugger.
@@ -355,7 +378,7 @@ async function execute(
         release(tabId, 'run');
       });
       // Tells a missing element on a loading page from one that will never come.
-      deferred.push(await watchTraffic(tabId, 'run-traffic'));
+      deferred.push(await timings.measure('the debugger', watchTraffic(tabId, 'run-traffic')));
     },
   };
   /**
@@ -395,14 +418,14 @@ async function execute(
   cancelled.addEventListener('abort', onCancel, { once: true });
   try {
     // A slow page must not keep a cancelled call, and with it the session's next one, waiting.
-    const { tab: picked, note } = await Promise.race([pick(), aborted]);
+    const { tab: picked, note } = await timings.measure('the tab', Promise.race([pick(), aborted]));
     if (note) run.notes.push(note);
     await run.useTab(picked.id);
     // The script that was there before may have navigated or closed the tab.
     const tab = (await turns.get(picked.id)) ? await requireTab(picked.id) : picked;
     abort.signal.throwIfAborted();
     timer = setTimeout(onTimeout, timeoutMs);
-    endsBy = Date.now() + timeoutMs;
+    run.endsBy = Date.now() + timeoutMs;
     started = true;
     connection.postMessage({
       type: 'run',
@@ -462,7 +485,8 @@ async function format(
  * @param session MCP session id.
  */
 export async function closeSandbox(session: string): Promise<void> {
-  queues.delete(session);
+  sessionEnds.get(session)?.abort(new ToolError(CLIENT_GONE));
+  sessionEnds.delete(session);
   activeRuns.get(session)?.stop(CLIENT_GONE);
   if (port) (await port).postMessage({ type: 'kill', session } satisfies ToSandbox);
 }

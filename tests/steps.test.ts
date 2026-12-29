@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pageMethods } from '../packages/extension/src/background/page-api';
-import { nameCall, Steps, waiting } from '../packages/extension/src/background/steps';
+import { nameCall, Steps, Timings, waiting } from '../packages/extension/src/background/steps';
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -88,6 +88,26 @@ describe('Steps', () => {
     void waiting({ step: later }, 'the page to answer', never);
     expect(one.describe()).toBe('hover "#a", which had run for 0.0s');
     expect(two.describe()).toBeUndefined();
+  });
+
+  it('adds up what the calls of a tool wait for, counting overlaps once', async () => {
+    const timings = new Timings();
+    const steps = new Steps(timings);
+    const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const [one, two] = [steps.begin('click', ['#a']), steps.begin('click', ['#b'])];
+    const both = Promise.all([
+      one.wait('the page to answer', after(100)),
+      two.wait('the page to answer', after(300)),
+      two.wait('the page to stand still', after(200)),
+      timings.measure('nothing worth telling', after(0)),
+    ]);
+    await vi.advanceTimersByTimeAsync(300);
+    await both;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(timings.describe()).toBe(
+      'Timing: 350 ms; waited for the page to answer 300, the page to stand still 200',
+    );
+    expect(new Timings().describe()).toBe('Timing: 0 ms');
   });
 
   it('leaves operations without a script alone', async () => {

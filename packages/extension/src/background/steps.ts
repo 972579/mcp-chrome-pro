@@ -1,6 +1,7 @@
 /**
  * What a script is busy with, so that the error about its time limit can name the step that used up
- * the time. Kept in memory only and for one script at a time; nothing is said unless time runs out.
+ * the time. Kept in memory only and for one script at a time; nothing is said unless time runs out,
+ * or the user asked for timings in the settings.
  */
 
 /** Longest selector shown. */
@@ -85,14 +86,67 @@ const oldest = <T extends Pending>(pending: Set<T>): T | undefined => pending.va
  */
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
+/** Waits shorter than this are left out of the timings; they explain nothing. */
+const MIN_TIMING_MS = 1;
+
+/**
+ * Where the time of one tool call went. Things that go on at the same time under the same name count
+ * once, so that a name never has more time than the whole call.
+ */
+export class Timings {
+  private readonly startedAt = performance.now();
+  private readonly spans = new Map<string, { total: number; open: number; since: number }>();
+
+  /**
+   * Count the time until some work ends.
+   * @param what What the call waits for meanwhile; must not contain anything a script entered.
+   * @param work The work.
+   * @returns The result of `work`, whose errors are passed on.
+   */
+  async measure<T>(what: string, work: Promise<T>): Promise<T> {
+    let span = this.spans.get(what);
+    if (!span) this.spans.set(what, (span = { total: 0, open: 0, since: 0 }));
+    if (!span.open) span.since = performance.now();
+    span.open += 1;
+    try {
+      return await work;
+    } finally {
+      span.open -= 1;
+      if (!span.open) span.total += performance.now() - span.since;
+    }
+  }
+
+  /**
+   * Summarize the call up to now.
+   * @returns One line with the whole time and what it went into, longest first. Different things can
+   *   go on at the same time, so the parts may add up to more than the whole.
+   */
+  describe(): string {
+    const now = performance.now();
+    const parts = [...this.spans]
+      .map(([what, { total, open, since }]) => ({ what, ms: total + (open ? now - since : 0) }))
+      .filter(({ ms }) => ms >= MIN_TIMING_MS)
+      .sort((a, b) => b.ms - a.ms)
+      .map(({ what, ms }) => `${what} ${Math.round(ms)}`);
+    const whole = `Timing: ${Math.round(now - this.startedAt)} ms`;
+    return parts.length ? `${whole}; waited for ${parts.join(', ')}` : whole;
+  }
+}
+
 /** One page call of a script. */
 export class Step implements Pending {
   readonly since = Date.now();
   /** What the call waits for inside, in the order it began. */
   readonly waits = new Set<Pending>();
 
-  /** @param what Name of the call, see `nameCall`. */
-  constructor(readonly what: string) {}
+  /**
+   * @param what Name of the call, see `nameCall`.
+   * @param timings Where to add up the waits of the whole tool call.
+   */
+  constructor(
+    readonly what: string,
+    private readonly timings?: Timings,
+  ) {}
 
   /**
    * Note what the call waits for while some work goes on.
@@ -104,7 +158,7 @@ export class Step implements Pending {
     const entry = { what, since: Date.now() };
     this.waits.add(entry);
     try {
-      return await work;
+      return await (this.timings ? this.timings.measure(what, work) : work);
     } finally {
       this.waits.delete(entry);
     }
@@ -115,13 +169,16 @@ export class Step implements Pending {
 export class Steps {
   private readonly open = new Set<Step>();
 
+  /** @param timings Where to add up what the calls wait for. */
+  constructor(private readonly timings?: Timings) {}
+
   /**
    * Note that a page call begins. The caller must report its end.
    * @param method Name in `pageMethods`.
    * @param args Arguments from the script.
    */
   begin(method: string, args: unknown[]): Step {
-    const step = new Step(nameCall(method, args));
+    const step = new Step(nameCall(method, args), this.timings);
     this.open.add(step);
     return step;
   }

@@ -8,6 +8,7 @@ import {
   type OperationContext,
 } from './engine-client';
 import { ToolError } from './errors';
+import { waiting } from './steps';
 
 const DEFAULT_MAX_CHARS = 20_000;
 const MAX_FRAME_DEPTH = 4;
@@ -232,12 +233,8 @@ export async function takeSnapshot(
     { selector },
     'snapshot',
   );
-  let text = await expandFrames(
-    ctx.tabId,
-    { frameId: target.frameId, path: target.path },
-    value,
-    0,
-  );
+  const frame = { frameId: target.frameId, path: target.path };
+  let text = await waiting(ctx, 'the iframes to answer', expandFrames(ctx.tabId, frame, value, 0));
   text = compactSnapshot(text, options.search);
   if (options.search && !text)
     return { text: `Nothing on the page matches /${options.search}/i.`, complete: false };

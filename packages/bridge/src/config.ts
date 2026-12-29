@@ -10,6 +10,8 @@ export interface Config {
   allowedOrigins: string[];
   /** Folders, besides the bridge's own files folder, whose files may be uploaded to pages. */
   uploadDirs: string[];
+  /** Whether results tell where the time went. For finding out why a page is slow. */
+  timing: boolean;
 }
 
 /** Content of the settings file. It may be edited by hand, so nothing about the values is certain. */
@@ -17,6 +19,7 @@ interface Settings {
   port?: unknown;
   allowedOrigins?: unknown;
   uploadDirs?: unknown;
+  timing?: unknown;
   /** Token that clients must send; authentication is off without it. */
   token?: unknown;
 }
@@ -90,6 +93,7 @@ export function loadConfig(): Config {
     uploadDirs: Array.isArray(file.uploadDirs)
       ? file.uploadDirs.filter((folder): folder is string => typeof folder === 'string')
       : [downloadsDir],
+    timing: file.timing === true,
   };
 }
 

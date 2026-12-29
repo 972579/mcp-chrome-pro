@@ -24,6 +24,8 @@ export interface ToolCall {
   session: string;
   name: string;
   args: Record<string, unknown>;
+  /** Whether the user wants to see where the time of each call goes. */
+  timing?: boolean;
 }
 
 /** Requests the bridge sends to the extension. */
@@ -119,18 +121,22 @@ export class RpcPeer<Out extends Methods> {
    * @param method Method name.
    * @param params Method parameters.
    * @param timeoutMs Time after which the promise rejects.
+   * @param onTimeout Called when that time is over, because the other side still works on the
+   *   request and does not know that nobody waits for it any more.
    * @returns The other side's result; rejects with its error message, on timeout or on close.
    */
   request<M extends keyof Out & string>(
     method: M,
     params: Out[M]['params'],
     timeoutMs: number,
+    onTimeout?: () => void,
   ): Promise<Out[M]['result']> {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`${method} timed out after ${timeoutMs}ms`));
+        onTimeout?.();
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.send({ kind: 'request', id, method, params });

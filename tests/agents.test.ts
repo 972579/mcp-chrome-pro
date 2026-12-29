@@ -115,6 +115,15 @@ describe('takeTurn', () => {
     (await third).end();
   });
 
+  it('waits for a shorter time when the script has waited for something else before', async () => {
+    const first = await takeTurn('w', () => 'busy');
+    const second = takeTurn('w', () => 'busy', undefined, 500);
+    const failed = expect(second).rejects.toThrow('busy');
+    await vi.advanceTimersByTimeAsync(500);
+    await failed;
+    first.end();
+  });
+
   it('stops waiting when the run is aborted', async () => {
     const first = await takeTurn('z', () => 'busy');
     const abort = new AbortController();

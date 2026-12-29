@@ -1,5 +1,5 @@
 import { createHash, createPublicKey } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { help } from '../packages/extension/src/sandbox/help';
 import {
   EXTENSION_ID,
@@ -112,7 +112,9 @@ describe('RpcPeer', () => {
 
   it('times out and rejects everything when closed', async () => {
     const peer = pair({ hang: () => new Promise(() => undefined) });
-    await expect(peer.request('hang', null, 10)).rejects.toThrow('timed out');
+    const onTimeout = vi.fn();
+    await expect(peer.request('hang', null, 10, onTimeout)).rejects.toThrow('timed out');
+    expect(onTimeout).toHaveBeenCalledOnce();
     const waiting = peer.request('hang', null, 10_000);
     peer.close('gone');
     await expect(waiting).rejects.toThrow('gone');

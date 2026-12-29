@@ -106,6 +106,9 @@ export async function launch({
       '--use-mock-keychain',
       '--password-store=basic',
       '--disable-component-update',
+      // Every new profile would download 40 MB of models for page classification and the like.
+      '--disable-background-networking',
+      '--disable-features=OptimizationGuideModelDownloading,OptimizationHints,OptimizationHintsFetching,OptimizationTargetPrediction',
       '--window-size=1280,900',
       ...(headless ? ['--headless=new'] : ['--window-position=4000,4000']),
       ...(process.env.CI ? ['--no-sandbox'] : []),

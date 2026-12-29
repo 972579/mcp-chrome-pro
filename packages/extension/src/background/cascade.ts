@@ -10,7 +10,7 @@ interface CssProperty {
   important?: boolean;
   disabled?: boolean;
   parsedOk?: boolean;
-  range?: { startLine: number };
+  range?: { startLine: number; startColumn?: number };
   longhandProperties?: { name: string; value: string }[];
 }
 
@@ -22,6 +22,8 @@ interface CssStyle {
 
 interface CssRule {
   selectorList: { text: string };
+  /** Selectors of the rules around a nested one, the innermost first. */
+  nestingSelectors?: string[];
   origin: string;
   style: CssStyle;
   styleSheetId?: string;
@@ -29,6 +31,7 @@ interface CssRule {
   containerQueries?: { text: string }[];
   supports?: { text: string }[];
   layers?: { text: string }[];
+  scopes?: { text: string }[];
 }
 
 /** Answer of `CSS.getMatchedStylesForNode`, as far as it is used. */
@@ -37,7 +40,17 @@ export interface MatchedStyles {
   attributesStyle?: CssStyle;
   matchedCSSRules?: { rule: CssRule }[];
   inherited?: { inlineStyle?: CssStyle; matchedCSSRules: { rule: CssRule }[] }[];
+  pseudoElements?: { pseudoType: string; matches: { rule: CssRule }[] }[];
 }
+
+/**
+ * Longhands by shorthand. The protocol does not say what a shorthand with `var()` in its value sets,
+ * because that is known only when the value is computed.
+ */
+export type Shorthands = ReadonlyMap<string, string[]>;
+
+/** Values that are not known before they are computed. */
+const COMPUTED_LATER = /\b(?:var|env|attr|if)\(/;
 
 /** One place that sets a property. */
 export interface Declaration {
@@ -54,6 +67,7 @@ export interface Declaration {
   origin: string;
   sheet?: string;
   line?: number;
+  column?: number;
   /** Number of longhands it sets. */
   covers: number;
 }
@@ -62,11 +76,13 @@ export interface Declaration {
  * List the longhands that a style sets.
  * @param style Declarations of a rule or of the element itself.
  * @param rest The rule they belong to.
+ * @param shorthands What shorthands set where the protocol does not say it.
  * @returns The last valid declaration for each longhand.
  */
 function declarations(
   style: CssStyle | undefined,
   rest: Pick<Declaration, 'selector' | 'conditions' | 'layer' | 'origin'>,
+  shorthands: Shorthands,
 ): Map<string, Declaration> {
   const result = new Map<string, Declaration>();
   for (const property of style?.cssProperties ?? []) {
@@ -75,8 +91,12 @@ function declarations(
     if (property.disabled || property.parsedOk === false || (!range && style?.range)) continue;
     const text = important && !/!important/i.test(value) ? `${value} !important` : value;
     const parts = property.longhandProperties?.map((longhand) => longhand.name) ?? [];
-    const longhands = parts.length ? parts : [name];
-    const place = { sheet: style?.styleSheetId, line: range?.startLine };
+    const longhands = parts.length ? parts : (shorthands.get(name) ?? [name]);
+    const place = {
+      sheet: style?.styleSheetId,
+      line: range?.startLine,
+      column: range?.startColumn,
+    };
     const entry = { ...rest, ...place, name, value: text, important, covers: longhands.length };
     for (const longhand of longhands) {
       // Within one rule the last one counts, unless an earlier one is important.
@@ -87,11 +107,23 @@ function declarations(
   return result;
 }
 
+/** Selector of a rule, with those of the rules around it in the place of `&`. */
+function selectorOf({ selectorList, nestingSelectors = [] }: CssRule): string {
+  return nestingSelectors.reduce(
+    (inner, outer) =>
+      inner
+        .split(/\s*,\s*(?![^(]*\))/)
+        .map((one) => (one.includes('&') ? one.replaceAll('&', outer) : `${outer} ${one}`))
+        .join(', '),
+    selectorList.text,
+  );
+}
+
 /** Describe a rule for its declarations. */
 function ruleParts({ rule }: { rule: CssRule }) {
-  const { selectorList, origin, media = [], containerQueries = [], supports = [], layers } = rule;
+  const { origin, media = [], containerQueries = [], supports = [], layers, scopes = [] } = rule;
   return {
-    selector: selectorList.text,
+    selector: selectorOf(rule),
     origin,
     // The protocol starts with the innermost one.
     layer: (layers ?? [])
@@ -102,6 +134,7 @@ function ruleParts({ rule }: { rule: CssRule }) {
       ...media.filter(({ text }) => text).map(({ text }) => `@media ${text}`),
       ...containerQueries.map(({ text }) => `@container ${text}`),
       ...supports.map(({ text }) => `@supports ${text}`),
+      ...scopes.map(({ text }) => `@scope ${text}`),
     ],
   };
 }
@@ -109,13 +142,15 @@ function ruleParts({ rule }: { rule: CssRule }) {
 /**
  * Collect the declarations of an element, from the weakest to the strongest.
  * @param styles Its rules in the order of the protocol, and its own styles.
+ * @param shorthands What shorthands set where the protocol does not say it.
  */
 function ranked(
   styles: Pick<MatchedStyles, 'inlineStyle' | 'attributesStyle' | 'matchedCSSRules'>,
+  shorthands: Shorthands,
 ): Map<string, Declaration[]> {
   const own = (selector: string) => ({ selector, origin: 'regular', layer: '', conditions: [] });
   const rules = (styles.matchedCSSRules ?? []).map((match) =>
-    declarations(match.rule.style, ruleParts(match)),
+    declarations(match.rule.style, ruleParts(match), shorthands),
   );
   // Attributes such as `width` are weaker than all rules of the page.
   const firstOwn = (styles.matchedCSSRules ?? []).findIndex(
@@ -124,9 +159,9 @@ function ranked(
   const split = firstOwn < 0 ? rules.length : firstOwn;
   const sources = [
     ...rules.slice(0, split),
-    declarations(styles.attributesStyle, own('attribute')),
+    declarations(styles.attributesStyle, own('attribute'), shorthands),
     ...rules.slice(split),
-    declarations(styles.inlineStyle, own('style attribute')),
+    declarations(styles.inlineStyle, own('style attribute'), shorthands),
   ];
   const layers = [
     ...new Set(sources.flatMap((source) => [...source.values()].map((d) => d.layer))),
@@ -161,6 +196,83 @@ function ranked(
   return byName;
 }
 
+/** All styles in an answer of the protocol, those of the elements around included. */
+const stylesOf = ({
+  inlineStyle,
+  attributesStyle,
+  matchedCSSRules,
+  inherited = [],
+}: MatchedStyles) =>
+  [
+    inlineStyle,
+    attributesStyle,
+    ...(matchedCSSRules ?? []).map(({ rule }) => rule.style),
+    ...inherited.flatMap((above) => [
+      above.inlineStyle,
+      ...above.matchedCSSRules.map(({ rule }) => rule.style),
+    ]),
+  ].filter((style) => style !== undefined);
+
+/**
+ * Find the declarations that the protocol does not take apart, for `decide`.
+ * @param styles Answer of the protocol.
+ * @returns Names of properties that may be shorthands.
+ */
+export function openShorthands(styles: MatchedStyles): string[] {
+  const names = stylesOf(styles)
+    .flatMap(({ cssProperties }) => cssProperties)
+    .filter(
+      ({ name, value, range, longhandProperties }) =>
+        range &&
+        !longhandProperties?.length &&
+        !name.startsWith('--') &&
+        COMPUTED_LATER.test(value),
+    )
+    .map(({ name }) => name);
+  return [...new Set(names)];
+}
+
+/**
+ * The styles of a part of an element, such as `::before`, which inherits from the element.
+ * @param styles Answer of the protocol for the element.
+ * @param type Name of the part without colons.
+ */
+export function stylesOfPart(styles: MatchedStyles, type: string): MatchedStyles {
+  const { inlineStyle, matchedCSSRules = [], inherited = [], pseudoElements = [] } = styles;
+  return {
+    matchedCSSRules: pseudoElements.find(({ pseudoType }) => pseudoType === type)?.matches ?? [],
+    inherited: [{ inlineStyle, matchedCSSRules }, ...inherited],
+  };
+}
+
+/** Names and values that are there for other browsers, or for very old ones, on purpose. */
+const FOR_OTHERS = /^[-*_]|^(?:zoom|filter|behavior)$/;
+const VALUE_FOR_OTHERS = /^-|:?-(?:webkit|moz|ms|o)-|progid|expression\(|\\\d/;
+
+/**
+ * Find declarations that the browser does not understand, which are mistakes most of the time.
+ * @param styles Answer of the protocol.
+ * @returns The declarations of the page's own rules. Those for other browsers are left out, and so
+ *   are those with another one for the same property next to them.
+ */
+export function mistakes(styles: MatchedStyles): Declaration[] {
+  const rules = (styles.matchedCSSRules ?? []).filter(({ rule }) => rule.origin === 'regular');
+  return rules.flatMap(({ rule }) => {
+    const { cssProperties, styleSheetId: sheet } = rule.style;
+    const isValid = (name: string) =>
+      cssProperties.some((property) => property.name === name && property.parsedOk !== false);
+    return cssProperties
+      .filter(({ name, value, parsedOk, disabled, range }) => {
+        const isForOthers = FOR_OTHERS.test(name) || VALUE_FOR_OTHERS.test(value);
+        return parsedOk === false && !disabled && range && !isForOthers && !isValid(name);
+      })
+      .map(({ name, value, range }) => {
+        const place = { sheet, line: range!.startLine, column: range!.startColumn };
+        return { ...ruleParts({ rule }), ...place, name, value, important: false, covers: 1 };
+      });
+  });
+}
+
 /** What decides about a property. */
 export interface Decision {
   /** The declaration that wins; undefined when nothing but the browser's default applies. */
@@ -179,10 +291,15 @@ const INHERITED =
  * Find out which declaration decides about each property.
  * @param styles Answer of the protocol.
  * @param wanted Longhands to explain; without it, all that the page itself sets on the element.
+ * @param shorthands What shorthands set where the protocol does not say it, see `openShorthands`.
  * @returns Decisions by longhand.
  */
-export function decide(styles: MatchedStyles, wanted?: string[]): Map<string, Decision> {
-  const own = ranked(styles);
+export function decide(
+  styles: MatchedStyles,
+  wanted?: string[],
+  shorthands: Shorthands = new Map(),
+): Map<string, Decision> {
+  const own = ranked(styles, shorthands);
   const isAuthor = ({ origin }: Declaration) => origin !== 'user-agent';
   const names =
     wanted ?? [...own].filter(([, list]) => list.some(isAuthor)).map(([longhand]) => longhand);
@@ -198,7 +315,7 @@ export function decide(styles: MatchedStyles, wanted?: string[]): Map<string, De
     }
     const above = INHERITED.test(name) ? (styles.inherited ?? []) : [];
     const found = above
-      .map((ancestor, i) => ({ list: ranked(ancestor).get(name) ?? [], up: i + 1 }))
+      .map((ancestor, i) => ({ list: ranked(ancestor, shorthands).get(name) ?? [], up: i + 1 }))
       .find((entry) => entry.list.length);
     result.set(
       name,

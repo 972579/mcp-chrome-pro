@@ -1,5 +1,5 @@
-/** Where an element is in the layout, and trying out styles without touching the page's own. */
-import type { LayoutInfo, PreviewResult } from './protocol';
+/** Where an element is in the layout, and holding a page still. */
+import type { LayoutInfo } from './protocol';
 
 /**
  * Name an element the way a stylesheet would.
@@ -40,7 +40,7 @@ function container(style: CSSStyleDeclaration): string {
  * Describe the size of an element and what decides about it.
  * @param element Any element.
  */
-export function layoutOf(element: Element): LayoutInfo {
+export function layoutOf(element: Element): Omit<LayoutInfo, 'inactive'> {
   const style = getComputedStyle(element);
   const { x, y, width, height } = element.getBoundingClientRect();
   const layout = [`display ${style.display}, position ${style.position}`];
@@ -79,24 +79,12 @@ export function layoutOf(element: Element): LayoutInfo {
   };
 }
 
-/** Styles that are being tried out. */
-interface Preview {
-  id: string;
-  owner: string;
-  css: string;
-  sheet: CSSStyleSheet;
-  roots: (Document | ShadowRoot)[];
-}
-
-/** Previews of this document, oldest first. They end with the document. */
-const previews: Preview[] = [];
-let lastPreview = 0;
-/** Elements whose styles are compared; the first ones stand for all. */
-const COMPARED = 20;
+/** What can have stylesheets of its own. */
+export type StyleRoot = Document | ShadowRoot;
 
 /** The document and the open shadow roots in it. */
-function styleRoots(): (Document | ShadowRoot)[] {
-  const roots: (Document | ShadowRoot)[] = [document];
+export function styleRoots(): StyleRoot[] {
+  const roots: StyleRoot[] = [document];
   // The list grows, because shadow roots can contain others.
   for (let i = 0; i < roots.length; i += 1)
     for (const element of roots[i].querySelectorAll('*'))
@@ -105,21 +93,23 @@ function styleRoots(): (Document | ShadowRoot)[] {
 }
 
 /** Add a sheet behind all others of a document or shadow root. */
-const adopt = (root: Document | ShadowRoot, sheet: CSSStyleSheet) =>
+export const adopt = (root: StyleRoot, sheet: CSSStyleSheet) =>
   (root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet]);
 
 /** Take a sheet away again. */
-const drop = (root: Document | ShadowRoot, sheet: CSSStyleSheet) =>
+export const drop = (root: StyleRoot, sheet: CSSStyleSheet) =>
   (root.adoptedStyleSheets = root.adoptedStyleSheets.filter((other) => other !== sheet));
 
 /** Sheet that holds a page still, and where it is. */
-let still: { sheet: CSSStyleSheet; roots: (Document | ShadowRoot)[] } | undefined;
+let still: { sheet: CSSStyleSheet; roots: StyleRoot[] } | undefined;
 
 /**
  * Hold the page still for an image, or let it go on.
  * @param on Whether animations jump to their end.
  */
 export function holdStill(on: boolean): void {
+  // What has changed meanwhile must be over before transitions are possible again.
+  if (still) document.documentElement.getBoundingClientRect();
   still?.roots.forEach((root) => drop(root, still!.sheet));
   still = undefined;
   if (!on) return;
@@ -157,163 +147,4 @@ export async function whenLoaded(waitMs: number): Promise<number> {
   if (!waits.length) return 0;
   await Promise.race([Promise.all(waits), new Promise((resolve) => setTimeout(resolve, waitMs))]);
   return missing().length;
-}
-
-/** All style rules of a sheet, those inside of `@media` and the like included. */
-function styleRules(rules: CSSRuleList): CSSStyleRule[] {
-  return [...rules].flatMap((rule) => [
-    ...(rule instanceof CSSStyleRule ? [rule] : []),
-    ...('cssRules' in rule ? styleRules(rule.cssRules as CSSRuleList) : []),
-  ]);
-}
-
-/**
- * The selector of a rule as it would be outside of others, whose place `&` takes.
- * @param rule Rule that may be nested.
- */
-export function selectorOf(rule: CSSStyleRule): string {
-  let around = rule.parentRule;
-  while (around && !(around instanceof CSSStyleRule)) around = around.parentRule;
-  if (!around) return rule.selectorText;
-  const place = `:is(${selectorOf(around)})`;
-  let isPlaced = false;
-  // An `&` in a string, such as the value of an attribute, or behind a backslash is a character.
-  const selector = rule.selectorText.replace(/"(?:\\.|[^"])*"|\\.|&/g, (part) => {
-    if (part !== '&') return part;
-    isPlaced = true;
-    return place;
-  });
-  return isPlaced ? selector : `${place} ${selector}`;
-}
-
-/** Parts of a selector that matter for `inAnyState`; everything else is a part of one character. */
-const SELECTOR_PARTS =
-  /"(?:\\.|[^"])*"|\\.|:not\(|:(?:hover|active|focus(?:-visible|-within)?)(?![\w-])|::[\w-]+(?:\([^)]*\))?|[^]/g;
-
-/**
- * Change a selector so that it matches wherever the pointer and the focus are. Rules for them can be
- * tried out although nobody is there, and so can those for parts of elements, such as `::before`.
- * @param selector Selector as the browser writes it.
- * @returns Selector for all elements that the first one may match at some time.
- */
-export function inAnyState(selector: string): string {
-  /** Whether each bracket that is open belongs to `:not`. */
-  const open: boolean[] = [];
-  return (selector.match(SELECTOR_PARTS) ?? [])
-    .map((part) => {
-      if (part.endsWith('(')) open.push(part === ':not(');
-      else if (part === ')') open.pop();
-      else if (part.length > 2 && part.startsWith(':'))
-        // What is excluded in this state is not excluded in another one.
-        return open.filter(Boolean).length % 2 ? ':not(*)' : ':where(*)';
-      return part;
-    })
-    .join('');
-}
-
-/**
- * Names in the only rule of some CSS that the browser did not understand, or their values.
- * @param css The CSS.
- * @param rules Its rules.
- */
-function invalidNames(css: string, rules: CSSStyleRule[]): string[] {
-  if (rules.length !== 1) return [];
-  const body = css.slice(css.indexOf('{') + 1, css.lastIndexOf('}'));
-  const names = [...body.matchAll(/(?:^|;)\s*([\w-]+)\s*:/g)].map((match) => match[1]);
-  return names.filter((name) => !rules[0].style.getPropertyValue(name));
-}
-
-/**
- * Try out styles. They come after the page's own ones in the cascade and otherwise follow the same
- * rules, so that what works here works in the stylesheet, too.
- * @param owner Who tries them, see `resetPreviews`.
- * @param css Style rules.
- * @returns What changed, and what did not and has to be explained.
- */
-export function addPreview(owner: string, css: string): PreviewResult {
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(css);
-  const rules = styleRules(sheet.cssRules);
-  if (!rules.length) throw new Error('There is no valid style rule in this CSS');
-  const invalid = invalidNames(css, rules);
-  if (rules.every(({ style }) => !style.length))
-    throw new Error(`There is no valid declaration in this CSS. Check ${invalid.join(', ')}`);
-  const all = styleRoots();
-  /** What to compare. */
-  const cases: { element: Element; property: string; selector: string }[] = [];
-  const roots = new Set<Document | ShadowRoot>();
-  const matched = new Set<Element>();
-  for (const rule of rules) {
-    const selector = selectorOf(rule);
-    const wide = inAnyState(selector);
-    const elements: Element[] = [];
-    for (const root of all) {
-      const found = root.querySelectorAll(wide);
-      if (!found.length) continue;
-      roots.add(root);
-      found.forEach((element) => matched.add(element));
-      // The rule has no effect on the others as they are now.
-      elements.push(...root.querySelectorAll(selector));
-    }
-    for (const property of rule.style)
-      for (const element of elements.slice(0, COMPARED))
-        cases.push({ element, property, selector: rule.selectorText });
-  }
-  if (!matched.size) throw new Error('No element matches, so nothing was changed');
-
-  // Transitions would show the old value for a while.
-  const still = new CSSStyleSheet();
-  still.replaceSync('*,*::before,*::after{transition:none!important}');
-  const read = () =>
-    cases.map(({ element, property }) => getComputedStyle(element).getPropertyValue(property));
-  roots.forEach((root) => adopt(root, still));
-  const before = read();
-  roots.forEach((root) => adopt(root, sheet));
-  const after = read();
-  roots.forEach((root) => drop(root, still));
-
-  const id = `p${(lastPreview += 1)}`;
-  previews.push({ id, owner, css, sheet, roots: [...roots] });
-  const changed = new Map<string, string>();
-  const same = new Map<string, PreviewResult['same'][number]>();
-  cases.forEach(({ element, property, selector }, i) => {
-    const key = `${selector} ${property}`;
-    if (after[i] === before[i]) {
-      if (!same.has(key)) same.set(key, { selector, property, mark: element });
-    } else if (!changed.has(key))
-      changed.set(key, `${selector} ${property}: ${before[i]} → ${after[i]}`);
-  });
-  return {
-    id,
-    matched: matched.size,
-    changed: [...changed.values()],
-    same: [...same.values()],
-    invalid,
-  };
-}
-
-/**
- * Take styles away that were tried out.
- * @param owner Whose styles; those of others stay.
- * @param id One preview; all of the owner without it.
- * @returns Ids of the previews that ended.
- */
-export function resetPreviews(owner: string, id?: string): string[] {
-  const ended = previews.filter(
-    (preview) => preview.owner === owner && (id === undefined || preview.id === id),
-  );
-  for (const preview of ended) {
-    preview.roots.forEach((root) => drop(root, preview.sheet));
-    previews.splice(previews.indexOf(preview), 1);
-  }
-  return ended.map((preview) => preview.id);
-}
-
-/**
- * The styles somebody is trying out now.
- * @param owner Whose styles.
- * @returns Id and CSS of each, oldest first.
- */
-export function listPreviews(owner: string): { id: string; css: string }[] {
-  return previews.filter((preview) => preview.owner === owner).map(({ id, css }) => ({ id, css }));
 }

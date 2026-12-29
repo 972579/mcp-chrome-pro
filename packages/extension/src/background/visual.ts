@@ -1,6 +1,7 @@
 /** Compares how a page looks now with how it looked before. */
 import type { PointedElement } from '@mcp-chrome-pro/engine';
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
+import { keepAttached } from './debugger';
 import { callEngine, runEngine, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
 import { boxesOf, compareImages, type Box, type Pixels } from './pixels';
@@ -24,6 +25,9 @@ interface Mark {
   fullPage?: boolean;
   bitmap: ImageBitmap;
 }
+
+/** Reason to keep the connection to a tab, see `keepAttached`. */
+const reasonOf = (session: string) => `pictures of ${session}`;
 
 /** Images by session, oldest first. */
 const marks = new Map<string, Mark[]>();
@@ -97,6 +101,7 @@ export async function markPage(
   });
   while (kept.length >= MAX_MARKS) kept.shift()!.bitmap.close();
   marks.set(session, [...kept, { tabId: ctx.tabId, name, selector, fullPage, bitmap }]);
+  keepAttached(ctx.tabId, reasonOf(session), true);
   return { size: { width: bitmap.width, height: bitmap.height }, note };
 }
 
@@ -231,7 +236,10 @@ const scrollOffset = (ctx: OperationContext) => boxOf(ctx, 'html >> nth=0');
  * @param session MCP session id.
  */
 export function forgetMarks(session: string): void {
-  marks.get(session)?.forEach(({ bitmap }) => bitmap.close());
+  marks.get(session)?.forEach(({ bitmap, tabId }) => {
+    bitmap.close();
+    keepAttached(tabId, reasonOf(session), false);
+  });
   marks.delete(session);
 }
 

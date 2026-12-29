@@ -8,19 +8,13 @@
  */
 import { refCounter } from '@injected/ariaSnapshot';
 import { InjectedScript, type ElementState } from '@playwright-injected';
+import { inactiveProperties } from './inactive';
 import { findContent, toMarkdown } from './markdown';
 import { markAttribute } from './marks';
 import { findProblems } from './problems';
 import { skipOutside, skipRepeated, skipUnmatched, type Skip } from './skip';
-import {
-  addPreview,
-  holdStill,
-  layoutOf,
-  listPreviews,
-  nameOf,
-  resetPreviews,
-  whenLoaded,
-} from './styles';
+import { addPreview, collectPreviews, resetPreviews, verifyStyles } from './previews';
+import { holdStill, layoutOf, nameOf, whenLoaded } from './styles';
 import type {
   ActionState,
   EngineOp,
@@ -818,6 +812,23 @@ function frameTokenOf({ selector, token, send, strict }: EngineOps['frame']): st
   return known;
 }
 
+/**
+ * Mark several elements for one call of the worker.
+ * @param token Token of the mark.
+ * @returns Marks an element, if it is not yet, and returns its number.
+ */
+function numberElements(token: string): (element: Element) => number {
+  const numbers = new Map<Element, number>();
+  return (element) => {
+    let number = numbers.get(element);
+    if (number === undefined) {
+      numbers.set(element, (number = numbers.size));
+      element.setAttribute(markAttribute(token), String(number));
+    }
+    return number;
+  };
+}
+
 const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   target({ selector, states, strict, position, force, watch }) {
     return actOn(selector, strict, (element) => {
@@ -930,7 +941,7 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   layout({ selector, token, strict }) {
     const element = queryOne(selector, strict);
     if (token) element.setAttribute(markAttribute(token), '');
-    return layoutOf(element);
+    return { ...layoutOf(element), inactive: inactiveProperties(element) };
   },
   problems({ selector, strict }) {
     const root = queryOne(selector, strict);
@@ -965,24 +976,38 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   loaded({ waitMs }) {
     return whenLoaded(waitMs);
   },
-  preview({ owner, css }) {
-    const result = addPreview(owner, css);
-    const marks = new Map<Element, string>();
-    const same = result.same.map((entry) => {
-      const element = entry.mark as Element;
-      // Pages without https have no crypto.randomUUID.
-      const mark = marks.get(element) ?? `s${Math.random().toString(36).slice(2)}`;
-      marks.set(element, mark);
-      element.setAttribute(markAttribute(mark), '');
-      return { ...entry, mark };
-    });
-    return { ...result, same };
+  preview({ owner, id, css, token }) {
+    const result = addPreview(owner, id, css);
+    const number = numberElements(token);
+    return {
+      ...result,
+      same: result.same.map((entry) => ({ ...entry, mark: number(entry.mark as Element) })),
+    };
   },
   previewReset({ owner, id }) {
     return resetPreviews(owner, id);
   },
-  previewList({ owner }) {
-    return listPreviews(owner);
+  previewCollect({ owner, steps, token }) {
+    const { rules, present } = collectPreviews(owner, steps);
+    const number = numberElements(token);
+    return {
+      rules: rules.map(({ element, ...rule }) => ({
+        ...rule,
+        mark: element ? number(element) : undefined,
+      })),
+      present,
+    };
+  },
+  previewVerify({ owner, wanted, token }) {
+    const result = verifyStyles(owner, wanted);
+    const number = numberElements(token);
+    return {
+      ...result,
+      missing: result.missing.map((entry) => ({
+        ...entry,
+        mark: entry.mark ? number(entry.mark as Element) : undefined,
+      })),
+    };
   },
   describe({ x, y }) {
     const element = document.elementFromPoint(x, y);

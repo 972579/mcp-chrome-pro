@@ -53,7 +53,14 @@ import {
 } from './tabs';
 import { redactHeaders } from './redact';
 import { diffMark, markPage, type DiffOptions, type MarkOptions } from './visual';
-import { exportPreviews, inspect, previewStyles, resetPreview } from './styles';
+import {
+  exportPreviews,
+  inspect,
+  previewStyles,
+  resetPreview,
+  undoPreview,
+  verifyPreviews,
+} from './styles';
 import { analyzeTrace, startTrace, stopTrace } from './trace';
 import { expectResponses, forgetResponses, nextResponse, waitForNetworkIdle } from './traffic';
 import { globToRegex, type UrlPattern } from '../url-pattern';
@@ -312,6 +319,8 @@ export const readOnlyMethods = new Set([
   'css.preview',
   'css.reset',
   'css.export',
+  'css.undo',
+  'css.verify',
   'markdown',
   'snapshot',
   'screenshot',
@@ -671,6 +680,13 @@ export const pageMethods: Record<
     previewStyles(context(run, tabId, options), run.session, css, options?.frame),
   'css.reset': (run, tabId, id?: string, options?: Options) =>
     resetPreview(context(run, tabId, options), run.session, id, options?.frame),
+  'css.undo': (run, tabId) => undoPreview(context(run, tabId), run.session),
+  /** Compare the page's own styles with what was tried out. Waits for the debugging bar. */
+  async 'css.verify'(run, tabId) {
+    const ctx = context(run, tabId);
+    await standStill(ctx);
+    return verifyPreviews(ctx, run.session);
+  },
   'css.export': (run, tabId, options?: Options) =>
     exportPreviews(context(run, tabId, options), run.session, options?.frame),
   snapshot: async (run, tabId, options?: SnapshotOptions & Options) =>

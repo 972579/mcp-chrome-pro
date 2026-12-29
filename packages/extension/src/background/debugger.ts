@@ -14,6 +14,26 @@ const PROTOCOL_VERSION = '1.3';
  */
 const LINGER_MS = 10_000;
 /**
+ * The same while somebody works on the styles of a tab. The user looks at the page then, and between
+ * two steps the model edits files, so the bar would come and go, and the page jump, all the time.
+ */
+const STYLING_LINGER_MS = 60_000;
+/** Who works on the styles of each tab, see `keepAttached`. */
+const styling = new Map<number, Set<string>>();
+
+/**
+ * Keep the connection to a tab for longer after its last use, or for the normal time again.
+ * @param tabId Tab.
+ * @param reason Names the work and who does it; the tab is kept while there is one.
+ * @param isOn Whether the work goes on.
+ */
+export function keepAttached(tabId: number, reason: string, isOn: boolean): void {
+  const reasons = styling.get(tabId) ?? new Set();
+  if (isOn) styling.set(tabId, reasons.add(reason));
+  else if (reasons.delete(reason) && !reasons.size) styling.delete(tabId);
+}
+
+/**
  * How long after an attach the page may still have its old size; nearly twice what the bar needs.
  * Not every Chrome shrinks the page step by step while the bar slides in. On Linux the size changes
  * only once, about 150ms after the attach, and the page looks steady until then.
@@ -168,12 +188,13 @@ export function release(tabId: number, holder: string): void {
   else connection.holders.delete(holder);
   if (connection.holders.size) return;
   clearTimeout(connection.detachTimer);
+  const linger = styling.has(tabId) ? STYLING_LINGER_MS : LINGER_MS;
   connection.detachTimer = setTimeout(() => {
     if (connection.holders.size || connections.get(tabId) !== connection) return;
     connections.delete(tabId);
     barUntil = Date.now() + BAR_LINGER_MS;
     chrome.debugger.detach({ tabId }).catch(() => undefined);
-  }, LINGER_MS);
+  }, linger);
 }
 
 /**
@@ -388,4 +409,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   cancelled.add(tabId);
   cancelHandlers.forEach((handler) => handler(tabId));
 });
-chrome.tabs.onRemoved.addListener((tabId) => cancelled.delete(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  cancelled.delete(tabId);
+  styling.delete(tabId);
+});

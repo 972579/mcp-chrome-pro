@@ -1,83 +1,30 @@
 /** Explains why elements look the way they do, and lets scripts try out other styles. */
-import type { LayoutInfo, PreviewResult } from '@mcp-chrome-pro/engine';
-import { markAttribute } from '@mcp-chrome-pro/engine/marks';
-import { decide, type Decision, type Declaration, type MatchedStyles } from './cascade';
-import { listen, send } from './debugger';
+import type {
+  CollectedRule,
+  LayoutInfo,
+  PreviewResult,
+  VerifyResult,
+  WantedStyle,
+} from '@mcp-chrome-pro/engine';
+import { rulesText } from '@mcp-chrome-pro/engine/css-rules';
+import type { Decision, Declaration } from './cascade';
+import { keepAttached } from './debugger';
 import { callEngine, runEngine, type OperationContext } from './engine-client';
-import { messageOf } from './errors';
-import { withMarked, withNodes } from './frame-scripts';
+import { messageOf, ToolError } from './errors';
+import { explainMarked, type Explanation } from './explain';
 import { waiting } from './steps';
 
 /** Most lines about styles in one result. */
 const MAX_LINES = 60;
+/** Most variables whose origin is given with a result. */
+const MAX_VARIABLES = 10;
+/** Most mistakes in the page's styles that are listed. */
+const MAX_MISTAKES = 5;
 
-/** A stylesheet as the protocol announces it. */
-interface SheetHeader {
-  styleSheetId: string;
-  sourceURL: string;
-  startLine: number;
-  isInline: boolean;
-  isConstructed?: boolean;
-  ownerNode?: number;
-}
-
-/** What is known about one element's styles. */
-interface Explanation {
-  /** One line for each property, or for properties that one declaration sets together. */
-  lines: string[];
-  /** File of the component that rendered the element, in development builds of some frameworks. */
-  file?: string;
-}
-
-/**
- * Runs in the page's own world: find the source file of the component that rendered an element. Only
- * development builds of Vue and of React up to version 18 keep it.
- */
-function componentFile(this: any): string | undefined {
-  const climb = (start: any, up: string, read: (node: any) => string | undefined) => {
-    for (let node = start, i = 0; node && i < 100; node = node[up], i += 1) {
-      const file = read(node);
-      if (file) return file;
-    }
-    return undefined;
-  };
-  for (let element = this; element; element = element.parentElement) {
-    const vue3 = element.__vueParentComponent;
-    if (vue3) return climb(vue3, 'parent', (c) => c.type?.__file);
-    const vue2 = element.__vue__;
-    if (vue2) return climb(vue2, '$parent', (c) => c.$options?.__file);
-    const key = Object.keys(element).find((name) => name.startsWith('__reactFiber$'));
-    if (key)
-      return climb(element[key], 'return', (fiber) => {
-        const source = fiber._debugSource;
-        return source && `${source.fileName}:${source.lineNumber}`;
-      });
-  }
-  return undefined;
-}
-
-/**
- * Say where a declaration is written.
- * @param declaration The declaration.
- * @param header Its stylesheet.
- * @param file Source file that a development server names for the stylesheet.
- * @param origin Origin of the page; addresses of the page's own site are shown without it.
- */
-export function placeOf(
-  { line = 0 }: Pick<Declaration, 'line'>,
-  header: SheetHeader | undefined,
-  file: string | undefined,
-  origin: string,
-): string {
-  // Lines of compiled styles say nothing about their source.
-  if (file) return /\.css$/.test(file) ? `${file}:${line + 1}` : file;
-  if (!header) return '';
-  if (!header.sourceURL) return 'added by a script';
-  const url = header.sourceURL.replace(/[?#].*$/, '');
-  const address = url.startsWith(`${origin}/`) ? url.slice(origin.length) : url;
-  // Lines of a <style> element are counted from its own start.
-  if (header.isInline) return `<style> in ${address}:${header.startLine + line + 1}`;
-  return `${address}:${line + 1}`;
+/** Leave out what is too much for one result. */
+function limited(lines: string[], advice: string, most = MAX_LINES): string[] {
+  const more = lines.length - most;
+  return more > 0 ? [...lines.slice(0, most), `… ${more} more${advice}`] : lines;
 }
 
 /** Values that mean the same however they are computed. */
@@ -100,23 +47,34 @@ function mismatch(property: string, declared: string, computed: string): string 
     : '; not certain, an animation, a transition or a zoom may decide';
 }
 
+/** Says where a declaration is written. */
+type PlaceOf = (declaration: Declaration) => string;
+
+/**
+ * Write a declaration with its rule and its place.
+ * @param declaration The declaration.
+ * @param place Says where it is written.
+ */
+export function ruleText(declaration: Declaration, place: PlaceOf): string {
+  const { selector, name, value, conditions, layer } = declaration;
+  const around = [...conditions, ...(layer ? [`@layer ${layer}`] : [])];
+  const where = place(declaration);
+  return `${selector} { ${name}: ${value} }${where ? ` (${where})` : ''}${around.length ? ` in ${around.join(' ')}` : ''}`;
+}
+
 /**
  * Put decisions into words. Longhands that one declaration sets together share a line.
  * @param decisions Decisions by longhand.
  * @param computed Computed values.
  * @param place Says where a declaration is written.
+ * @param inactive Why properties do nothing in this layout, by name.
  */
 export function describeDecisions(
   decisions: Map<string, Decision>,
   computed: Map<string, string>,
-  place: (declaration: Declaration) => string,
+  place: PlaceOf,
+  inactive: Record<string, string> = {},
 ): string[] {
-  const rule = (declaration: Declaration) => {
-    const { selector, name, value, conditions, layer } = declaration;
-    const around = [...conditions, ...(layer ? [`@layer ${layer}`] : [])];
-    const where = place(declaration);
-    return `${selector} { ${name}: ${value} }${where ? ` (${where})` : ''}${around.length ? ` in ${around.join(' ')}` : ''}`;
-  };
   const groups = new Map<string, { names: string[]; decision: Decision }>();
   for (const [name, decision] of decisions) {
     const { winner, losers } = decision;
@@ -137,215 +95,212 @@ export function describeDecisions(
       inheritedFrom === undefined
         ? ''
         : `inherited from ${inheritedFrom === 1 ? 'the parent' : `${inheritedFrom} levels up`}, `;
-    const by = winner.origin === 'user-agent' ? "the browser's default" : rule(winner);
+    const isDefault = winner.origin === 'user-agent';
+    const by = isDefault ? "the browser's default" : ruleText(winner, place);
     const differs = names.length === 1 ? mismatch(names[0], winner.value, values[0]) : '';
-    const over = losers.length ? `; overrides ${losers.map(rule).join(', ')}` : '';
-    return `${head} ← ${from}${by}${differs}${over}`;
+    const over = losers.length
+      ? `; overrides ${losers.map((loser) => ruleText(loser, place)).join(', ')}`
+      : '';
+    const why = inactive[winner.name] ?? (names.length === 1 ? inactive[names[0]] : undefined);
+    const idle = why && !isDefault && from === '' ? `; it has no effect: ${why}` : '';
+    return `${head} ← ${from}${by}${differs}${over}${idle}`;
   });
 }
 
-/**
- * Explain the styles of a marked element.
- * @param ctx Tab, timeout and abort signal.
- * @param token Token of the mark on the element, which is removed.
- * @param props Properties to explain; without them, all that the page sets on the element.
- * @param tried Selectors of the styles that are being tried out. Only properties that another rule
- *   decides are explained then.
- * @returns The explanation; rejects when the element is gone.
- */
-async function explain(
-  ctx: OperationContext,
-  token: string,
-  props?: string[],
-  tried?: Set<string>,
-): Promise<Explanation> {
-  const { tabId, signal } = ctx;
-  const work = withMarked(
-    tabId,
-    token,
-    async ({ objectId, sessionId }) => {
-      const ask = <T = any>(method: string, params: object = {}) =>
-        send<T>(tabId, method, params, sessionId);
-      const inPage = async (fn: Function | string) => {
-        const functionDeclaration = String(fn);
-        const params = { objectId, functionDeclaration, returnByValue: true };
-        return (await ask('Runtime.callFunctionOn', params)).result?.value;
-      };
-      const sheets = new Map<string, SheetHeader>();
-      const stopListening = listen(tabId, (method, params, session) => {
-        if (method === 'CSS.styleSheetAdded' && session === sessionId)
-          sheets.set(params.header.styleSheetId, params.header);
-      });
-      const explaining = async () => {
-        await ask('CSS.enable');
-        const { nodeId } = await ask('DOM.requestNode', { objectId });
-        const [matched, values, file, origin] = await Promise.all([
-          ask<MatchedStyles>('CSS.getMatchedStylesForNode', { nodeId }),
-          ask('CSS.getComputedStyleForNode', { nodeId }),
-          inPage(componentFile).catch(() => undefined),
-          inPage('function () { return this.ownerDocument.defaultView.location.origin; }'),
-        ]);
-        const computed = new Map<string, string>(
-          values.computedStyle.map(({ name, value }: any) => [name, value]),
-        );
-        const decisions = decide(matched, props && longhandsOf(props, computed));
-        if (tried) {
-          const isTried = ({ sheet, selector }: Declaration) =>
-            !!sheet && !!sheets.get(sheet)?.isConstructed && tried.has(selector);
-          for (const [name, { winner, losers }] of decisions) {
-            if (!winner || isTried(winner)) decisions.delete(name);
-            losers.splice(0, losers.length, ...losers.filter((loser) => !isTried(loser)));
-          }
-        }
-        const used = [...decisions.values()].flatMap(({ winner, losers }) => [
-          ...(winner ? [winner] : []),
-          ...losers,
-        ]);
-        const files = new Map<string, string>();
-        for (const id of new Set(used.map(({ sheet }) => sheet))) {
-          const owner = id && sheets.get(id)?.ownerNode;
-          if (!owner) continue;
-          const described = await ask('DOM.describeNode', { backendNodeId: owner }).catch(
-            () => undefined,
-          );
-          const attributes: string[] = described?.node.attributes ?? [];
-          const at = attributes.indexOf('data-vite-dev-id');
-          if (at >= 0) files.set(id, attributes[at + 1].replace(/\?.*$/, ''));
-        }
-        const place = (declaration: Declaration) => {
-          const { sheet } = declaration;
-          return sheet
-            ? placeOf(declaration, sheets.get(sheet), files.get(sheet), String(origin))
-            : '';
-        };
-        const lines = describeDecisions(decisions, computed, place);
-        const more = lines.length - MAX_LINES;
-        if (more > 0) lines.splice(MAX_LINES, more, `… ${more} more; pass props to choose`);
-        return { lines, file };
-      };
-      try {
-        await inPage(`function () { this.removeAttribute('${markAttribute(token)}'); }`);
-        return await withNodes(tabId, sessionId, () =>
-          explaining().finally(() => ask('CSS.disable').catch(() => undefined)),
-        );
-      } finally {
-        stopListening();
-      }
-    },
-    signal,
-  );
-  return waiting(ctx, 'Chrome to explain the styles', work);
-}
-
-/**
- * Remove marks from elements that could not be explained. Never rejects: the page may be gone.
- * @param tabId Target tab.
- * @param frameId Frame with the elements.
- * @param tokens Tokens of the marks.
- */
-async function unmark(tabId: number, frameId: number, tokens: string[]): Promise<void> {
-  await callEngine(tabId, frameId, 'unmark', { tokens }).catch(() => undefined);
-}
-
-/** Shorthands for the four sides, among whose names are others such as `margin-trim`. */
-const SIDES = /^(?:margin|padding|inset|scroll-margin|scroll-padding)$/;
+/** Names of the custom properties that a value uses. */
+const variablesIn = (value: string) =>
+  [...value.matchAll(/var\(\s*(--[\w-]+)/g)].map((match) => match[1]);
 
 /** Writes `marginTop` as `margin-top`; custom properties stay. */
-const kebab = (name: string) =>
+export const kebab = (name: string) =>
   name.startsWith('--') ? name : name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 
-/**
- * Replace shorthands by what they stand for.
- * @param props Names as a script gives them, such as `margin` or `marginTop`.
- * @param computed Computed values, which have longhands only.
- */
-export function longhandsOf(props: string[], computed: ReadonlyMap<string, string>): string[] {
-  return [
-    ...new Set(
-      props.map(kebab).flatMap((name) => {
-        if (computed.has(name)) return [name];
-        if (SIDES.test(name))
-          return ['top', 'right', 'bottom', 'left'].map((side) =>
-            name === 'inset' ? side : `${name}-${side}`,
-          );
-        const [first, last] = name.split('-');
-        const parts = [...computed.keys()]
-          .filter((key) => !/-(?:block|inline)-/.test(key))
-          .filter(
-            // `border-color` stands for `border-top-color` and its siblings.
-            (key) =>
-              key.startsWith(`${name}-`) ||
-              (last && key.startsWith(`${first}-`) && key.endsWith(`-${last}`)),
-          );
-        return parts.length ? parts : [name];
-      }),
-    ),
-  ];
+/** What a script can ask about the styles of an element. */
+export interface InspectOptions {
+  /** Properties of interest; without them, all that the page sets. */
+  props?: string[] | string;
+  /** Part of the element, for example `::before`. */
+  pseudo?: string;
+  /** States to look at although the element is not in them, for example `hover`. */
+  state?: string[] | string;
+  strict?: boolean;
 }
+
+/** States that can be pretended. */
+const STATES = /^(?:hover|active|focus|focus-visible|focus-within|visited|target)$/;
 
 /**
  * Explain size, layout and styles of an element.
  * @param ctx Tab, timeout and abort signal.
  * @param selector Playwright selector or ref.
- * @param options `props`: the properties of interest; without them, all that the page sets.
+ * @param options What to explain.
  * @returns What the element is, its box, its place in the layout, and for each property which rule
- *   decides, where that is written, and what it overrides.
+ *   decides, where that is written, and what it overrides. `variables` says where the custom
+ *   properties in these rules come from, `mistakes` lists what the browser does not understand.
  */
 export async function inspect(
   ctx: OperationContext,
   selector: string,
-  options: { props?: string[] | string; strict?: boolean } = {},
-): Promise<LayoutInfo & { file?: string; styles: string[] }> {
+  options: InspectOptions = {},
+): Promise<
+  Omit<LayoutInfo, 'inactive'> & {
+    file?: string;
+    styles: string[];
+    variables?: string[];
+    mistakes?: string[];
+  }
+> {
   const { strict } = options;
-  const what = `inspect "${selector}"`;
+  const pseudo = options.pseudo && `::${options.pseudo.replace(/^:+/, '')}`;
+  const states = [options.state ?? []].flat().map((state) => state.replace(/^:/, ''));
+  const unknown = states.find((state) => !STATES.test(state));
+  if (unknown !== undefined)
+    throw new ToolError(
+      `inspect does not know the state "${unknown}". Use hover, active, focus, focus-visible, focus-within, visited or target.`,
+    );
   const token = crypto.randomUUID();
   // Looked up once: the selector may lead to another element a moment later.
   const { value, target } = await runEngine<LayoutInfo, 'layout'>(
     ctx,
     'layout',
     { selector, token, strict },
-    what,
+    `inspect "${selector}"`,
   );
-  const props = options.props === undefined ? undefined : [options.props].flat();
-  const { lines, file } = await explain(ctx, token, props).catch((error) =>
-    unmark(ctx.tabId, target.frameId, [token]).then(() => Promise.reject(error)),
-  );
-  return { ...value, ...(file ? { file } : {}), styles: lines };
+  const { inactive, ...layout } = value;
+  const props = options.props === undefined ? undefined : [options.props].flat().map(kebab);
+  // The styles of a state would be on their way for as long as a transition takes.
+  const hold = (on: boolean) =>
+    states.length
+      ? callEngine(ctx.tabId, target.frameId, 'still', { on }).catch(() => undefined)
+      : undefined;
+  await hold(true);
+  try {
+    return await explainMarked(ctx, target.frameId, token, async (explainer) => {
+      const [explanation, file] = [
+        await explainer.explain(0, { props, pseudo, states }),
+        await explainer.file(0),
+      ];
+      if (!explanation) throw new ToolError('The element is gone.');
+      const { decisions, computed, place } = explanation;
+      const lines = describeDecisions(decisions, computed, place, pseudo ? {} : inactive);
+      const variables = await describeVariables(explanation, (names) =>
+        explainer.explain(0, { props: names, pseudo, states }),
+      );
+      const mistakes = explanation.mistakes.map((declaration) => ruleText(declaration, place));
+      return {
+        ...layout,
+        ...(file ? { file } : {}),
+        styles: limited(lines, '; pass props to choose'),
+        ...(variables.length ? { variables } : {}),
+        ...(mistakes.length ? { mistakes: limited(mistakes, '', MAX_MISTAKES) } : {}),
+      };
+    });
+  } finally {
+    await hold(false);
+  }
 }
 
-/** A document in which a session is trying out styles. */
-interface Place {
+/**
+ * Say where the custom properties come from that decide about an element, also those that are used
+ * by others.
+ * @param explanation Explanation of the element.
+ * @param explain Explains further properties of it.
+ * @returns A line for each.
+ */
+async function describeVariables(
+  explanation: Explanation,
+  explain: (names: string[]) => Promise<Explanation | undefined>,
+): Promise<string[]> {
+  const lines = new Map<string, string>();
+  let { decisions } = explanation;
+  // Themes often define a colour by another one; more than a few steps are a circle.
+  for (let depth = 0; depth < 5; depth += 1) {
+    const values = [...decisions.values()].map(({ winner }) => winner?.value ?? '');
+    const names = [...new Set(values.flatMap(variablesIn))]
+      .filter((name) => !lines.has(name))
+      .slice(0, MAX_VARIABLES - lines.size);
+    const next = names.length ? await explain(names) : undefined;
+    if (!next) break;
+    decisions = next.decisions;
+    for (const [name, { winner }] of decisions) {
+      const by = winner ? ruleText(winner, next.place) : 'nothing on the page sets it';
+      lines.set(name, `${name} ← ${by}`);
+    }
+  }
+  return [...lines.values()];
+}
+
+/** One call of `css.preview`. */
+interface Step {
+  id: string;
+  css: string;
+}
+
+/** What a session is trying out in one document. */
+interface Trial {
   tabId: number;
   frameId: number;
   /** Selector of the iframe, as the script gave it; undefined for the page itself. */
   frame?: string;
+  /** Steps that are on the page, and what it looks like with them. */
+  steps: Step[];
+  wanted: WantedStyle[];
+  /** The same for steps from before the page was loaded again, which are only remembered here. */
+  lost: { steps: Step[]; wanted: WantedStyle[] };
 }
 
-/** Documents in which each session is trying out styles, by tab and frame. */
-const previewed = new Map<string, Map<string, Place>>();
+/** By session, then by tab and frame. */
+const trials = new Map<string, Map<string, Trial>>();
+/** Number of the last step of each session. */
+const lastSteps = new Map<string, number>();
+
+/** Reason to keep the connection to a tab, see `keepAttached`. */
+const reasonOf = (session: string) => `styles of ${session}`;
 
 /**
- * The documents of a tab in which a session is trying out styles, the page itself first.
+ * What a session is trying out in a tab, the page itself first.
  * @param session MCP session.
  * @param tabId Tab.
  */
-const placesOf = (session: string, tabId: number): Place[] =>
-  [...(previewed.get(session)?.values() ?? [])]
-    .filter((place) => place.tabId === tabId)
+const trialsIn = (session: string, tabId: number): Trial[] =>
+  [...(trials.get(session)?.values() ?? [])]
+    .filter((trial) => trial.tabId === tabId)
     .sort((a, b) => a.frameId - b.frameId);
+
+/** Forget what has no steps any more, and with it that the tab is worked on. */
+function tidy(session: string, tabId: number): void {
+  const own = trials.get(session);
+  for (const [key, { steps, lost }] of own ?? [])
+    if (!steps.length && !lost.steps.length) own!.delete(key);
+  if (!trialsIn(session, tabId).length) keepAttached(tabId, reasonOf(session), false);
+}
 
 /** Selector of a document: that of the tab, or of an iframe. */
 const documentOf = (frame?: string) =>
   frame ? `${frame} >> internal:control=enter-frame >> html >> nth=0` : 'html >> nth=0';
 
+/** Which of the things that differ from what they should be are in the way of a declaration. */
+function strongerLines(explanation: Explanation, property: string): string[] {
+  const { decisions, computed, longhands, place, isTried } = explanation;
+  const names = new Set(longhands.get(property) ?? [property]);
+  const stronger = new Map<string, Decision>();
+  for (const [name, decision] of decisions) {
+    const { winner, losers } = decision;
+    if (!names.has(name) || !winner || isTried(winner)) continue;
+    stronger.set(name, { ...decision, losers: losers.filter((loser) => !isTried(loser)) });
+  }
+  return describeDecisions(stronger, computed, place);
+}
+
 /**
- * Try out styles in a page without changing its own.
+ * Try out styles in a page without changing its own, together with those that are being tried out
+ * already. A new value for the same selector and property takes the place of the earlier one.
  * @param ctx Tab, timeout and abort signal.
  * @param session MCP session, whose previews end with it.
  * @param css Style rules.
  * @param frame Selector of the iframe to change; the page itself without it.
- * @returns Id for `resetPreview`, what changed, and for every declaration without effect the rule
- *   that is stronger. Rejects when the CSS is not valid or matches nothing.
+ * @returns Id for `resetPreview`, what changed, and what every declaration without effect lacks.
+ *   Rejects when the CSS is not valid or matches nothing.
  */
 export async function previewStyles(
   ctx: OperationContext,
@@ -353,53 +308,89 @@ export async function previewStyles(
   css: string,
   frame?: string,
 ): Promise<object> {
-  const arg = { selector: documentOf(frame), owner: session, css };
+  const number = (lastSteps.get(session) ?? 0) + 1;
+  lastSteps.set(session, number);
+  const id = `p${number}`;
+  const token = crypto.randomUUID();
+  const arg = { selector: documentOf(frame), owner: session, id, css, token };
   const { value, target } = await runEngine<PreviewResult, 'preview'>(
     ctx,
     'preview',
     arg,
     'css.preview',
   );
-  const place = { tabId: ctx.tabId, frameId: target.frameId, frame };
-  const places = previewed.get(session) ?? new Map();
-  previewed.set(session, places);
-  places.set(`${ctx.tabId}:${target.frameId}`, place);
-  const byElement = new Map<string, PreviewResult['same']>();
-  for (const entry of value.same)
-    byElement.set(String(entry.mark), [...(byElement.get(String(entry.mark)) ?? []), entry]);
-  const stronger: string[] = [];
-  try {
-    for (const [mark, entries] of byElement) {
-      const props = entries.map(({ property }) => property);
-      const tried = new Set(entries.map(({ selector }) => selector));
-      stronger.push(...(await explain(ctx, mark, props, tried)).lines);
+  const { frameId } = target;
+  const own = trials.get(session) ?? new Map<string, Trial>();
+  trials.set(session, own);
+  const key = `${ctx.tabId}:${frameId}`;
+  const empty = { steps: [], wanted: [], lost: { steps: [], wanted: [] } };
+  const trial: Trial = own.get(key) ?? { tabId: ctx.tabId, frameId, ...empty };
+  own.set(key, trial);
+  trial.frame = frame;
+  if (value.isFirst) moveToLost(trial);
+  trial.steps.push({ id, css });
+  trial.wanted = value.wanted;
+  keepAttached(ctx.tabId, reasonOf(session), true);
+
+  const { matched, changed, sizes, inactive, same, waiting: later, invalid, warning } = value;
+  const withoutEffect = [...inactive];
+  const already: string[] = [];
+  if (same.length)
+    try {
+      await explainMarked(ctx, frameId, token, async (explainer) => {
+        for (const { selector, property, pseudo, mark } of same) {
+          const question = { props: [property], pseudo };
+          const explanation = await explainer.explain(Number(mark), question);
+          const lines = explanation ? strongerLines(explanation, property) : [];
+          withoutEffect.push(...lines);
+          if (explanation && !lines.length) already.push(`${selector} ${property}`);
+        }
+      });
+    } catch (error) {
+      ctx.signal?.throwIfAborted();
+      // The styles are in the page already, so this must not look as if nothing had happened.
+      const names = [...new Set(same.map(({ property }) => property))].join(', ');
+      const reason = messageOf(error);
+      withoutEffect.push(`${names}: did not change, which could not be explained: ${reason}`);
     }
-  } catch (error) {
-    await unmark(ctx.tabId, target.frameId, [...byElement.keys()]);
-    ctx.signal?.throwIfAborted();
-    // The styles are in the page already, so this must not look as if nothing had happened.
-    const names = [...new Set(value.same.map(({ property }) => property))].join(', ');
-    stronger.push(`${names}: did not change, which could not be explained: ${messageOf(error)}`);
-  }
-  const { id, matched, changed, invalid } = value;
-  const more = changed.length - MAX_LINES;
-  if (more > 0) changed.splice(MAX_LINES, more, `… ${more} more`);
+  const isPartial = (line: string) => changed.some((other) => other.startsWith(line));
+  const unchanged = already.filter((line) => !isPartial(line));
   return {
     id,
     matched,
-    changed,
-    ...(stronger.length ? { withoutEffect: stronger } : {}),
+    changed: limited(changed, ''),
+    ...(sizes.length ? { sizes } : {}),
+    ...(withoutEffect.length ? { withoutEffect: limited([...new Set(withoutEffect)], '') } : {}),
+    ...(unchanged.length ? { hadThisValueBefore: [...new Set(unchanged)] } : {}),
+    ...(later.length ? { notNow: later } : {}),
     ...(invalid.length ? { invalid } : {}),
+    ...(warning ? { warning } : {}),
   };
+}
+
+/** Note that the page does not have the steps any more, because it was loaded again. */
+function moveToLost(trial: Trial): void {
+  trial.lost.steps.push(...trial.steps);
+  trial.lost.wanted = combined(trial.lost.wanted, trial.wanted);
+  trial.steps = [];
+  trial.wanted = [];
+}
+
+/** Put what a page should look like together; the later one counts where both say something. */
+function combined(earlier: WantedStyle[], later: WantedStyle[]): WantedStyle[] {
+  const key = ({ selector, pseudo, property }: WantedStyle) =>
+    [selector, pseudo, property].join('\n');
+  const keys = new Set(later.map(key));
+  return [...earlier.filter((entry) => !keys.has(key(entry))), ...later];
 }
 
 /**
  * End previews.
  * @param ctx Tab, timeout and abort signal.
  * @param session MCP session; the previews of others stay.
- * @param id One preview; without it, all of the session in this tab.
+ * @param id One step, whose earlier values come back; without it, all of the session in this tab.
  * @param frame Selector of an iframe, to end only those in it.
- * @returns Ids of the previews that ended; none when the page was loaded again meanwhile.
+ * @returns Ids of the steps that ended.
  */
 export async function resetPreview(
   ctx: OperationContext,
@@ -407,48 +398,221 @@ export async function resetPreview(
   id?: string,
   frame?: string,
 ): Promise<string[]> {
-  if (frame) {
-    const arg = { selector: documentOf(frame), owner: session, id };
-    return (await runEngine<string[], 'previewReset'>(ctx, 'previewReset', arg, 'css.reset')).value;
-  }
   const ended: string[] = [];
-  for (const { tabId, frameId } of placesOf(session, ctx.tabId)) {
-    const arg = { selector: 'html', owner: session, id };
-    const reply = await waiting(ctx, 'the page', callEngine(tabId, frameId, 'previewReset', arg));
-    if (reply.s === 'ok') ended.push(...(reply.v as string[]));
+  for (const trial of trialsIn(session, ctx.tabId)) {
+    if (frame && trial.frame !== frame) continue;
+    const { frameId, lost } = trial;
+    const isEnding = (step: Step) => id === undefined || step.id === id;
+    if (trial.steps.some(isEnding)) {
+      const asking = callEngine(ctx.tabId, frameId, 'previewReset', { owner: session, id });
+      const reply = await waiting(ctx, 'the page to answer', asking);
+      if (reply.s === 'ok') trial.wanted = (reply.v as { wanted: WantedStyle[] }).wanted;
+    }
+    ended.push(...[...lost.steps, ...trial.steps].filter(isEnding).map((step) => step.id));
+    trial.steps = trial.steps.filter((step) => !isEnding(step));
+    lost.steps = lost.steps.filter((step) => !isEnding(step));
+    // What the page looked like with the others is not known any more.
+    if (!lost.steps.length) lost.wanted = [];
   }
+  tidy(session, ctx.tabId);
   return ended;
 }
 
 /**
- * Get the CSS of a session's previews, to be put into the source.
+ * Take back the last step of a session in a tab.
+ * @param ctx Tab, timeout and abort signal.
+ * @param session MCP session.
+ * @returns Its id; rejects when there is none.
+ */
+export async function undoPreview(ctx: OperationContext, session: string): Promise<string> {
+  const steps = trialsIn(session, ctx.tabId).flatMap(({ steps, lost }) => [
+    ...lost.steps,
+    ...steps,
+  ]);
+  const last = steps.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))).at(-1);
+  if (!last) throw new ToolError('Nothing is being tried out on this tab.');
+  await resetPreview(ctx, session, last.id);
+  return last.id;
+}
+
+/**
+ * Get what a session's previews come to, to be put into the source.
  * @param ctx Tab, timeout and abort signal.
  * @param session MCP session.
  * @param frame Selector of an iframe, for only those in it.
- * @returns The CSS; that of iframes comes last, below a comment that names the iframe.
+ * @returns The CSS. A comment on each declaration says which rule of the page decides now, and where
+ *   it is written. The rules for iframes come last, below a comment that names the iframe.
  */
 export async function exportPreviews(
   ctx: OperationContext,
   session: string,
   frame?: string,
 ): Promise<string> {
-  const join = (list: { css: string }[]) => list.map(({ css }) => css).join('\n');
-  if (frame) {
-    const arg = { selector: documentOf(frame), owner: session };
-    const what = 'css.export';
-    return join(
-      (await runEngine<{ css: string }[], 'previewList'>(ctx, 'previewList', arg, what)).value,
-    );
-  }
   const parts: string[] = [];
-  for (const place of placesOf(session, ctx.tabId)) {
-    const arg = { selector: 'html', owner: session };
-    const asking = callEngine(place.tabId, place.frameId, 'previewList', arg);
-    const reply = await waiting(ctx, 'the page', asking);
-    const css = reply.s === 'ok' ? join(reply.v as { css: string }[]) : '';
-    if (css) parts.push(place.frame ? `/* in the iframe ${place.frame} */\n${css}` : css);
+  for (const trial of trialsIn(session, ctx.tabId)) {
+    if (frame && trial.frame !== frame) continue;
+    const { frameId, lost } = trial;
+    const token = crypto.randomUUID();
+    const steps = [...lost.steps, ...trial.steps];
+    const arg = { owner: session, steps, token };
+    const asking = callEngine(ctx.tabId, frameId, 'previewCollect', arg);
+    const reply = await waiting(ctx, 'the page to answer', asking);
+    if (reply.s !== 'ok') {
+      // The steps are worth more than the comments, for example when the iframe is gone.
+      parts.push(...steps.map(({ css }) => css));
+      continue;
+    }
+    const { rules, present } = reply.v as { rules: CollectedRule[]; present: string[] };
+    const gone = steps.map(({ id }) => id).filter((id) => !present.includes(id));
+    const heads = [
+      ...(trial.frame ? [`/* in the iframe ${trial.frame} */`] : []),
+      ...(gone.length
+        ? [`/* ${gone.join(', ')} not on the page any more, because it was loaded again */`]
+        : []),
+    ];
+    parts.push([...heads, await withOrigins(ctx, frameId, token, rules)].join('\n'));
   }
   return parts.join('\n');
+}
+
+/**
+ * Write rules with comments about what they are to replace in the source.
+ * @param ctx Tab, timeout and abort signal.
+ * @param frameId Chrome frame id of the document.
+ * @param token Token of the marks on the elements of the rules.
+ * @param rules Rules that are being tried out.
+ */
+async function withOrigins(
+  ctx: OperationContext,
+  frameId: number,
+  token: string,
+  rules: CollectedRule[],
+): Promise<string> {
+  if (!rules.some(({ mark }) => mark !== undefined)) return rulesText(rules);
+  const comments = new Map<object, string>();
+  try {
+    await explainMarked(ctx, frameId, token, async (explainer) => {
+      for (const { mark, pseudo, declarations } of rules) {
+        if (mark === undefined || !declarations.length) continue;
+        const props = declarations.map(({ name }) => name);
+        const explanation = await explainer.explain(mark, { props, pseudo });
+        if (!explanation) continue;
+        const { decisions, longhands, place, isTried } = explanation;
+        for (const declaration of declarations) {
+          const names = longhands.get(declaration.name) ?? [declaration.name];
+          const origins = names.flatMap((name) => {
+            const decision = decisions.get(name);
+            if (!decision?.winner || decision.inheritedFrom !== undefined) return [];
+            const others = [decision.winner, ...decision.losers].filter((d) => !isTried(d));
+            return others[0] && others[0].origin !== 'user-agent'
+              ? [ruleText(others[0], place)]
+              : [];
+          });
+          const now = [...new Set(origins)];
+          comments.set(
+            declaration,
+            now.length ? `replaces ${now.join(' and ')}` : 'new, no rule sets it for this element',
+          );
+        }
+      }
+    });
+  } catch {
+    // The debugger may be in use by somebody else. The CSS is right without the comments, too.
+    ctx.signal?.throwIfAborted();
+  }
+  return rulesText(rules, (_leaf, declaration) => comments.get(declaration));
+}
+
+/**
+ * Check whether the page's own styles come to what a session has tried out. When they do, nothing is
+ * tried out any more afterwards; otherwise it stays as it was.
+ * @param ctx Tab, timeout and abort signal.
+ * @param session MCP session.
+ * @returns `ok`, and what is missing with the rule that decides instead. Rejects when nothing was
+ *   tried out.
+ */
+export async function verifyPreviews(ctx: OperationContext, session: string): Promise<object> {
+  const all = trialsIn(session, ctx.tabId);
+  if (!all.length)
+    throw new ToolError(
+      'Nothing was tried out on this tab, so there is nothing to compare with. Use page.css.preview() first, then change the source, reload if needed, and call verify().',
+    );
+  let checked = 0;
+  const missing: string[] = [];
+  const unchecked: string[] = [];
+  for (const trial of all) {
+    const { frameId, lost } = trial;
+    const wanted = combined(lost.wanted, trial.wanted);
+    const token = crypto.randomUUID();
+    const arg = { owner: session, wanted, token };
+    const asking = callEngine(ctx.tabId, frameId, 'previewVerify', arg);
+    const reply = await waiting(ctx, 'the page to answer', asking);
+    if (reply.s !== 'ok') {
+      missing.push(
+        `${trial.frame ? `the iframe ${trial.frame}` : 'the page'} could not be read: ${reply.s === 'error' ? reply.message : 'it does not answer'}`,
+      );
+      continue;
+    }
+    const result = reply.v as VerifyResult;
+    checked += result.checked;
+    unchecked.push(...result.unchecked);
+    if (!result.missing.length) {
+      trial.steps = [];
+      trial.lost = { steps: [], wanted: [] };
+      continue;
+    }
+    missing.push(...(await explainMissing(ctx, frameId, token, result.missing)));
+  }
+  tidy(session, ctx.tabId);
+  const isOk = !missing.length;
+  return {
+    ok: isOk,
+    checked,
+    ...(isOk
+      ? { note: 'The page does this by itself now, and the previews are gone' }
+      : { missing: limited(missing, ''), note: 'The previews are still there' }),
+    ...(unchecked.length ? { notChecked: [...new Set(unchecked)] } : {}),
+  };
+}
+
+/**
+ * Say for what the page's own styles do not do yet which rule decides instead.
+ * @param ctx Tab, timeout and abort signal.
+ * @param frameId Chrome frame id of the document.
+ * @param token Token of the marks.
+ * @param missing What is different.
+ */
+async function explainMissing(
+  ctx: OperationContext,
+  frameId: number,
+  token: string,
+  missing: VerifyResult['missing'],
+): Promise<string[]> {
+  if (!missing.some(({ mark }) => mark !== undefined)) return missing.map(({ text }) => text);
+  const lines: string[] = [];
+  try {
+    await explainMarked(ctx, frameId, token, async (explainer) => {
+      for (const { text, property, pseudo, mark } of missing) {
+        const explanation =
+          mark === undefined
+            ? undefined
+            : await explainer.explain(Number(mark), { props: [property], pseudo });
+        const { decisions, place, isTried } = explanation ?? {};
+        const deciding = [...(decisions?.values() ?? [])].flatMap(({ winner, losers }) => {
+          const own = [...(winner ? [winner] : []), ...losers].find((d) => !isTried!(d));
+          return own
+            ? [own.origin === 'user-agent' ? "the browser's default" : ruleText(own, place!)]
+            : [];
+        });
+        const by = [...new Set(deciding)].join(' and ');
+        lines.push(`${text}${explanation ? ` ← ${by || 'nothing on the page sets it'}` : ''}`);
+      }
+    });
+    return lines;
+  } catch {
+    ctx.signal?.throwIfAborted();
+    return missing.map(({ text }) => text);
+  }
 }
 
 /**
@@ -456,9 +620,15 @@ export async function exportPreviews(
  * @param session MCP session id.
  */
 export function endPreviews(session: string): void {
-  for (const { tabId, frameId } of previewed.get(session)?.values() ?? [])
-    callEngine(tabId, frameId, 'previewReset', { selector: 'html', owner: session }).catch(
-      () => undefined,
-    );
-  previewed.delete(session);
+  for (const { tabId, frameId } of trials.get(session)?.values() ?? []) {
+    callEngine(tabId, frameId, 'previewReset', { owner: session }).catch(() => undefined);
+    keepAttached(tabId, reasonOf(session), false);
+  }
+  trials.delete(session);
+  lastSteps.delete(session);
 }
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  for (const own of trials.values())
+    for (const [key, trial] of own) if (trial.tabId === tabId) own.delete(key);
+});

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { decide, type MatchedStyles } from '../packages/extension/src/background/cascade';
 import {
-  describeDecisions,
-  longhandsOf,
-  placeOf,
-} from '../packages/extension/src/background/styles';
+  decide,
+  mistakes,
+  openShorthands,
+  stylesOfPart,
+  type MatchedStyles,
+} from '../packages/extension/src/background/cascade';
+import { placeOf } from '../packages/extension/src/background/explain';
+import { describeDecisions, kebab } from '../packages/extension/src/background/styles';
 import { styleRule } from '../packages/extension/src/sandbox/css-text';
 
 /** A rule as the protocol sends it; `!` at the end of a value makes it important. */
@@ -71,6 +74,55 @@ describe('decide', () => {
     expect(found.get('margin-top')).toEqual({ losers: [] });
   });
 
+  it('knows what a shorthand with a variable sets, although the protocol does not say it', () => {
+    const matchedCSSRules = [rule('.a', { 'padding-top': '1px', padding: 'var(--p)' })];
+    const styles = { matchedCSSRules } as unknown as MatchedStyles;
+    expect(openShorthands(styles)).toEqual(['padding']);
+    const longhands = new Map([['padding', ['padding-top', 'padding-left']]]);
+    const found = decide(styles, ['padding-top', 'padding-left'], longhands);
+    expect([...found.values()].map(({ winner }) => winner?.value)).toEqual([
+      'var(--p)',
+      'var(--p)',
+    ]);
+  });
+
+  it('names nested rules by all their selectors', () => {
+    const nested = rule('&:hover, .b', { color: 'red' }, { nestingSelectors: ['.a', '.page'] });
+    expect(winner({ matchedCSSRules: [nested] })).toBe('.page .a:hover, .page .a .b');
+  });
+
+  it('explains parts of elements, which inherit from the element', () => {
+    const own = [rule('.a', { color: 'red' })];
+    const matches = [rule('.a::before', { width: '1px' })];
+    const styles = { matchedCSSRules: own, pseudoElements: [{ pseudoType: 'before', matches }] };
+    const part = stylesOfPart(styles as unknown as MatchedStyles, 'before');
+    const found = decide(part, ['width', 'color']);
+    expect(found.get('width')?.winner?.selector).toBe('.a::before');
+    expect(found.get('color')).toMatchObject({ winner: { selector: '.a' }, inheritedFrom: 1 });
+  });
+
+  it('finds mistakes, but not what is meant for other browsers', () => {
+    const css = {
+      widht: '5px',
+      '-moz-appearance': 'none',
+      '*zoom': '1',
+      width: '-moz-fit-content',
+      filter: 'progid:x',
+      color: 'rde',
+    };
+    const entry = rule('.a', css);
+    for (const property of entry.rule.style.cssProperties)
+      Object.assign(property, { parsedOk: false });
+    const styles = { matchedCSSRules: [entry] } as unknown as MatchedStyles;
+    expect(mistakes(styles).map(({ name }) => name)).toEqual(['widht', 'color']);
+    // A second declaration for the same property shows that somebody knows about it.
+    entry.rule.style.cssProperties.push({
+      ...entry.rule.style.cssProperties[5],
+      parsedOk: true,
+    } as never);
+    expect(mistakes(styles).map(({ name }) => name)).toEqual(['widht']);
+  });
+
   it('puts what one declaration sets into one line, and says what it overrides', () => {
     const margins = ['margin-top', 'margin-right', 'margin-bottom', 'margin-left'];
     const all = rule('.a', { margin: '20px' });
@@ -112,22 +164,12 @@ describe('placeOf', () => {
 });
 
 describe('names of properties', () => {
-  it('stand for their longhands', () => {
-    const computed = new Map(
-      'margin-top margin-left margin-trim margin-block-start border-top-color border-left-color color --x'
-        .split(' ')
-        .map((name) => [name, '']),
-    );
-    expect(longhandsOf(['marginTop'], computed)).toEqual(['margin-top']);
-    expect(longhandsOf(['margin'], computed)).toEqual(
-      ['top', 'right', 'bottom', 'left'].map((side) => `margin-${side}`),
-    );
-    expect(longhandsOf(['inset'], computed)).toEqual(['top', 'right', 'bottom', 'left']);
-    expect(longhandsOf(['borderColor'], computed)).toEqual([
-      'border-top-color',
-      'border-left-color',
+  it('are written with hyphens, unless the page has made them up', () => {
+    expect(['marginTop', 'color', '--gapSize'].map(kebab)).toEqual([
+      'margin-top',
+      'color',
+      '--gapSize',
     ]);
-    expect(longhandsOf(['--x', 'nonsense'], computed)).toEqual(['--x', 'nonsense']);
   });
 
   it('are written as CSS, with pixels where a length is meant', () => {

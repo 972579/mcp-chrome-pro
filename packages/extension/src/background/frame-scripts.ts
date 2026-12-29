@@ -69,25 +69,26 @@ export async function withNodes<T>(
 }
 
 /**
- * Find the element that carries a mark, in any document of one process.
+ * Find the elements that carry a mark, in any document of one process.
  * @param tabId Tab whose connection the caller holds.
  * @param token Token of the mark, see `markAttribute`.
  * @param sessionId Session of the process.
- * @returns The element, or undefined when it is not in this process.
+ * @returns The elements in the order of the document; none when they are not in this process.
  */
-async function findIn(
-  tabId: number,
-  token: string,
-  sessionId?: string,
-): Promise<RemoteElement | undefined> {
+async function findIn(tabId: number, token: string, sessionId?: string): Promise<RemoteElement[]> {
   const dom = (method: string, params: object = {}) =>
     send(tabId, `DOM.${method}`, params, sessionId);
   return withNodes(tabId, sessionId, async () => {
     const { searchId, resultCount } = await dom('performSearch', { query: token });
-    if (!resultCount) return undefined;
-    const { nodeIds } = await dom('getSearchResults', { searchId, fromIndex: 0, toIndex: 1 });
-    const { object } = await dom('resolveNode', { nodeId: nodeIds[0] });
-    return object?.objectId ? { objectId: object.objectId, sessionId } : undefined;
+    if (!resultCount) return [];
+    const range = { fromIndex: 0, toIndex: resultCount };
+    const { nodeIds } = await dom('getSearchResults', { searchId, ...range });
+    const found = await Promise.all(
+      nodeIds.map((nodeId: number) => dom('resolveNode', { nodeId }).catch(() => undefined)),
+    );
+    return found.flatMap((node) =>
+      node?.object?.objectId ? [{ objectId: node.object.objectId, sessionId }] : [],
+    );
   });
 }
 
@@ -157,11 +158,11 @@ async function leaveFrames(tabId: number, sessions: FrameSessions): Promise<void
 }
 
 /**
- * Give the marked element of any frame to a function. Sessions of other processes exist only while
+ * Give the marked elements of any frame to a function. Sessions of other processes exist only while
  * such functions run.
  * @param tabId Target tab.
  * @param token Token of the mark, see `markAttribute`.
- * @param use Receives the element.
+ * @param use Receives the first element, and all of them.
  * @param signal Abort signal of the current run; ends the waiting for a frame that does not answer.
  * @returns What `use` returns; rejects when no frame has the element, and when the frame goes away
  *   while `use` runs.
@@ -169,7 +170,7 @@ async function leaveFrames(tabId: number, sessions: FrameSessions): Promise<void
 export async function withMarked<T>(
   tabId: number,
   token: string,
-  use: (element: RemoteElement) => Promise<T>,
+  use: (element: RemoteElement, all: RemoteElement[]) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
   await hold(tabId, 'frames');
@@ -186,7 +187,7 @@ export async function withMarked<T>(
   };
   const work = async (): Promise<T> => {
     const own = await findIn(tabId, token);
-    if (own) return await use(own);
+    if (own.length) return await use(own[0], own);
     // Nobody would give them back after an abort.
     signal?.throwIfAborted();
     sessions = useFrames(tabId);
@@ -201,10 +202,10 @@ export async function withMarked<T>(
     for (let i = 0; ; i += 1) {
       if (i >= found.length) await new Promise((resolve) => setTimeout(resolve, ATTACH_MS));
       if (i >= found.length) break;
-      const element = await findIn(tabId, token, found[i]).catch(() => undefined);
-      if (element) {
+      const elements = await findIn(tabId, token, found[i]).catch(() => []);
+      if (elements.length) {
         current = found[i];
-        return await Promise.race([use(element), left]);
+        return await Promise.race([use(elements[0], elements), left]);
       }
       await autoAttach(tabId, true, found[i]).catch(() => undefined);
     }

@@ -105,6 +105,8 @@ export interface LayoutInfo {
   };
   /** Sentences about display, position, and the flex or grid container. */
   layout: string[];
+  /** Why properties would do nothing here, by name, whether or not somebody sets them. */
+  inactive: Record<string, string>;
 }
 
 /** Elements that a selector may have meant. */
@@ -143,20 +145,70 @@ export interface PointedElement {
   origin?: Point;
 }
 
+/** Values that some elements have with all the styles that are being tried out. */
+export interface WantedStyle {
+  /** Selector for the elements. */
+  selector: string;
+  /** Part of the elements, for example `::before`. */
+  pseudo?: string;
+  /** Selector as it was written. */
+  label: string;
+  /** Property as it was written, and its longhands. */
+  property: string;
+  names: string[];
+  /** Values of the longhands for each of the first elements; none when the rule applies to nothing. */
+  values: string[][];
+}
+
 /** What came of styles that are tried out. */
 export interface PreviewResult {
-  id: string;
+  /** Whether the document had nothing to try out before, for example because it is a new one. */
+  isFirst: boolean;
   /** Number of elements that the selectors match. */
   matched: number;
-  /** One line for each selector and property that has a new value. */
+  /** One line for each declaration with a new value. */
   changed: string[];
+  /** Elements that have another size or place now. */
+  sizes: string[];
+  /** Declarations that do nothing in this layout, with the reason. */
+  inactive: string[];
   /**
    * Declarations that left an element as it was: it had the value already, or another rule is
-   * stronger. `mark` is that element; the worker gets the token of a mark on it instead, see marks.ts.
+   * stronger. `mark` is that element; the worker gets its number instead, see marks.ts.
    */
-  same: { selector: string; property: string; mark: unknown }[];
-  /** Names of declarations that the browser did not understand. */
+  same: { selector: string; property: string; pseudo?: string; mark: unknown }[];
+  /** Rules that apply to nothing now, and when they do. */
+  waiting: string[];
+  /** Declarations that the browser did not understand. */
   invalid: string[];
+  /** Something that the styles have made worse. */
+  warning?: string;
+  /** What the page looks like now, for `previewVerify`. */
+  wanted: WantedStyle[];
+}
+
+/** A rule of all that is being tried out. */
+export interface CollectedRule {
+  /** Selectors and conditions, from the outside. */
+  path: string[];
+  declarations: { name: string; value: string; important: boolean }[];
+  /** Another rule, such as `@keyframes`, as it was written. */
+  raw?: string;
+  /** Number of the element it is about, see marks.ts; undefined when there is none on the page. */
+  mark?: number;
+  pseudo?: string;
+}
+
+/** How far the page's own styles are from what was tried out. */
+export interface VerifyResult {
+  /** Number of declarations that were compared. */
+  checked: number;
+  /** What is different; `mark` is an element, of which the worker gets the number. */
+  missing: { text: string; property: string; pseudo?: string; mark?: unknown }[];
+  /** Declarations that applied to nothing when they were tried out. */
+  unchecked: string[];
+  /** Whether nothing is being tried out any more, because the page does the same by itself. */
+  ended: boolean;
 }
 
 export type ActionState = 'visible' | 'enabled' | 'editable' | 'stable';
@@ -218,11 +270,13 @@ export interface EngineOps {
   /** Size and layout of an element, as `LayoutInfo`. With a token it is marked as well, see `mark`. */
   layout: { selector: string; token?: string; strict?: boolean };
   /** Try out CSS, see `PreviewResult`. The selector names the document. */
-  preview: { selector: string; owner: string; css: string };
-  /** End the previews of an owner, or one of them; `v` has their ids. */
-  previewReset: { selector: string; owner: string; id?: string };
-  /** Id and CSS of the previews of an owner. */
-  previewList: { selector: string; owner: string };
+  preview: { selector: string; owner: string; id: string; css: string; token: string };
+  /** End the steps of an owner, or one of them; `v` is `{ended: ids, wanted}`. */
+  previewReset: { owner: string; id?: string };
+  /** Put steps together; `v` is `{rules: CollectedRule[], present: ids of those on the page}`. */
+  previewCollect: { owner: string; steps: { id: string; css: string }[]; token: string };
+  /** Compare the page's own styles with what was tried out, see `VerifyResult`. */
+  previewVerify: { owner: string; wanted: WantedStyle[]; token: string };
   /** Look for problems in the layout, as `LayoutReport`. */
   problems: { selector: string; strict?: boolean };
   /**

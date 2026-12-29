@@ -152,7 +152,7 @@ test('previews change the page, say what does not work, and can be taken back', 
   );
   assert.match(
     await b.mcp.run('return await page.css.export()', { tab }),
-    /border-radius: 16px;[\s\S]*\.btn \{ color: black \}/,
+    /border-radius: 16px;[\s\S]*\.btn \{\n  color: black; \/\* replaces \.btn \{ color: gray !important \} \(\/app\.css:6\) in @layer base \*\/\n\}/,
   );
   const during = await b.mcp.run(`${still} return ${look}`, { tab });
   assert.match(during[1], /^rgb\(0, 0, 255\),7px,1,16px$/);
@@ -214,7 +214,7 @@ test('previews take all selectors that the browser takes', async () => {
   // Only the `&` that is not a character stands for the rule around.
   await b.mcp.run("await page.evaluate(() => b1.setAttribute('title', 'A&B'))", { tab });
   for (const inner of ['& [title="A&B"]', '[title="A&B"]', '& [title=A\\&B]'])
-    assert.deepEqual(await preview(`.bar { ${inner} { outline-width: 7px } }`), [2, 1], inner);
+    assert.deepEqual(await preview(`.bar { ${inner} { outline-width: 7px } }`), [1, 1], inner);
 });
 
 test('previews work where the page forbids other styles, and mistakes are explained', async () => {
@@ -233,7 +233,7 @@ test('previews work where the page forbids other styles, and mistakes are explai
   }
   const mixed =
     "return (await page.css.preview('.card', { color: 'teal', colour: 'red' })).invalid";
-  assert.deepEqual(await b.mcp.run(mixed, { tab }), ['colour']);
+  assert.deepEqual(await b.mcp.run(mixed, { tab }), ['colour: red']);
 });
 
 test('previews end with the session that made them, and only those', async () => {

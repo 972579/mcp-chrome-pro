@@ -747,7 +747,9 @@ class Page {
         typeof id === 'object' && id
           ? this._call('css.reset', undefined, id)
           : this._call('css.reset', id, options),
+      undo: () => this._call('css.undo'),
       export: (options?: Options) => this._call('css.export', options),
+      verify: () => this._call('css.verify'),
     };
     this.visual = {
       mark: (name = 'before', o?: Options) => this._call('visual.mark', name, o),

@@ -1,5 +1,5 @@
 /** Finds text that is only in stylesheets, such as `.required::after { content: "required" }`. */
-import { inAnyState, selectorOf } from './styles';
+import { inAnyState, selectorOfRule } from './selectors';
 
 /** Whether a value of `content` can contain words. Icons are characters without a meaning. */
 const hasWords = (content: string) => /"[^"]*[\p{L}\p{N}]|\b(?:attr|var)\(/u.test(content);
@@ -19,7 +19,7 @@ function collect(sheet: CSSStyleSheet, selectors: string[]): boolean {
   const visit = (rules: CSSRuleList) => {
     for (const rule of rules) {
       if (rule instanceof CSSStyleRule && hasWords(rule.style.content))
-        selectors.push(inAnyState(selectorOf(rule)));
+        selectors.push(inAnyState(selectorOfRule(rule)));
       if (rule instanceof CSSImportRule && rule.styleSheet)
         isReadable = collect(rule.styleSheet, selectors) && isReadable;
       if ('cssRules' in rule) visit(rule.cssRules as CSSRuleList);

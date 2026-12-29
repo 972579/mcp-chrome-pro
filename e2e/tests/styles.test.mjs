@@ -158,6 +158,21 @@ test('previews change the page, say what does not work, and can be taken back', 
   assert.equal(frame.changed.length, 1);
 });
 
+test('reset and export cover the iframes, too', async () => {
+  const tab = await open();
+  await b.mcp.run('await page.css.reset()', { tab });
+  await b.mcp.run(
+    "await page.css.preview('.card', { zIndex: 5 }); await page.css.preview('.card', { zIndex: 6 }, { frame: '#f' })",
+    { tab },
+  );
+  const css = await b.mcp.run('return await page.css.export()', { tab });
+  assert.match(css, /z-index: 5;[^]*iframe[^]*z-index: 6;/);
+  const look = `const read = (e) => getComputedStyle(e).zIndex; return [await page.locator('#q').evaluate(read), await page.frameLocator('#f').locator('.card').evaluate(read)]`;
+  assert.deepEqual(await b.mcp.run(look, { tab }), ['5', '6']);
+  assert.equal(await b.mcp.run('return (await page.css.reset()).length', { tab }), 2);
+  assert.deepEqual(await b.mcp.run(look, { tab }), ['auto', 'auto']);
+});
+
 test('previews take all selectors that the browser takes', async () => {
   const tab = await open();
   const preview = (css) =>

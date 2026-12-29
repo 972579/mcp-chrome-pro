@@ -300,8 +300,26 @@ export async function inspect(
   return { ...value, ...(file ? { file } : {}), styles: lines };
 }
 
+/** A document in which a session is trying out styles. */
+interface Place {
+  tabId: number;
+  frameId: number;
+  /** Selector of the iframe, as the script gave it; undefined for the page itself. */
+  frame?: string;
+}
+
 /** Documents in which each session is trying out styles, by tab and frame. */
-const previewed = new Map<string, Map<string, { tabId: number; frameId: number }>>();
+const previewed = new Map<string, Map<string, Place>>();
+
+/**
+ * The documents of a tab in which a session is trying out styles, the page itself first.
+ * @param session MCP session.
+ * @param tabId Tab.
+ */
+const placesOf = (session: string, tabId: number): Place[] =>
+  [...(previewed.get(session)?.values() ?? [])]
+    .filter((place) => place.tabId === tabId)
+    .sort((a, b) => a.frameId - b.frameId);
 
 /** Selector of a document: that of the tab, or of an iframe. */
 const documentOf = (frame?: string) =>
@@ -329,7 +347,7 @@ export async function previewStyles(
     arg,
     'css.preview',
   );
-  const place = { tabId: ctx.tabId, frameId: target.frameId };
+  const place = { tabId: ctx.tabId, frameId: target.frameId, frame };
   const places = previewed.get(session) ?? new Map();
   previewed.set(session, places);
   places.set(`${ctx.tabId}:${target.frameId}`, place);
@@ -337,10 +355,18 @@ export async function previewStyles(
   for (const entry of value.same)
     byElement.set(String(entry.mark), [...(byElement.get(String(entry.mark)) ?? []), entry]);
   const stronger: string[] = [];
-  for (const [mark, entries] of byElement) {
-    const props = entries.map(({ property }) => property);
-    const tried = new Set(entries.map(({ selector }) => selector));
-    stronger.push(...(await explain(ctx, mark, props, tried)).lines);
+  try {
+    for (const [mark, entries] of byElement) {
+      const props = entries.map(({ property }) => property);
+      const tried = new Set(entries.map(({ selector }) => selector));
+      stronger.push(...(await explain(ctx, mark, props, tried)).lines);
+    }
+  } catch (error) {
+    await unmark(ctx.tabId, target.frameId, [...byElement.keys()]);
+    ctx.signal?.throwIfAborted();
+    // The styles are in the page already, so this must not look as if nothing had happened.
+    const names = [...new Set(value.same.map(({ property }) => property))].join(', ');
+    stronger.push(`${names}: did not change, which could not be explained: ${messageOf(error)}`);
   }
   const { id, matched, changed, invalid } = value;
   const more = changed.length - MAX_LINES;
@@ -358,8 +384,8 @@ export async function previewStyles(
  * End previews.
  * @param ctx Tab, timeout and abort signal.
  * @param session MCP session; the previews of others stay.
- * @param id One preview; without it, all of the session in this document.
- * @param frame Selector of the iframe.
+ * @param id One preview; without it, all of the session in this tab.
+ * @param frame Selector of an iframe, to end only those in it.
  * @returns Ids of the previews that ended; none when the page was loaded again meanwhile.
  */
 export async function resetPreview(
@@ -368,29 +394,48 @@ export async function resetPreview(
   id?: string,
   frame?: string,
 ): Promise<string[]> {
-  const arg = { selector: documentOf(frame), owner: session, id };
-  return (await runEngine<string[], 'previewReset'>(ctx, 'previewReset', arg, 'css.reset')).value;
+  if (frame) {
+    const arg = { selector: documentOf(frame), owner: session, id };
+    return (await runEngine<string[], 'previewReset'>(ctx, 'previewReset', arg, 'css.reset')).value;
+  }
+  const ended: string[] = [];
+  for (const { tabId, frameId } of placesOf(session, ctx.tabId)) {
+    const arg = { selector: 'html', owner: session, id };
+    const reply = await waiting(ctx, 'the page', callEngine(tabId, frameId, 'previewReset', arg));
+    if (reply.s === 'ok') ended.push(...(reply.v as string[]));
+  }
+  return ended;
 }
 
 /**
  * Get the CSS of a session's previews, to be put into the source.
  * @param ctx Tab, timeout and abort signal.
  * @param session MCP session.
- * @param frame Selector of the iframe.
+ * @param frame Selector of an iframe, for only those in it.
+ * @returns The CSS; that of iframes comes last, below a comment that names the iframe.
  */
 export async function exportPreviews(
   ctx: OperationContext,
   session: string,
   frame?: string,
 ): Promise<string> {
-  const arg = { selector: documentOf(frame), owner: session };
-  const { value } = await runEngine<{ css: string }[], 'previewList'>(
-    ctx,
-    'previewList',
-    arg,
-    'css.export',
-  );
-  return value.map(({ css }) => css).join('\n');
+  const join = (list: { css: string }[]) => list.map(({ css }) => css).join('\n');
+  if (frame) {
+    const arg = { selector: documentOf(frame), owner: session };
+    const what = 'css.export';
+    return join(
+      (await runEngine<{ css: string }[], 'previewList'>(ctx, 'previewList', arg, what)).value,
+    );
+  }
+  const parts: string[] = [];
+  for (const place of placesOf(session, ctx.tabId)) {
+    const arg = { selector: 'html', owner: session };
+    const asking = callEngine(place.tabId, place.frameId, 'previewList', arg);
+    const reply = await waiting(ctx, 'the page', asking);
+    const css = reply.s === 'ok' ? join(reply.v as { css: string }[]) : '';
+    if (css) parts.push(place.frame ? `/* in the iframe ${place.frame} */\n${css}` : css);
+  }
+  return parts.join('\n');
 }
 
 /**

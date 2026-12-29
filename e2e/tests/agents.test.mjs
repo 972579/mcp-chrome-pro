@@ -100,6 +100,31 @@ test('a step that a script did not wait for cannot act in the next script', asyn
   assert.deepEqual(await two.run(code, { tab }), []);
 });
 
+test('nothing that a script leaves behind acts in the next one', async () => {
+  const one = await agent();
+  const { tab } = await open(one, '/query?left');
+  const { tab: other } = await open(one, '/query?right');
+  const value = async (of) => one.run("return page.inputValue('#a')", { tab: of });
+
+  await one.run("setTimeout(() => page.fill('#a', 'timer'), 100); return 1", { tab });
+  assert.equal(await one.run("await page.waitForTimeout(300); return 'over'", { tab }), 'over');
+  assert.equal(await value(tab), '');
+
+  // One of two branches fails. The other is on a tab that the next script does not use.
+  const branches = `const right = await tabs.use(${other});
+    const work = async () => { for (let i = 0; i < 20; i++) { try { await right.fill('#a', 'step ' + i); } catch {} await new Promise((resolve) => setTimeout(resolve, 40)); } };
+    await Promise.all([work(), page.click('#none', { timeout: 150 })])`;
+  await assert.rejects(one.run(branches, { tab }), /#none/);
+  const last = await value(other);
+  assert.match(last, /^step \d$/, 'the branch had begun');
+  await one.run('await page.waitForTimeout(500)', { tab });
+  assert.equal(await value(other), last);
+
+  // A promise in `state` does not keep a later script waiting.
+  await one.run("state.job = page.waitForSelector('#none'); state.job.catch(() => {})", { tab });
+  await assert.rejects(one.run('await state.job', { tab }), /has ended/);
+});
+
 test('a client that disconnects frees its tab at once', async () => {
   const [one, two] = [await agent(), await agent()];
   const { tab } = await open(one, '/gone');

@@ -26,9 +26,12 @@ import { help } from './help';
 import { LiveResponse, PageRequest, PageResponse, Route } from './network-objects';
 import { explainUnsupported } from './unsupported';
 
+type Timer = (handler: (...args: any[]) => void, ms?: number, ...args: unknown[]) => number;
 declare const self: {
   postMessage(message: unknown): void;
   addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  setTimeout: Timer;
+  setInterval: Timer;
 };
 
 type Options = Record<string, any>;
@@ -62,6 +65,13 @@ const listeners = new Map<string, Listener>();
 const waits = new Set<(error: Error) => void>();
 let lastCallId = 0;
 let currentRun = 0;
+/**
+ * Whether a script runs now. What an earlier one left behind, such as a branch of `Promise.all` that
+ * goes on after another one has failed, must not act in the name of the next script.
+ */
+let isRunning = false;
+/** Timers of the current run. */
+const timers = new Set<number>();
 /** Set while a wait is being registered; later calls are held back until it is in place. */
 let barrier: Promise<unknown> | undefined;
 
@@ -89,14 +99,56 @@ const IMMEDIATE = new Set([
   'route.fetch',
 ]);
 
+/** Error of what a script was still waiting for when it ended. */
+const ENDED = 'The script that started this has ended';
+
+/** Make the timers of scripts end with them. Between two scripts none can be started. */
+function boundTimers(): void {
+  for (const [name, repeats] of [
+    ['setTimeout', false],
+    ['setInterval', true],
+  ] as const) {
+    const start = self[name].bind(self);
+    self[name] = (handler, ms, ...args) => {
+      if (!isRunning) return 0;
+      const id = start(() => {
+        if (!repeats) timers.delete(id);
+        handler(...args);
+      }, ms);
+      timers.add(id);
+      return id;
+    };
+  }
+}
+
+/**
+ * End what the script has left behind: its timers, and what waits for the page or for an event. A
+ * call that is under way still ends in the page, but nothing follows from it.
+ */
+function endRun(): void {
+  isRunning = false;
+  barrier = undefined;
+  listeners.clear();
+  // Stops intervals as well.
+  timers.forEach((id) => clearTimeout(id));
+  timers.clear();
+  const calls = [...pending.values()];
+  pending.clear();
+  // A later script may wait for one of these, because `state` can keep a promise.
+  [...waits].forEach((fail) => fail(new Error(ENDED)));
+  calls.forEach(({ reject }) => reject(new Error(ENDED)));
+}
+
 /**
  * Call a page method in the extension.
  * @param tabId Target tab.
  * @param method Method name.
  * @param args JSON-serializable arguments.
- * @returns The method's result; rejects with its error message.
+ * @returns The method's result; rejects with its error message. Never settles when no script runs:
+ *   an error could make leftovers try again without end.
  */
 function call<T = any>(tabId: number, method: string, ...args: unknown[]): Promise<T> {
+  if (!isRunning) return new Promise(() => undefined);
   const id = ++lastCallId;
   // Captured here so the error points at the script line that made the call.
   const error = new Error();
@@ -1358,9 +1410,7 @@ const MAX_LOG_CHARS = 1_000_000;
 async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> {
   const runId = message.runId;
   currentRun = runId;
-  barrier = undefined;
-  listeners.clear();
-  waits.clear();
+  isRunning = true;
   const page = new Page(message.page);
   let logged = 0;
   const log = (...values: unknown[]) => {
@@ -1388,9 +1438,12 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
     post({ type: 'done', runId, output: output?.slice(0, MAX_TEXT_CHARS), outputLength });
   } catch (error) {
     post({ type: 'done', runId, error: describe(error) });
+  } finally {
+    endRun();
   }
 }
 
+boundTimers();
 self.addEventListener('message', (event: MessageEvent) => {
   const message = event.data as ToSandbox;
   if (message.type === 'run') void run(message);

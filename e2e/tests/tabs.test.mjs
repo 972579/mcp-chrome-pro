@@ -8,6 +8,8 @@ const b = useBrowser(12411, {
     '<title>Focus</title><input id=i><script>window.seen=[];i.focus();for(const e of ["focus","blur"]){addEventListener(e,()=>seen.push("win-"+e));i.addEventListener(e,()=>seen.push("input-"+e))}document.addEventListener("visibilitychange",()=>seen.push(document.visibilityState))</script>',
   '/item': (url, _request, response) =>
     setTimeout(() => response.end(`<title>Item</title><h1>${url.searchParams.get('v')}</h1>`), 60),
+  '/slow-item': (_url, _request, response) =>
+    setTimeout(() => response.end('<title>Slow item</title>'), 450),
   '/timers':
     '<title>Timers</title><script>window.n=0;(function f(){n++;setTimeout(f,10)})()</script>',
 });
@@ -136,6 +138,26 @@ test('addresses that are opened together get a tab each, one after another share
     assert.match(text, new RegExp(`v=${31 + i} `));
     assert.doesNotMatch(text, /another client/);
   }
+});
+
+test('every call has its own time limit for a page that several wait for', async () => {
+  const tab = await b.open('/form');
+  for (const [i, limits] of [
+    [60, 2000],
+    [2000, 60],
+  ].entries()) {
+    const code = `const open = async (timeout) => {
+        try { return (await tabs.open('${b.site.origin}/slow-item?${i}', { timeout })).id; } catch (error) { return error.message; }
+      };
+      return Promise.all([${limits}].map(open))`;
+    const results = await b.mcp.run(code, { tab });
+    const [short, long] = i ? results.reverse() : results;
+    assert.match(String(short), /did not reach "domcontentloaded" within 60ms/);
+    assert.equal(typeof long, 'number', String(long));
+    assert.equal(await b.mcp.run('return page.title()', { tab: long }), 'Slow item');
+  }
+  const slow = (await chromeTabs()).filter(({ url }) => url.includes('/slow-item'));
+  assert.equal(slow.length, 1, 'both wait for the same tab');
 });
 
 test('fragment routes get their own tab, plain anchors share one', async () => {

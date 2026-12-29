@@ -143,8 +143,6 @@ interface ActiveRun extends Run {
   stop: (reason: string) => void;
   /** Stop the script, but give it a moment to end by itself, so that `state` stays. */
   halt: (reason: string) => void;
-  /** Whether the script has ended. Calls that it did not wait for may still be at work. */
-  ended: boolean;
 }
 
 /** Finds the tab a script starts on, when it is its turn. The signal ends the search. */

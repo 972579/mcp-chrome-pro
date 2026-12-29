@@ -91,6 +91,8 @@ export interface Run {
   dialogListeners: Map<number, string>;
   /** Whether the user has the tab at the moment, so that dialogs are theirs to answer. */
   handedOver: boolean;
+  /** Whether the script has ended. Calls that it did not wait for may still be at work. */
+  ended: boolean;
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
   /** Window sizes that differ from the user's, by tab, see `setViewportSize`. */
@@ -913,6 +915,8 @@ export const pageMethods: Record<
     const isSame =
       before?.width === width && before.height === height && (before.mobile ?? false) === mobile;
     await (isSame ? change() : resizeWindow(tabId, change));
+    // A script that was stopped meanwhile has given the window its size back before this.
+    if (run.ended || run.signal.aborted) await restoreViewport(tabId);
   },
 
   // Tabs

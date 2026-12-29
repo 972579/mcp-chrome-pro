@@ -162,6 +162,18 @@ test('viewport size can be changed and restored', async () => {
   assert.deepEqual(await b.mcp.run(code, { tab: await b.open('/tall') }), [400, true]);
 });
 
+test('the window has its size back although the script did not wait for a change', async () => {
+  const tab = await b.open('/tall');
+  const width = 'await page.evaluate(() => [innerWidth, navigator.maxTouchPoints])';
+  const before = await b.mcp.run(`return ${width}`, { tab });
+  const change = 'page.setViewportSize({ width: 390, height: 600, mobile: true })';
+  for (const code of [`${change}; return 1`, `${change}; throw new Error('x')`])
+    for (let i = 0; i < 5; i += 1) {
+      await b.mcp.call('run', { tab, code });
+      assert.deepEqual(await b.mcp.run(`return ${width}`, { tab }), before, code);
+    }
+});
+
 test('a window size that is there already is not waited for', async () => {
   const code = `const phone = (scale) => page.setViewportSize({ width: 390, height: 700, mobile: true, scale });
     await phone(1); const started = Date.now();

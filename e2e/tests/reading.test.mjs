@@ -70,6 +70,8 @@ const b = useBrowser(12434, {
   '/scrolled': `<title>Scrolled</title><style>body{margin:0;height:5000px}button{width:100px;height:50px;border:0;background:#fff}
     #page{position:fixed;left:300px;top:200px}iframe{position:fixed;left:600px;top:150px;width:200px;height:200px;border:0}</style>
     <button id=page>Page</button><iframe srcdoc="<style>body{margin:0;height:900px}button{position:absolute;left:50px;top:50px;width:100px;height:50px;border:0;background:#fff}</style><button>Frame</button>"></iframe>`,
+  '/high': `<title>High</title><style>body{margin:0;height:4000px}button{position:absolute;left:50px;width:100px;height:50px;border:0;background:#fff}</style>
+    <button style="top:100px">One</button><button style="top:1975px">Two</button><button style="top:3700px">Three</button>`,
   // Buttons that change what they are called: by themselves, when they are pressed, and by counting.
   '/changing': `<title>Changing</title><button id=view onclick="document.title='hit '+this.textContent">View</button>
     <button id=play onclick="this.textContent=this.textContent==='Play'?'Pause':'Play'">Play</button>
@@ -339,12 +341,10 @@ test('labels name the visible controls, also in iframes, without touching the pa
   assert.deepEqual(await b.mcp.run(code, { tab }), ['hit', 'inner hit']);
 });
 
-test('labels are on the controls wherever the page is scrolled to', async () => {
-  const tab = await b.open('/scrolled');
-  /** Edges of what has the colour of button labels between two positions from the left. */
-  const edges = (image, from, to) =>
-    b.mcp.run(
-      `return page.evaluate(async ([data, from, to]) => {
+/** Edges of what has the colour of button labels between two positions from the left. */
+const labelEdges = (tab, image, from, to) =>
+  b.mcp.run(
+    `return page.evaluate(async ([data, from, to]) => {
         const bitmap = await createImageBitmap(await (await fetch('data:image/jpeg;base64,' + data)).blob());
         const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
         context.drawImage(bitmap, 0, 0);
@@ -357,8 +357,11 @@ test('labels are on the controls wherever the page is scrolled to', async () => 
         }
         return [left, top, right, bottom];
       }, ${JSON.stringify([image.data, from, to])})`,
-      { tab },
-    );
+    { tab },
+  );
+
+test('labels are on the controls wherever the page is scrolled to', async () => {
+  const tab = await b.open('/scrolled');
   for (const y of [0, 100, 1000]) {
     await b.mcp.run(`await page.evaluate(() => scrollTo(0, ${y}))`, { tab });
     const { text, images } = await b.mcp.call('screenshot', { tab, labels: true });
@@ -368,12 +371,29 @@ test('labels are on the controls wherever the page is scrolled to', async () => 
       [250, 500, 300],
       [600, 850, 650],
     ]) {
-      const [x, top, right, bottom] = await edges(images[0], from, to);
+      const [x, top, right, bottom] = await labelEdges(tab, images[0], from, to);
       const wanted = [left, 185, left + 99, 249];
       const off = [x, top, right, bottom].map((value, i) => Math.abs(value - wanted[i]));
       assert.ok(Math.max(...off) <= 2, `scrolled ${y}: ${[x, top, right, bottom]} for ${wanted}`);
     }
   }
+});
+
+test('every part of a very high window has its labels', async () => {
+  const tab = await b.open('/high');
+  const size = 'await page.setViewportSize({ width: 400, height: 4000 });';
+  const code = `${size} await page.screenshot({ labels: true }); return page.evaluate(() => innerHeight)`;
+  const { text, images } = await b.mcp.call('run', { tab, code });
+  assert.match(text, /=> 4000/);
+  assert.match(text, /2 images show the 4000px from top to bottom, 2000px each/);
+  assert.equal(images.length, 2);
+  // One button is at the top, one goes over from the first image into the second, one is below.
+  const [first, second] = [
+    await labelEdges(tab, images[0], 0, 300),
+    await labelEdges(tab, images[1], 0, 300),
+  ];
+  assert.ok(first[1] >= 83 && first[1] <= 87 && first[3] >= 1974, `first image: ${first}`);
+  assert.ok(second[1] < 26 && second[3] >= 1747 && second[3] <= 1751, `second image: ${second}`);
 });
 
 test('markdown is the article without menus and hidden parts', async () => {

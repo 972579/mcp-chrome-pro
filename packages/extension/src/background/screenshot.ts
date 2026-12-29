@@ -203,7 +203,7 @@ export async function takeScreenshot(
       const [width, height] = [area.width, area.height].map((side) => Math.min(side, MAX_SIDE));
       return { images: [await capture({ x, y, width, height }, 1)] };
     }
-    const division = divideArea(area);
+    const division = whole ? { parts: [area], scale: 1, missing: 0 } : divideArea(area);
     const note = explain(area, division);
     // Boxes and image must show the same moment, so nothing else happens in between.
     const boxes = options.labels ? await findLabels(tabId, area) : [];
@@ -214,8 +214,20 @@ export async function takeScreenshot(
     }
     if (!options.labels) return { images, note };
     const legend = `Labels are refs for locators, e.g. page.click('${boxes[0]?.ref ?? 'e1'}'):\n${describeLabels(boxes)}`;
+    const { parts, scale } = division;
+    const drawn = images.map((image, i) => {
+      const top = parts[i].y - area.y;
+      const inPart = boxes.filter(
+        (box) => box.y < top + parts[i].height && box.y + box.height > top,
+      );
+      return drawLabels(
+        image,
+        inPart.map((box) => ({ ...box, y: box.y - top })),
+        scale,
+      );
+    });
     return {
-      images: [await drawLabels(images[0], boxes, division.scale)],
+      images: await Promise.all(drawn),
       note: [note, boxes.length ? legend : 'No controls are visible.'].filter(Boolean).join('\n'),
     };
   } finally {

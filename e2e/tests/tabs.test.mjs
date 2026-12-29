@@ -6,6 +6,8 @@ import { useBrowser } from '../lib/setup.mjs';
 const b = useBrowser(12411, {
   '/focus':
     '<title>Focus</title><input id=i><script>window.seen=[];i.focus();for(const e of ["focus","blur"]){addEventListener(e,()=>seen.push("win-"+e));i.addEventListener(e,()=>seen.push("input-"+e))}document.addEventListener("visibilitychange",()=>seen.push(document.visibilityState))</script>',
+  '/item': (url, _request, response) =>
+    setTimeout(() => response.end(`<title>Item</title><h1>${url.searchParams.get('v')}</h1>`), 60),
   '/timers':
     '<title>Timers</title><script>window.n=0;(function f(){n++;setTimeout(f,10)})()</script>',
 });
@@ -84,6 +86,56 @@ test('tabs are not put into a group', async () => {
 test('the same page with another query is navigated instead of duplicated', async () => {
   const id = await b.open('/list?a=1');
   assert.equal(await b.open('/list?a=2'), id);
+});
+
+test('addresses that are opened together get a tab each, one after another share one', async () => {
+  const items = async () =>
+    (await chromeTabs()).filter(({ url }) => url.includes('/item')).map(({ id }) => id);
+  const tab = await b.open('/form');
+  const first = await b.open('/item?v=0');
+  const read = `const url = '${b.site.origin}/item?v=';
+    const read = async (v) => { const item = await tabs.open(url + v); await item.waitForTimeout(80); return [await item.textContent('h1'), item.id]; };`;
+  const run = (code) => b.mcp.run(`${read} ${code}`, { tab });
+  const close = (ids) =>
+    Promise.all(ids.map((id) => b.mcp.call('tabs', { action: 'close', tab: id })));
+
+  const alone = await run('return [await read(1), await read(2), await read(3)]');
+  assert.deepEqual(alone, [
+    ['1', first],
+    ['2', first],
+    ['3', first],
+  ]);
+
+  // The first one is open already, two are the same, and one may use the tab that is there.
+  const together = await run('return Promise.all([3, 4, 5, 5, 6].map(read))');
+  assert.deepEqual(
+    together.map(([text]) => text),
+    ['3', '4', '5', '5', '6'],
+  );
+  assert.equal(together[0][1], first);
+  assert.equal(together[2][1], together[3][1]);
+  assert.equal((await items()).length, 4);
+  await close((await items()).filter((id) => id !== first));
+
+  // Two at a time: a tab is used again when nobody has worked in it for a moment.
+  const queue = `const left = Array.from({ length: 12 }, (_, i) => 10 + i), seen = [];
+    await Promise.all([1, 2].map(async () => { while (left.length) { const v = left.shift(); seen.push([v, Number((await read(v))[0])]); } })); return seen`;
+  for (const [wanted, got] of await run(queue)) assert.equal(got, wanted);
+  assert.ok((await items()).length <= 5, `${(await items()).length} tabs`);
+  await close((await items()).filter((id) => id !== first));
+
+  // Calls of a tool that arrive together.
+  const calls = await Promise.all(
+    [31, 32, 33].map((v) =>
+      b.mcp.call('tabs', { action: 'open', url: `${b.site.origin}/item?v=${v}` }),
+    ),
+  );
+  const ids = calls.map(({ text }) => Number(/\[tab (\d+)\]/.exec(text)[1]));
+  assert.equal(new Set(ids).size, 3);
+  for (const [i, { text }] of calls.entries()) {
+    assert.match(text, new RegExp(`v=${31 + i} `));
+    assert.doesNotMatch(text, /another client/);
+  }
 });
 
 test('fragment routes get their own tab, plain anchors share one', async () => {

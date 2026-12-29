@@ -46,6 +46,7 @@ import {
   rememberTab,
   requireTab,
   resolveTab,
+  type Claims,
   type PageInfo,
   type TabSpec,
 } from './tabs';
@@ -102,6 +103,12 @@ export interface Run {
   useTab(tabId: number): Promise<void>;
   /** Whether the script has a tab already. */
   hasTab(tabId: number): boolean;
+  /**
+   * Tabs that the script needs as they are when it opens an address: those with a call under way
+   * and, when it works on several at the same time, those that it has just used.
+   * @param isAlone False when the script is opening another address already.
+   */
+  claims(isAlone: boolean): Claims;
 }
 
 type Options = Record<string, any>;
@@ -793,14 +800,17 @@ export const pageMethods: Record<
   // Tabs
   'tabs.list': async () =>
     (await chrome.tabs.query({})).map((tab) => ({ ...pageInfo(tab), active: tab.active })),
-  async 'tabs.open'(run, _tabId, url: string, options?: Options) {
+  async 'tabs.open'(run, _tabId, url: string, options?: Options, isAlone = true) {
+    const claims = run.claims(isAlone);
     const { tabId, note } = await openUrl(run.session, url, {
       newTab: options?.newTab,
       timeoutMs: options?.timeout,
       signal: run.signal,
+      claims,
     });
     if (note) run.notes.push(note);
     await run.useTab(tabId);
+    claims.add(tabId);
     rememberTab(run.session, tabId);
     return pageInfo(await requireTab(tabId));
   },

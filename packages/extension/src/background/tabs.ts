@@ -149,6 +149,32 @@ export async function activeTab(): Promise<chrome.tabs.Tab & { id: number }> {
 
 /** Tabs opened by us that have not finished their first navigation, by session and address. */
 const opening = new Map<string, Promise<number>>();
+/** Tabs that we are bringing to an address, new ones included, and when they are there. */
+const navigating = new Map<number, { href: string; arrival: Promise<void> }>();
+
+/** Tabs that others need as they are, see `openUrl`. */
+export interface Claims {
+  has(tabId: number): boolean;
+  add(tabId: number): unknown;
+}
+
+/**
+ * Wait until a tab has arrived where it was sent, and let everyone know the address meanwhile.
+ * @param tabId Tab that was just sent there.
+ * @param url The address.
+ * @param since Position in the event order before that.
+ * @param timeoutMs Time limit.
+ */
+async function arrive(tabId: number, url: URL, since: number, timeoutMs: number): Promise<void> {
+  const arrival = waitForNavigation(tabId, since, 'domcontentloaded', timeoutMs);
+  const entry = { href: url.href, arrival };
+  navigating.set(tabId, entry);
+  try {
+    await arrival;
+  } finally {
+    if (navigating.get(tabId) === entry) navigating.delete(tabId);
+  }
+}
 
 /**
  * Open a tab in the background and wait until its document can be used. The tab belongs to the
@@ -156,9 +182,15 @@ const opening = new Map<string, Promise<number>>();
  * @param session MCP session id.
  * @param url Address to open.
  * @param timeoutMs Time limit for loading.
+ * @param claims Gets the tab as soon as there is one.
  * @returns Id of the new tab.
  */
-async function createTab(session: string, url: URL, timeoutMs: number): Promise<number> {
+async function createTab(
+  session: string,
+  url: URL,
+  timeoutMs: number,
+  claims?: Claims,
+): Promise<number> {
   const since = mark();
   const [window] = (await chrome.windows.getAll({ windowTypes: ['normal'] })).sort(
     (a, b) => Number(b.focused) - Number(a.focused),
@@ -167,7 +199,8 @@ async function createTab(session: string, url: URL, timeoutMs: number): Promise<
     ? await chrome.tabs.create({ url: url.href, active: false, windowId: window.id })
     : (await chrome.windows.create({ url: url.href, focused: false }))!.tabs![0];
   noteUse(session, tab.id!);
-  await waitForNavigation(tab.id!, since, 'domcontentloaded', timeoutMs);
+  claims?.add(tab.id!);
+  await arrive(tab.id!, url, since, timeoutMs);
   return tab.id!;
 }
 
@@ -187,48 +220,65 @@ export interface OpenedTab {
  * @param session MCP session id.
  * @param input Address.
  * @param options `newTab` skips reuse; `timeoutMs` limits the loading; `signal` ends the waiting for
- *   it, while the tab goes on loading.
+ *   it, while the tab goes on loading. `claims` are tabs that must not be brought to another address,
+ *   because the script that asks works on them at the same time; the chosen one is added.
  * @returns Tab id and what was done.
  */
 export async function openUrl(
   session: string,
   input: string,
-  options: { newTab?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
+  options: { newTab?: boolean; timeoutMs?: number; signal?: AbortSignal; claims?: Claims } = {},
 ): Promise<OpenedTab> {
-  const { signal } = options;
+  const { signal, claims } = options;
   const url = parseUrl(input);
   const timeoutMs = options.timeoutMs ?? 30_000;
   const key = `${session} ${url.href}`;
   let note: string | undefined;
   if (!options.newTab) {
-    const pending = opening.get(key);
-    if (pending) return { tabId: await untilAborted(pending, signal), how: 'reused' };
-    const tabs = await chrome.tabs.query({});
+    const all = await chrome.tabs.query({});
     // Nothing may be awaited between looking at who uses a tab and taking it.
+    const pending = opening.get(key);
+    if (pending) {
+      const tabId = await untilAborted(pending, signal);
+      claims?.add(tabId);
+      return { tabId, how: 'reused' };
+    }
+    // Until it has arrived, a tab still has its old address.
+    const tabs = all.map((tab) => ({ ...tab, url: navigating.get(tab.id!)?.href ?? tab.url }));
     const usable = tabs.filter((tab) => {
       const { own, others } = whoUses(session, tab.id!);
       return own || !others;
     });
     const same = matchTab(usable, url);
     if (same?.exact) {
-      noteUse(session, same.tab.id!);
-      return { tabId: same.tab.id!, how: 'reused' };
+      const tabId = same.tab.id!;
+      noteUse(session, tabId);
+      claims?.add(tabId);
+      const arrival = navigating.get(tabId)?.arrival;
+      if (arrival) await untilAborted(arrival, signal);
+      return { tabId, how: 'reused' };
     }
-    const unshared = usable.filter((tab) => !whoUses(session, tab.id!).others);
-    const match = matchTab(unshared, url);
+    const isShared = ({ id }: TabInfo) => whoUses(session, id!).others;
+    const free = usable.filter(
+      (tab) => !isShared(tab) && !navigating.has(tab.id!) && !claims?.has(tab.id!),
+    );
+    const match = matchTab(free, url);
     if (match) {
-      noteUse(session, match.tab.id!);
+      const tabId = match.tab.id!;
+      noteUse(session, tabId);
+      claims?.add(tabId);
       const since = mark();
-      await chrome.tabs.update(match.tab.id!, { url: url.href });
-      await waitForNavigation(match.tab.id!, since, 'domcontentloaded', timeoutMs, signal);
-      return { tabId: match.tab.id!, how: 'navigated' };
+      const update = chrome.tabs.update(tabId, { url: url.href });
+      const arrival = arrive(tabId, url, since, timeoutMs);
+      await untilAborted(Promise.all([update, arrival]), signal);
+      return { tabId, how: 'navigated' };
     }
-    const taken = matchTab(tabs, url);
+    const taken = matchTab(tabs.filter(isShared), url);
     if (taken) {
       note = `Note: this is a new tab, because another client is using tab ${taken.tab.id}, which shows the same page.`;
     }
   }
-  const created = createTab(session, url, timeoutMs);
+  const created = createTab(session, url, timeoutMs, claims);
   if (!options.newTab) opening.set(key, created);
   const forget = () => opening.delete(key);
   created.then(forget, forget);

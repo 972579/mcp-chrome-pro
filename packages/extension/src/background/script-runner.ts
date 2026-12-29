@@ -46,6 +46,12 @@ const CLIENT_GONE = 'The client disconnected.';
 /** Error of scripts whose client does not want the result any more. */
 const CANCELLED = 'The call was cancelled.';
 
+/**
+ * A script that works on several tabs at the same time may go on with one that it has used this
+ * short time ago: between two calls it is not known what the next one will be.
+ */
+const IDLE_MS = 100;
+
 /** Fixed waiting above which the result suggests a faster way. */
 const SLEEP_HINT_MS = 1000;
 
@@ -122,6 +128,10 @@ interface ActiveRun extends Run {
   logs: string[];
   /** Work of page calls that has not ended. After an abort it can go on without its answer. */
   calls: Set<Promise<unknown>>;
+  /** Number of these calls by tab, without those that open and list tabs. */
+  busyTabs: Map<number, number>;
+  /** When the last one ended, by tab. */
+  usedAt: Map<number, number>;
   /** What the script is busy with, for the error about its time limit. */
   steps: Steps;
   /** When the script reaches its time limit; undefined until it starts. */
@@ -248,10 +258,17 @@ async function answer(
       throw error;
     },
   );
-  const ended: Promise<boolean> = work.then(
-    () => run.calls.delete(ended),
-    () => run.calls.delete(ended),
-  );
+  const countCall = (change: number) => {
+    if (tablessMethods.has(method)) return;
+    run.busyTabs.set(tabId, (run.busyTabs.get(tabId) ?? 0) + change);
+    run.usedAt.set(tabId, Date.now());
+  };
+  countCall(1);
+  const end = () => {
+    countCall(-1);
+    return run.calls.delete(ended);
+  };
+  const ended: Promise<boolean> = work.then(end, end);
   run.calls.add(ended);
   try {
     const value = await untilAborted(work, run.signal);
@@ -361,6 +378,8 @@ async function execute(
   const prepared = new Map<number, Promise<void>>();
   /** Tabs that are. */
   const ready = new Set<number>();
+  /** Whether the script has opened several addresses at the same time. */
+  let isParallel = false;
   /** Tabs this run has to itself, or waits for. */
   const turns = new Map<number, Promise<boolean>>();
   const endTurns: (() => void)[] = [];
@@ -442,6 +461,8 @@ async function execute(
     dialogPolicies: new Map(),
     logs: [],
     calls: new Set(),
+    busyTabs: new Map(),
+    usedAt: new Map(),
     steps: new Steps(timings),
     slept: 0,
     repeats: noteRepeats(session, code),
@@ -454,6 +475,14 @@ async function execute(
       finish({ error: reason });
     },
     hasTab: (tabId) => ready.has(tabId),
+    claims(isAlone) {
+      if (!isAlone) isParallel = true;
+      const isRecent = (tabId: number) => Date.now() - (run.usedAt.get(tabId) ?? 0) < IDLE_MS;
+      return {
+        has: (tabId) => !!run.busyTabs.get(tabId) || (isParallel && isRecent(tabId)),
+        add: (tabId) => run.usedAt.set(tabId, Date.now()),
+      };
+    },
     async useTab(tabId) {
       let turn = turns.get(tabId);
       if (!turn) {

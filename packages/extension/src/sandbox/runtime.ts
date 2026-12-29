@@ -1421,10 +1421,19 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
     post({ type: 'log', runId, text: text + more });
   };
   const console = { log, info: log, debug: log, warn: log, error: log };
+  /** Number of addresses that are being opened. */
+  let opening = 0;
   const tabs = {
     list: () => call(page._id, 'tabs.list'),
-    open: async (url: string, options?: Options) =>
-      new Page(await call(page._id, 'tabs.open', url, options)),
+    async open(url: string, options?: Options) {
+      const isAlone = !opening;
+      opening += 1;
+      try {
+        return new Page(await call(page._id, 'tabs.open', url, options, isAlone));
+      } finally {
+        opening -= 1;
+      }
+    },
     use: async (tab: number | string) => new Page(await call(page._id, 'tabs.use', tab)),
   };
   try {

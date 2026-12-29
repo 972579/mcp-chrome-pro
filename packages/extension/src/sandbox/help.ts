@@ -53,7 +53,7 @@ A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .c
   waitForPopup:
     'const popup = await page.waitForPopup(() => page.click("a[target=_blank]")) returns the new page.',
   onDialog:
-    'await page.onDialog("accept", "text for prompts") before the step that opens the dialog. By default alerts are accepted, confirm and prompt are dismissed. page.dialogs() lists what appeared.',
+    'await page.onDialog("accept", "text for prompts") before the step that opens the dialog, for each page. By default alerts are accepted, confirm and prompt are dismissed. page.dialogs() lists what appeared.',
   trace:
     'await page.trace.start({reload}); …; await page.trace.stop() returns a performance summary and the trace file path. page.trace.analyze(path, insight) gives details on one insight.',
   gif: 'await page.gif.start({fps, maxWidth}); …; await page.gif.stop({path}) saves a recording as a new file and returns its path.',

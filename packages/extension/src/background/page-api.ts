@@ -67,8 +67,10 @@ export interface Run {
   signal: AbortSignal;
   images: ImageContent[];
   notes: string[];
-  dialogs: DialogRecord[];
-  dialogPolicy?: DialogPolicy;
+  /** Dialogs that appeared, by tab. */
+  dialogs: Map<number, DialogRecord[]>;
+  /** What `onDialog` announced, by tab: accepting them in one says nothing about another. */
+  dialogPolicies: Map<number, DialogPolicy>;
   /** Time limit of the whole script. */
   timeoutMs: number;
   /** Delivers what the script listens to. */
@@ -733,12 +735,12 @@ export const pageMethods: Record<
   },
 
   // Tab state
-  onDialog: async (run, _tabId, action: DialogPolicy['action'], text?: string) => {
+  onDialog: async (run, tabId, action: DialogPolicy['action'], text?: string) => {
     if (action !== 'accept' && action !== 'dismiss')
       throw new ToolError('onDialog needs "accept" or "dismiss"');
-    run.dialogPolicy = { action, text };
+    run.dialogPolicies.set(tabId, { action, text });
   },
-  dialogs: async (run) => run.dialogs,
+  dialogs: async (run, tabId) => run.dialogs.get(tabId) ?? [],
   bringToFront: async (_run, tabId) => {
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (tab) await chrome.windows.update(tab.windowId, { focused: true });

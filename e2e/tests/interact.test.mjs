@@ -124,6 +124,24 @@ test('dialogs never block and follow onDialog', async () => {
   ]);
 });
 
+test('what a script says about dialogs holds for one tab', async () => {
+  const code = `const other = await tabs.open(page.url(), { newTab: true });
+    const ask = (tab) => tab.evaluate(() => [confirm('sure?'), prompt('name?')]);
+    await page.onDialog('accept', 'one');
+    const answers = [await ask(page), await ask(other)];
+    await other.onDialog('accept', 'two');
+    answers.push(await ask(page), await ask(other));
+    return [...answers, (await page.dialogs()).length, (await other.dialogs()).map((d) => d.action)]`;
+  assert.deepEqual(await b.mcp.run(code, { tab: await b.open('/dialogs') }), [
+    [true, 'one'],
+    [false, null],
+    [true, 'one'],
+    [true, 'two'],
+    4,
+    ['dismiss', 'dismiss', 'accept', 'accept'],
+  ]);
+});
+
 test('uploads through a hidden input, and refuses bad paths', async () => {
   const folder = path.join(b.chrome.home, 'files');
   const file = path.join(folder, 'note.txt');

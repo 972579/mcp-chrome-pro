@@ -387,7 +387,7 @@ async function execute(
   );
   /**
    * Decide about a dialog: the user's own ones first, then the script's listener, then what the
-   * script announced with `onDialog`.
+   * script announced for this tab with `onDialog`.
    * @param tabId Tab the dialog opened in.
    * @param dialog Kind, message and default text.
    */
@@ -395,7 +395,7 @@ async function execute(
     if (run.handedOver) return 'user';
     const listener = run.dialogListeners.get(tabId);
     const answer = listener && (await events.ask(listener, dialog, crypto.randomUUID()));
-    return (answer as DialogDecision) || run.dialogPolicy;
+    return (answer as DialogDecision) || run.dialogPolicies.get(tabId);
   };
   /**
    * Hold the debugger for a tab that is the run's, and answer dialogs there.
@@ -416,7 +416,7 @@ async function execute(
       tabId,
       (dialog) => decide(tabId, dialog),
       (dialog) => {
-        run.dialogs.push(dialog);
+        run.dialogs.set(tabId, [...(run.dialogs.get(tabId) ?? []), dialog]);
         run.notes.push(`Note: ${dialog.type} dialog "${dialog.message}" was ${dialog.action}ed.`);
       },
     );
@@ -438,7 +438,8 @@ async function execute(
     handedOver: false,
     images: [],
     notes: [],
-    dialogs: [],
+    dialogs: new Map(),
+    dialogPolicies: new Map(),
     logs: [],
     calls: new Set(),
     steps: new Steps(timings),

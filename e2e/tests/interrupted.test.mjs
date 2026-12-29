@@ -65,10 +65,11 @@ describe('while a page is lost', { concurrency: true }, () => {
     const mcp = await client();
     const inWorker = await workerOf(b.chrome);
     const tab = await b.open('/hang');
-    await mcp.run(
-      'await page.evaluate(() => void setTimeout(() => { const end = Date.now() + 22000; while (Date.now() < end); }, 50)); await page.waitForTimeout(200)',
-      { tab },
-    );
+    // The script gives up after a second, and the page goes on for much longer.
+    const hang =
+      'await page.evaluate(() => { const end = Date.now() + 22000; while (Date.now() < end); })';
+    const { text: stopped } = await mcp.call('run', { tab, code: hang, timeoutMs: 1000 });
+    assert.match(stopped, /time limit of 1000ms/);
     const started = Date.now();
     const { text, isError } = await mcp.call('screenshot', { tab });
     assert.ok(isError);
@@ -76,24 +77,6 @@ describe('while a page is lost', { concurrency: true }, () => {
     assert.ok(Date.now() - started < 13_000, `${Date.now() - started} ms`);
     await wait(10_500);
     assert.ok(!(await inWorker(attached)).includes(tab));
-  });
-
-  test('a picture is taken again when the page is replaced meanwhile', async () => {
-    const mcp = await client();
-    const inWorker = await workerOf(b.chrome);
-    const tab = await b.open('/replaced');
-    await inWorker(`(() => { const send = chrome.debugger.sendCommand; let left = 2; globalThis.replace = () => { chrome.debugger.sendCommand = send; };
-      chrome.debugger.sendCommand = (...args) => { const answer = Reflect.apply(send, chrome.debugger, args);
-        if (args[0].tabId === ${tab} && args[1] === 'Page.captureScreenshot' && left-- > 0) chrome.tabs.reload(${tab}); return answer; }; })()`);
-    try {
-      const started = Date.now();
-      const { text, images, isError } = await mcp.call('screenshot', { tab });
-      assert.equal(isError, false, text);
-      assert.equal(images.length, 1);
-      assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
-    } finally {
-      await inWorker('replace()');
-    }
   });
 
   test('another colour scheme lasts until the script ends', async () => {
@@ -105,29 +88,47 @@ describe('while a page is lost', { concurrency: true }, () => {
     assert.equal(await mcp.run(code, { tab }), !before);
     assert.equal(await mcp.run(`return await page.evaluate(() => ${dark})`, { tab }), before);
   });
+});
 
-  test('styles are tried out although they cannot be explained', async () => {
-    const mcp = await client();
-    const inWorker = await workerOf(b.chrome);
-    const tab = await b.open('/other');
-    await inWorker(`(() => { const send = chrome.debugger.sendCommand; globalThis.restore = () => { chrome.debugger.sendCommand = send; };
+// These change how the extension talks to Chrome, so nothing else may happen meanwhile.
+test('a picture is taken again when the page is replaced meanwhile', async () => {
+  const mcp = await client();
+  const inWorker = await workerOf(b.chrome);
+  const tab = await b.open('/replaced');
+  await inWorker(`(() => { const send = chrome.debugger.sendCommand; let left = 2; globalThis.replace = () => { chrome.debugger.sendCommand = send; };
+      chrome.debugger.sendCommand = (...args) => { const answer = Reflect.apply(send, chrome.debugger, args);
+        if (args[0].tabId === ${tab} && args[1] === 'Page.captureScreenshot' && left-- > 0) chrome.tabs.reload(${tab}); return answer; }; })()`);
+  try {
+    const started = Date.now();
+    const { text, images, isError } = await mcp.call('screenshot', { tab });
+    assert.equal(isError, false, text);
+    assert.equal(images.length, 1);
+    assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
+  } finally {
+    await inWorker('replace()');
+  }
+});
+
+test('styles are tried out although they cannot be explained', async () => {
+  const mcp = await client();
+  const inWorker = await workerOf(b.chrome);
+  const tab = await b.open('/other');
+  await inWorker(`(() => { const send = chrome.debugger.sendCommand; globalThis.restore = () => { chrome.debugger.sendCommand = send; };
     chrome.debugger.sendCommand = (...args) => args[1] === 'CSS.enable' ? Promise.reject(new Error('Not now')) : Reflect.apply(send, chrome.debugger, args); })()`);
-    const left =
-      "return await page.evaluate(() => document.querySelector('.a').getAttributeNames())";
-    try {
-      const { text, isError } = await mcp.call('run', {
-        tab,
-        code: "return await page.css.preview('.a', { color: 'blue', opacity: 0.5 })",
-      });
-      assert.equal(isError, false, text);
-      assert.match(text, /opacity: 1 → 0\.5/);
-      assert.match(text, /color: did not change, which could not be explained: Not now/);
-      assert.deepEqual(await mcp.run(left, { tab }), ['class']);
-      const inspected = await mcp.call('run', { tab, code: "return await page.inspect('.a')" });
-      assert.match(inspected.text, /Error: Not now/);
-      assert.deepEqual(await mcp.run(left, { tab }), ['class']);
-    } finally {
-      await inWorker('restore()');
-    }
-  });
+  const left = "return await page.evaluate(() => document.querySelector('.a').getAttributeNames())";
+  try {
+    const { text, isError } = await mcp.call('run', {
+      tab,
+      code: "return await page.css.preview('.a', { color: 'blue', opacity: 0.5 })",
+    });
+    assert.equal(isError, false, text);
+    assert.match(text, /opacity: 1 → 0\.5/);
+    assert.match(text, /color: did not change, which could not be explained: Not now/);
+    assert.deepEqual(await mcp.run(left, { tab }), ['class']);
+    const inspected = await mcp.call('run', { tab, code: "return await page.inspect('.a')" });
+    assert.match(inspected.text, /Error: Not now/);
+    assert.deepEqual(await mcp.run(left, { tab }), ['class']);
+  } finally {
+    await inWorker('restore()');
+  }
 });

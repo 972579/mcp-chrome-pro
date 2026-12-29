@@ -10,7 +10,7 @@
  */
 import { RUN_LIMITS, type ToolResult } from '@mcp-chrome-pro/protocol';
 import { untilAborted, within } from './clock';
-import { activate, hold, release } from './debugger';
+import { activate, hold, onUserCancel, release } from './debugger';
 import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
 import { fitOutput } from './output';
@@ -141,6 +141,8 @@ interface ActiveRun extends Run {
   finish: (result: Outcome) => void;
   /** Break the run off, wherever it is, without waiting for its worker. */
   stop: (reason: string) => void;
+  /** Stop the script, but give it a moment to end by itself, so that `state` stays. */
+  halt: (reason: string) => void;
   /** Whether the script has ended. Calls that it did not wait for may still be at work. */
   ended: boolean;
 }
@@ -151,6 +153,13 @@ export type PickTab = (
 ) => Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }>;
 
 const activeRuns = new Map<string, ActiveRun>();
+/** Error of scripts whose tab the user has taken back. */
+const USER_CANCELLED =
+  'The user pressed "Cancel" on Chrome\'s debugging bar, so the script was stopped. Ask them before you go on with this tab.';
+onUserCancel((tabId) => {
+  for (const run of activeRuns.values())
+    if (run.hasTab(tabId) && !run.ended) run.halt(USER_CANCELLED);
+});
 /** Aborted when a session ends, so that its scripts that wait for their turn never start. */
 const sessionEnds = new Map<string, AbortController>();
 let lastRunId = 0;
@@ -528,6 +537,7 @@ async function execute(
       abort.abort(new ToolError(reason));
       finish({ error: reason });
     },
+    halt: (reason) => halt(reason, `${reason} \`state\` was reset.`),
     hasTab: (tabId) => ready.has(tabId),
     claims(isAlone) {
       if (!isAlone) isParallel = true;

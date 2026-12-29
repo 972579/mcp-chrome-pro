@@ -136,16 +136,17 @@ export async function startNetwork(
  *   are marked `pending`, so a missing body is not mistaken for an empty one.
  */
 export async function stopNetwork(
-  { session }: RecordingRun,
+  run: RecordingRun,
   tabId: number,
   options: NetworkResultOptions = {},
 ): Promise<object[]> {
-  const recorder = recorders.get(tabId, session);
+  const recorder = recorders.get(tabId, run.session);
   if (!recorder)
     throw new ToolError(
       'Network recording is not running on this tab. Call page.network.start() first.',
     );
-  await Promise.all(recorder.bodies);
+  // Nobody answers the question for a body once the connection is gone.
+  if (!recorders.isCutOff(tabId, run)) await Promise.all(recorder.bodies);
   recorders.delete(tabId);
   recorder.stop();
   const search = options.search ? new RegExp(options.search, 'i') : undefined;

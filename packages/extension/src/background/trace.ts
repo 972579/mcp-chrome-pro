@@ -114,15 +114,23 @@ async function gzipBase64(text: string): Promise<string> {
  * @returns File path and a text summary.
  */
 export async function stopTrace(
-  { session }: RecordingRun,
+  run: RecordingRun,
   tabId: number,
   options: { path?: string } = {},
 ): Promise<{ path: string; summary: string }> {
-  const recording = recordings.get(tabId, session);
+  const recording = recordings.get(tabId, run.session);
   if (!recording)
     throw new ToolError('No trace is running on this tab. Call page.trace.start() first.');
   if (options.path) await askBridge('checkTarget', { name: options.path });
+  // Chrome delivers a trace only at its end, and never through another connection.
+  const isLost = recordings.isCutOff(tabId, run);
   recordings.delete(tabId);
+  if (isLost) {
+    recording.stopListening();
+    throw new ToolError(
+      'The trace is lost, because the user pressed "Cancel" on Chrome\'s debugging bar. Start another one.',
+    );
+  }
   try {
     await send(tabId, 'Tracing.end');
     await recording.complete;

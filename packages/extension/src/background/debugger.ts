@@ -53,6 +53,25 @@ interface Connection {
 
 const connections = new Map<number, Connection>();
 /**
+ * Tabs whose connection the user has ended with "Cancel" on Chrome's bar. Only a new script or
+ * screenshot may connect to them again; what is left of the old one must not bring the bar back.
+ */
+const cancelled = new Set<number>();
+/** Holders that stand for a new decision to work on a tab. */
+const STARTERS = new Set(['run', 'screenshot']);
+/** Told about tabs whose connection the user has ended. */
+const cancelHandlers = new Set<(tabId: number) => void>();
+
+/**
+ * Hear when the user presses "Cancel" on Chrome's debugging bar. It ends the connections of all
+ * tabs, and each one is reported.
+ * @param handler Receives the tab.
+ */
+export function onUserCancel(handler: (tabId: number) => void): void {
+  cancelHandlers.add(handler);
+}
+
+/**
  * Whether any debugger is attached to a tab.
  * @param tabId Tab to check.
  */
@@ -105,9 +124,13 @@ async function connect(tabId: number): Promise<void> {
  * Hold a debugger connection for a tab. Every call needs a matching `release`.
  * @param tabId Tab to attach to.
  * @param holder Name of the user, e.g. `run` or `network`.
- * @returns Resolves when attached; rejects with DebuggerUnavailableError.
+ * @returns Resolves when attached; rejects with DebuggerUnavailableError, also for the rest of a
+ *   script that the user has ended with "Cancel".
  */
 export async function hold(tabId: number, holder: string): Promise<void> {
+  if (STARTERS.has(holder)) cancelled.delete(tabId);
+  else if (cancelled.has(tabId))
+    throw new DebuggerUnavailableError('The user has ended the debugging of this tab.');
   let connection = connections.get(tabId);
   if (!connection) {
     const created: Connection = {
@@ -345,8 +368,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 });
 
 // The user pressed "Cancel" on the bar, the tab closed, or another client took over.
-chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId !== undefined && !(source as { sessionId?: string }).sessionId) {
-    connections.delete(source.tabId);
-  }
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const { tabId } = source;
+  if (tabId === undefined || (source as { sessionId?: string }).sessionId) return;
+  connections.delete(tabId);
+  if (reason !== 'canceled_by_user') return;
+  cancelled.add(tabId);
+  cancelHandlers.forEach((handler) => handler(tabId));
 });
+chrome.tabs.onRemoved.addListener((tabId) => cancelled.delete(tabId));

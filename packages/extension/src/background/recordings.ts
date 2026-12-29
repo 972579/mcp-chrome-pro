@@ -3,6 +3,7 @@
  * belongs to the MCP session that started it. Only that session gets its content, and it ends with
  * the session, so nothing is recorded for a client that is gone or handed to another one.
  */
+import { onUserCancel } from './debugger';
 import { ToolError } from './errors';
 import { whoUses } from './tab-use';
 
@@ -12,12 +13,18 @@ export interface RecordingRun {
   session: string;
   /** Aborted when the client disconnects, so that nothing starts after that. */
   signal: AbortSignal;
+  /** Lines that the client gets with the result. */
+  notes?: string[];
 }
+
+/** Said with what a recording has until the user ended the connection to its tab. */
+const CUT_OFF =
+  'Note: the recording ended when the user pressed "Cancel" on Chrome\'s debugging bar; what came later is missing.';
 
 /** The recordings of one kind, at most one per tab. */
 export class Recordings<T> {
   private static readonly kinds = new Set<Recordings<any>>();
-  private readonly byTab = new Map<number, { session: string; recording: T }>();
+  private readonly byTab = new Map<number, { session: string; recording: T; isCutOff?: boolean }>();
 
   /**
    * @param discard Stops a recording whose content nobody will ask for. Must not reject; for a
@@ -26,6 +33,22 @@ export class Recordings<T> {
   constructor(private readonly discard: (recording: T, tabId: number) => void | Promise<void>) {
     Recordings.kinds.add(this);
     chrome.tabs.onRemoved.addListener((tabId) => void this.drop(tabId));
+    onUserCancel((tabId) => {
+      const entry = this.byTab.get(tabId);
+      if (entry) entry.isCutOff = true;
+    });
+  }
+
+  /**
+   * Whether the user ended the connection to a tab while it was recorded, so that something is
+   * missing. The client is told so.
+   * @param tabId Recorded tab.
+   * @param run Current run, which gets a note then.
+   */
+  isCutOff(tabId: number, run: RecordingRun): boolean {
+    const isCutOff = !!this.byTab.get(tabId)?.isCutOff;
+    if (isCutOff) run.notes?.push(CUT_OFF);
+    return isCutOff;
   }
 
   /**

@@ -82,16 +82,16 @@ export async function startGif(
  * @returns File path, number of frames and length.
  */
 export async function stopGif(
-  { session }: RecordingRun,
+  run: RecordingRun,
   tabId: number,
   options: { path?: string } = {},
 ): Promise<{ path: string; frames: number; seconds: number }> {
-  const recording = recordings.get(tabId, session);
+  const recording = recordings.get(tabId, run.session);
   if (!recording)
     throw new ToolError('No recording is running on this tab. Call page.gif.start() first.');
   if (options.path) await askBridge('checkTarget', { name: options.path });
   clearInterval(recording.timer);
-  await recording.capturing;
+  if (!recordings.isCutOff(tabId, run)) await recording.capturing;
   recordings.delete(tabId);
   release(tabId, 'gif');
   const end = Date.now();

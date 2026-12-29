@@ -80,6 +80,30 @@ test('scripts on a shared tab run one after another', async () => {
   assert.equal(log.lastIndexOf(log[0]), 9, `interleaved: ${log.join(' ')}`);
 });
 
+test('a page that a script keeps in state waits for its turn as well', async () => {
+  const [one, two] = [await agent(), await agent()];
+  const { tab: own } = await open(one, '/query?own');
+  const { tab } = await open(two, '/query?kept');
+  await one.run(`state.kept = await tabs.use(${tab}); state.field = state.kept.locator('#a')`, {
+    tab: own,
+  });
+  const holding = two.run(
+    "await page.fill('#a', 'two'); await page.waitForTimeout(500); return page.inputValue('#a')",
+    { tab },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  // Both at once must not take the tab twice.
+  const code = "await Promise.all([state.field.fill('one'), state.kept.title()]); return 'done'";
+  assert.equal(await one.run(code, { tab: own }), 'done');
+  assert.equal(await holding, 'two');
+  assert.equal(await two.run("return page.inputValue('#a')", { tab }), 'one');
+  // A page that was closed meanwhile is named as such, without a note about the debugger.
+  await two.call('tabs', { action: 'close', tab });
+  const { text } = await one.call('run', { tab: own, code: 'await state.kept.title()' });
+  assert.match(text, new RegExp(`Error: .*Tab ${tab} is closed`));
+  assert.doesNotMatch(text, /Note/);
+});
+
 test('reading a tab does not wait for the script of another client', async () => {
   const [one, two] = [await agent(), await agent()];
   const { tab } = await open(one, '/read');

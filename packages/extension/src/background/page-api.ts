@@ -98,6 +98,8 @@ export interface Run {
    * and answer dialogs.
    */
   useTab(tabId: number): Promise<void>;
+  /** Whether the script has a tab already. */
+  hasTab(tabId: number): boolean;
 }
 
 type Options = Record<string, any>;
@@ -343,6 +345,9 @@ export const anyTabMethods = new Set([
   'tabs.open',
   'tabs.use',
 ]);
+
+/** Methods that do nothing with the tab they are called on, so that they need not wait for it. */
+export const tablessMethods = new Set(['info', 'tabs.list', 'tabs.open', 'tabs.use']);
 
 /** Methods by name. The first two parameters come from the runner, the rest from the script. */
 export const pageMethods: Record<

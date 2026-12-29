@@ -21,7 +21,14 @@ import { busyMessage, startUse } from './tab-use';
 import { pageInfo, requireTab, type PageInfo } from './tabs';
 import { watchTraffic } from './traffic';
 import { takeTurn } from './turns';
-import { anyTabMethods, mayNavigate, pageMethods, readOnlyMethods, type Run } from './page-api';
+import {
+  anyTabMethods,
+  mayNavigate,
+  pageMethods,
+  readOnlyMethods,
+  tablessMethods,
+  type Run,
+} from './page-api';
 
 const OFFSCREEN_URL = 'offscreen.html';
 /** Time a script gets to finish after its calls were aborted, before its worker is terminated. */
@@ -193,6 +200,11 @@ async function perform(
   run.signal.throwIfAborted();
   const handler = Object.hasOwn(pageMethods, method) ? pageMethods[method] : undefined;
   if (!handler) throw new ToolError(`Unknown method ${method}`);
+  // Scripts can have pages of earlier ones in `state`, and must not use them past the others.
+  if (!run.hasTab(tabId) && !tablessMethods.has(method)) {
+    await requireTab(tabId);
+    await step.wait('its turn on the tab', run.useTab(tabId));
+  }
   // Looked up for every call, because the user may navigate the tab while the script runs.
   if (!anyTabMethods.has(method)) refusePrivateUrl((await requireTab(tabId)).url);
   if (!readOnlyMethods.has(method)) await step.wait('the tab to get ready', activate(tabId));
@@ -345,8 +357,10 @@ async function execute(
   /** Whether the script has ended. Calls that it did not wait for may still be at work. */
   let over = false;
   const deferred: (() => void | Promise<void>)[] = [];
-  /** Tabs with the debugger, or without it when there is none to be had. */
-  const prepared = new Set<number>();
+  /** Tabs being prepared for the script, see `prepare`. */
+  const prepared = new Map<number, Promise<void>>();
+  /** Tabs that are. */
+  const ready = new Set<number>();
   /** Tabs this run has to itself, or waits for. */
   const turns = new Map<number, Promise<boolean>>();
   const endTurns: (() => void)[] = [];
@@ -383,6 +397,37 @@ async function execute(
     const answer = listener && (await events.ask(listener, dialog, crypto.randomUUID()));
     return (answer as DialogDecision) || run.dialogPolicy;
   };
+  /**
+   * Hold the debugger for a tab that is the run's, and answer dialogs there.
+   * @param tabId Tab id.
+   * @returns Resolves when done, or when there is no debugger to be had.
+   */
+  const prepare = async (tabId: number): Promise<void> => {
+    try {
+      await timings.measure('the debugger', hold(tabId, 'run'));
+    } catch (error) {
+      // Reading and DOM-event fallbacks still work without the debugger.
+      if (!(error instanceof DebuggerUnavailableError)) throw error;
+      run.notes.push(`Note: ${error.message} Using simulated input.`);
+      ready.add(tabId);
+      return;
+    }
+    const stop = answerDialogs(
+      tabId,
+      (dialog) => decide(tabId, dialog),
+      (dialog) => {
+        run.dialogs.push(dialog);
+        run.notes.push(`Note: ${dialog.type} dialog "${dialog.message}" was ${dialog.action}ed.`);
+      },
+    );
+    run.defer(() => {
+      stop();
+      release(tabId, 'run');
+    });
+    // Tells a missing element on a loading page from one that will never come.
+    run.defer(await timings.measure('the debugger', watchTraffic(tabId, 'run-traffic')));
+    ready.add(tabId);
+  };
   const run: ActiveRun = {
     runId,
     session,
@@ -407,6 +452,7 @@ async function execute(
       abort.abort(new ToolError(reason));
       finish({ error: reason });
     },
+    hasTab: (tabId) => ready.has(tabId),
     async useTab(tabId) {
       let turn = turns.get(tabId);
       if (!turn) {
@@ -415,31 +461,13 @@ async function execute(
         turn.catch(() => turns.delete(tabId));
       }
       await turn;
-      if (prepared.has(tabId)) return;
-      prepared.add(tabId);
-      try {
-        await timings.measure('the debugger', hold(tabId, 'run'));
-      } catch (error) {
-        prepared.delete(tabId);
-        // Reading and DOM-event fallbacks still work without the debugger.
-        if (!(error instanceof DebuggerUnavailableError)) throw error;
-        run.notes.push(`Note: ${error.message} Using simulated input.`);
-        return;
+      let preparing = prepared.get(tabId);
+      if (!preparing) {
+        preparing = prepare(tabId);
+        prepared.set(tabId, preparing);
+        preparing.catch(() => prepared.delete(tabId));
       }
-      const stop = answerDialogs(
-        tabId,
-        (dialog) => decide(tabId, dialog),
-        (dialog) => {
-          run.dialogs.push(dialog);
-          run.notes.push(`Note: ${dialog.type} dialog "${dialog.message}" was ${dialog.action}ed.`);
-        },
-      );
-      run.defer(() => {
-        stop();
-        release(tabId, 'run');
-      });
-      // Tells a missing element on a loading page from one that will never come.
-      run.defer(await timings.measure('the debugger', watchTraffic(tabId, 'run-traffic')));
+      await preparing;
     },
   };
   /**

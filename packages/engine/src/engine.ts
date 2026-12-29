@@ -943,7 +943,17 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     if (token) element.setAttribute(markAttribute(token), '');
     return { ...layoutOf(element), inactive: inactiveProperties(element) };
   },
-  problems({ selector, strict }) {
+  measure({ selector, most }) {
+    const matches = queryAll(selector);
+    if (!matches.length) throw new NoMatch('no element matches');
+    const visible = matches.filter((element) => injected!.utils.isElementVisible(element));
+    if (!visible.length) throw new NotReady('no matching element is visible');
+    return visible.slice(0, most).map((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { element: nameOf(element), x, y, width, height };
+    });
+  },
+  problems({ selector, closely, strict }) {
     const root = queryOne(selector, strict);
     const { asLocator, isElementVisible } = injected!.utils;
     const page = document.scrollingElement ?? document.documentElement;
@@ -962,6 +972,7 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
         }
       },
       locatorOf: (element) => asLocator('javascript', injected!.generateSelectorSimple(element)),
+      closely,
     });
     return {
       viewport: { width: document.documentElement.clientWidth, height: innerHeight },

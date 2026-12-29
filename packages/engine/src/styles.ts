@@ -36,6 +36,39 @@ function container(style: CSSStyleDeclaration): string {
   return [...parts, `align ${style.alignItems}`, `gap ${style.gap}`].join(', ').slice(0, 300);
 }
 
+/** Most elements around and in an element that are named. */
+const MAX_PARENTS = 4;
+const MAX_CHILDREN = 8;
+
+/** Name an element with its size in whole pixels. */
+function sizedName(element: Element): string {
+  const { width, height } = element.getBoundingClientRect();
+  const { display } = getComputedStyle(element);
+  const kind = /flex|grid/.test(display) ? ` ${display}` : '';
+  return `${nameOf(element)} ${Math.round(width)}×${Math.round(height)}${kind}`;
+}
+
+/**
+ * Name what is around an element and what is directly in it, because most sizes come from there.
+ * @param element Any element.
+ */
+function surroundings(element: Element): { parents: string[]; children: string[] } {
+  const parents: string[] = [];
+  for (
+    let node = layoutParent(element);
+    node && node !== document.documentElement && parents.length < MAX_PARENTS;
+    node = layoutParent(node)
+  )
+    parents.push(sizedName(node));
+  const inside = [...(element.shadowRoot ?? element).children].filter(
+    (child) =>
+      getComputedStyle(child).display !== 'none' && !/^(?:script|style)$/.test(child.localName),
+  );
+  const children = inside.slice(0, MAX_CHILDREN).map(sizedName);
+  if (inside.length > MAX_CHILDREN) children.push(`… ${inside.length - MAX_CHILDREN} more`);
+  return { parents, children };
+}
+
 /**
  * Describe the size of an element and what decides about it.
  * @param element Any element.
@@ -76,6 +109,7 @@ export function layoutOf(element: Element): Omit<LayoutInfo, 'inactive'> {
       padding: sides(style, 'padding-*'),
     },
     layout,
+    ...surroundings(element),
   };
 }
 

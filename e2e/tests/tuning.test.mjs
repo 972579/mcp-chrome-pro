@@ -222,6 +222,23 @@ test('inspect follows variables, and looks at parts and states of elements', asy
   );
 });
 
+test('two elements are compared, also in different tabs', async () => {
+  const run = await start();
+  const same = await run("return await page.css.compare('.row b >> nth=0', '.row b >> nth=1')");
+  assert.deepEqual(same.differences, []);
+  const result =
+    await run(`const other = await tabs.open('${b.site.origin}/compiled', { newTab: true });
+    const result = await page.css.compare('#card', other.locator('.box')); await other.close(); return result`);
+  assert.equal(result.elements, 'div#card.card | p.box');
+  const line = (name) => result.differences.find((text) => text.startsWith(`${name}:`));
+  assert.equal(
+    line('padding'),
+    'padding: 4px | 5px ← .card { padding: var(--gap) } (/app.css:2) | .box { padding: 5px } (/src/card.scss:87)',
+  );
+  assert.equal(line('width').split(' ← ')[1], '.card { width: 300px } (/app.css:2) | not set');
+  assert.match(line('color'), /^color: rgb\(18, 52, 86\) \| rgb\(255, 0, 0\) ← /);
+});
+
 test('several variants are shown in one picture, and none of them stays', async () => {
   const run = await start();
   await run(preview('.card', { color: 'teal' }));

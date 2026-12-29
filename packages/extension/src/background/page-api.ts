@@ -33,7 +33,9 @@ import {
 } from './network';
 import { startGif, stopGif, type GifOptions } from './gif';
 import * as navigation from './navigation';
+import { compareStyles, measure } from './measure';
 import { pickElement } from './picker';
+import { refusePrivateUrl } from './private-pages';
 import { addRoute, fetchRoute, removeRoutes } from './routes';
 import { pretendScale, takeScreenshot, type ScreenshotOptions } from './screenshot';
 import type { ScriptEvents } from './script-events';
@@ -92,7 +94,7 @@ export interface Run {
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
   /** Window sizes that differ from the user's, by tab, see `setViewportSize`. */
-  resized: Map<number, string>;
+  resized: Map<number, ViewportSize>;
   /** Tabs that pretend another colour scheme or medium, see `emulateMedia`. */
   restyled: Set<number>;
   /** Changes of the main document that a polling loop of the script has seen, by tab. */
@@ -189,7 +191,7 @@ export function textToEnter(value: unknown, method: string): string {
 }
 
 /** Window size that a script asks for. */
-interface ViewportSize {
+export interface ViewportSize {
   width: number;
   height: number;
   /** Lay the page out as on a phone, with touch instead of a mouse. */
@@ -233,6 +235,19 @@ async function restoreViewport(tabId: number): Promise<void> {
   const change = () =>
     Promise.all([send(tabId, 'Emulation.clearDeviceMetricsOverride'), emulateTouch(tabId, false)]);
   await resizeWindow(tabId, change).catch(() => undefined);
+}
+
+/** Most window sizes that `layout` looks at. */
+const MAX_WIDTHS = 6;
+/** Windows that are narrower are taken for phones. */
+const PHONE_WIDTH = 600;
+/** Time for a page to arrange itself in a window of another size. */
+const RESIZED_MS = 120;
+
+/** An element as `css.compare` gets it. */
+interface TabElement {
+  tabId: number;
+  selector: string;
 }
 
 /** Start of the note about iframes that `page.frames()` left out. */
@@ -323,6 +338,8 @@ export const readOnlyMethods = new Set([
   'css.undo',
   'css.verify',
   'css.variants',
+  'css.compare',
+  'measure',
   'markdown',
   'snapshot',
   'screenshot',
@@ -651,14 +668,57 @@ export const pageMethods: Record<
     await standStill(ctx);
     return inspect(ctx, selector, options);
   },
-  /** Look for problems in the layout of the page or of a part of it. */
+  /**
+   * Look for problems in the layout of the page or of a part of it, also in windows of several
+   * `widths`. Afterwards the window has the size it had before.
+   */
   async layout(run, tabId, options?: Options) {
     const ctx = context(run, tabId, options);
     await standStill(ctx);
     const selector = options?.selector ?? 'body >> nth=0';
-    const { value } = await runEngine(ctx, 'problems', { selector }, 'layout');
-    const { more, ...report } = value as LayoutReport;
-    return more ? { ...report, moreProblems: more } : report;
+    const look = async () => {
+      const arg = { selector, closely: options?.selector !== undefined };
+      const { value } = await runEngine(ctx, 'problems', arg, 'layout');
+      const { more, ...report } = value as LayoutReport;
+      return more ? { ...report, moreProblems: more } : report;
+    };
+    const widths: number[] = [options?.widths ?? []].flat().map(Number).slice(0, MAX_WIDTHS);
+    if (!widths.length) return look();
+    if (widths.some((width) => !(width >= 100 && width <= 10_000)))
+      throw new ToolError(
+        'layout takes widths between 100 and 10000, for example [390, 768, 1440]',
+      );
+    const before = run.resized.get(tabId);
+    const reports: Record<string, object> = {};
+    try {
+      for (const width of widths) {
+        const height = options?.height ?? 900;
+        const mobile = options?.mobile ?? width < PHONE_WIDTH;
+        await pageMethods.setViewportSize(run, tabId, { width, height, mobile });
+        // Pages that arrange things by script do so a moment after the window has changed.
+        await sleep(RESIZED_MS, run.signal);
+        reports[width] = await look();
+      }
+    } finally {
+      if (!run.signal.aborted) await pageMethods.setViewportSize(run, tabId, before ?? null);
+    }
+    return reports;
+  },
+  /** Measure elements and how they lie to each other. Waits for the debugging bar, see `read`. */
+  async measure(run, tabId, selectors: string[], options?: Options) {
+    const ctx = context(run, tabId, options);
+    await standStill(ctx);
+    return measure(ctx, selectors);
+  },
+  /** Compare the styles of two elements, which may be in different tabs of the script. */
+  async 'css.compare'(run, tabId, a: TabElement, b: TabElement, options?: Options) {
+    const place = async ({ tabId: other, selector }: TabElement) => {
+      if (!run.hasTab(other)) await run.useTab(other);
+      refusePrivateUrl((await requireTab(other)).url);
+      return { ctx: { ...context(run, other, options), step: undefined }, selector };
+    };
+    await standStill(context(run, tabId, options));
+    return compareStyles(await place(a), await place(b));
   },
   async 'visual.mark'(run, tabId, name: string, options?: MarkOptions & Options) {
     const ctx = context(run, tabId, options);
@@ -842,8 +902,7 @@ export const pageMethods: Record<
     }
     const { width, height, scale = 0, mobile = false } = size;
     if (before === undefined) run.defer(() => restoreViewport(tabId));
-    const now = `${width}x${height} ${mobile}`;
-    run.resized.set(tabId, now);
+    run.resized.set(tabId, size);
     pretendScale(tabId, scale);
     const metrics = { width, height, deviceScaleFactor: scale, mobile };
     const change = async () => {
@@ -851,7 +910,9 @@ export const pageMethods: Record<
       await emulateTouch(tabId, mobile);
     };
     // There is nothing to wait for when the page has this size already.
-    await (before === now ? change() : resizeWindow(tabId, change));
+    const isSame =
+      before?.width === width && before.height === height && (before.mobile ?? false) === mobile;
+    await (isSame ? change() : resizeWindow(tabId, change));
   },
 
   // Tabs

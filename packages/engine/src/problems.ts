@@ -1,4 +1,15 @@
 /** Finds what is wrong with the layout of a page, as far as that can be measured. */
+import { misfits, stackingReason, textsOnTexts, unevenRows } from './fit';
+import {
+  childrenOf,
+  isClipped,
+  isInSight,
+  isPinned,
+  nearest,
+  showsOverflow,
+  type Found,
+  type Tools,
+} from './layout-tools';
 import type { LayoutProblem } from './protocol';
 import { layoutParent, nameOf } from './styles';
 
@@ -12,24 +23,6 @@ const CONTROLS =
 /** What is on top of a page on purpose. */
 const LAYERS =
   'dialog,[role=dialog],[role=alertdialog],[aria-modal=true],[role=menu],[role=listbox],[role=tooltip]';
-
-/** What the checks need from the Playwright engine. */
-export interface Tools {
-  isVisible(element: Element): boolean;
-  /** Point in the middle of the visible part of an element. */
-  pointOf(element: Element): { x: number; y: number };
-  /** What is at a point instead of the element, if anything. */
-  coverAt(point: { x: number; y: number }, element: Element): Element | undefined;
-  locatorOf(element: Element): string;
-}
-
-type Found = Omit<LayoutProblem, 'locator' | 'element'> & { element: Element };
-
-/** What is laid out inside of an element: its shadow content first, which has the slots for the rest. */
-const childrenOf = (element: Element) => [
-  ...(element.shadowRoot?.children ?? []),
-  ...element.children,
-];
 
 /**
  * List an element and what is in it, open shadow roots included. Parents come before their children.
@@ -45,50 +38,6 @@ function everything(root: Element): Element[] {
   visit(root);
   return found;
 }
-
-/**
- * Find the nearest of an element and those around it that something is true for.
- * @param element Element to start from.
- * @param test Condition.
- */
-function nearest(element: Element, test: (element: Element) => boolean): Element | undefined {
-  for (let node: Element | null = element; node; node = layoutParent(node))
-    if (test(node)) return node;
-  return undefined;
-}
-
-/** Whether an element or something around it keeps its place while the page scrolls. */
-const isPinned = (element: Element) =>
-  !!nearest(element, (node) => /fixed|sticky/.test(getComputedStyle(node).position));
-
-/**
- * Whether an element is kept out of sight on purpose, by a clip that leaves nothing of it. Pages do
- * this with texts that only screen readers should read.
- */
-const isClipped = (element: Element) =>
-  !!nearest(element, (node) => {
-    const { clip, clipPath, position } = getComputedStyle(node);
-    return clipPath !== 'none' || (clip !== 'auto' && /absolute|fixed/.test(position));
-  });
-
-/** Whether a point is inside of everything around an element that hides or scrolls what sticks out. */
-function isInSight(point: { x: number; y: number }, element: Element): boolean {
-  for (
-    let node = layoutParent(element);
-    node && node !== document.body;
-    node = layoutParent(node)
-  ) {
-    const style = getComputedStyle(node);
-    if (showsOverflow(style, 'x') && showsOverflow(style, 'y')) continue;
-    const { left, right, top, bottom } = node.getBoundingClientRect();
-    if (point.x < left || point.x > right || point.y < top || point.y > bottom) return false;
-  }
-  return true;
-}
-
-/** Whether what sticks out of an element can be seen on this axis. */
-const showsOverflow = (style: CSSStyleDeclaration, axis: 'x' | 'y') =>
-  (axis === 'x' ? style.overflowX : style.overflowY) === 'visible';
 
 /**
  * Find what makes the page wider than the window.
@@ -236,7 +185,11 @@ function covered(elements: Element[], tools: Tools): Found[] {
     const upper = point.y < innerHeight / 2;
     const canMove = upper ? scrollY > 0 : scrollY + innerHeight < root.scrollHeight - 1;
     if (isPinned(cover) && !isPinned(element) && canMove) continue;
-    found.push({ problem: 'covered', element, detail: `${nameOf(cover)} is on top of it` });
+    found.push({
+      problem: 'covered',
+      element,
+      detail: `${nameOf(cover)} is on top of it${stackingReason(element, cover)}`,
+    });
   }
   return found;
 }
@@ -277,7 +230,10 @@ export function findProblems(
     ...overflow(elements),
     ...covered(elements, tools),
     ...cutTexts(elements, tools),
+    ...misfits(elements, tools),
+    ...textsOnTexts(elements, tools),
     ...distorted(elements, tools),
+    ...(tools.closely ? unevenRows(elements, tools) : []),
   ];
   const problems = found.slice(0, MAX_PROBLEMS).map(({ element, ...rest }) => ({
     ...rest,

@@ -748,6 +748,16 @@ class Page {
           ? this._call('css.reset', undefined, id)
           : this._call('css.reset', id, options),
       undo: () => this._call('css.undo'),
+      /** Takes selectors, or locators of any page. */
+      compare: (a: string | Locator, b: string | Locator, options?: Options) => {
+        const [one, two] = [a, b].map((element) => {
+          const locator = typeof element === 'string' ? this.locator(element) : element;
+          if (!(locator instanceof Locator))
+            throw new Error('css.compare needs two selectors or locators');
+          return { tabId: locator._page._id, selector: locator._selector };
+        });
+        return this._call('css.compare', one, two, options);
+      },
       /** `variants(selector, {name: styles})` or `variants({name: css})`; shows all in one picture. */
       variants: (first: string | Options, second?: Options, third?: Options) => {
         if (typeof first !== 'string') return this._call('css.variants', first, second);
@@ -1218,6 +1228,15 @@ class Page {
   }
   inspect(selector: string, options?: Options) {
     return this.locator(selector).inspect(options);
+  }
+  /** Say how large elements are and how they lie to each other; takes selectors and locators. */
+  measure(...elements: (string | Locator)[]) {
+    const selectors = elements.flat().map((element) => {
+      const locator = typeof element === 'string' ? this.locator(element) : element;
+      if (locator._page._id !== this._id) throw new Error('measure takes elements of one page');
+      return locator._selector;
+    });
+    return this._call('measure', selectors);
   }
   /** Look for what is wrong with the layout: overflow, covered controls, cut texts, distorted images. */
   layout(options?: Options) {

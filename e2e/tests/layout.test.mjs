@@ -13,7 +13,10 @@ const bad = [
 ];
 /** The same for a page on which everything looks similar to a problem, and is meant to be like this. */
 const good = [
-  `.bar{position:sticky;top:0;height:60px;background:#eee;z-index:2}.dots{width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;width:90px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap}.sr2{position:absolute;clip:rect(0 0 0 0);overflow:hidden;width:30px;height:10px}.scroll{width:200px;overflow:auto}.wide{width:3000px}.slides{width:200px;overflow:hidden;display:flex}.slides>div{flex:0 0 200px}.head{width:200px;overflow:hidden}.off{position:absolute;left:-9999px}.switch{position:relative;display:inline-block;width:40px;height:20px}.switch input{opacity:0}.switch span{position:absolute;inset:0;background:#8cf}dialog{position:fixed}`,
+  `.bar{position:sticky;top:0;height:60px;background:#eee;z-index:2}.dots{width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;width:90px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap}.sr2{position:absolute;clip:rect(0 0 0 0);overflow:hidden;width:30px;height:10px}.scroll{width:200px;overflow:auto}.wide{width:3000px}.slides{width:200px;overflow:hidden;display:flex}.slides>div{flex:0 0 200px}.head{width:200px;overflow:hidden}.off{position:absolute;left:-9999px}.switch{position:relative;display:inline-block;width:40px;height:20px}.switch input{opacity:0}.switch span{position:absolute;inset:0;background:#8cf}dialog{position:fixed}
+  .pull{width:100px;height:20px}.pull div{margin-right:-10px;height:20px}.menu{position:relative;height:20px}.menu ul{position:absolute;top:0;margin:0;padding:0;background:#fff}.cards{display:flex;width:200px}.cards div{flex:1 1 150px;min-width:0}
+  .stack{display:grid}.stack>*{grid-area:1/1}.stack>:first-child{opacity:0}.float div{float:left;width:50px;height:30px}.badge{position:relative;width:60px;height:20px}.badge i{position:absolute;top:-8px;right:-8px}
+  .long{width:120px}.tight{line-height:1;height:14px}.moved{width:80px;height:20px}.moved p{transform:translateX(30px);margin:0;width:80px}`,
   `<div class=bar>Bar</div><div style="height:30px"></div><button>Under the bar after scrolling</button>
     <div class=dots>A text that is much too long</div><div class=clamp>One two three four five six seven eight nine ten eleven</div>
     <span class=sr>Only for screen readers</span><a href="#" class=sr2>Skip to the content</a><a href="#" class=off>Off screen</a>
@@ -21,13 +24,36 @@ const good = [
     <div class=slides><div>First slide</div><div>Second slide <button>Next</button></div></div>
     <div class=head><table class=wide><tr><th style="width:150px">Name of the first column</th><th>Second</th></tr></table></div>
     <label class=switch><input type=checkbox><span></span></label>
+    <div class=pull><div></div></div><div class=menu>Text below the menu<ul><li>Menu entry</li></ul></div><div class=cards><div>One</div><div>Two</div></div>
+    <div class=stack><p>Slide one</p><p>Slide two</p></div><div class=float><div></div><div></div></div><br><div class=badge>Inbox<i>3</i></div>
+    <input class=long value="https://example.com/a/very/long/address/that/never/fits/into/a/field"><div class=tight>Tight <b>line</b></div><div class=moved><p>Moved</p></div>
     <div style="height:2000px"></div>`,
 ];
 /** A page whose content is all in a component. Texts and controls can be put into it from outside. */
 const inComponent = ([css, body], outside = '') =>
   `<!doctype html><title>Component</title><style>body{margin:0}</style><x-app>${outside}</x-app><template><style>${css}</style>${body}</template>
   <script>document.querySelector('x-app').attachShadow({ mode: 'open' }).append(document.querySelector('template').content)</script>`;
+/** Things that do not fit, one of each kind. */
+const misfits = `<!doctype html><title>Misfits</title><style>body{margin:0;font:14px/20px sans-serif}.box{width:200px;height:40px;background:#eee}
+  .tall{height:90px;background:#fcc}.name{width:60px;background:#cfc}.row{display:flex;width:300px}.row>*{height:20px}.icon{width:120px;background:#ccf}.text{flex:1 0 220px}
+  .date{width:150px;box-sizing:border-box}.over{position:relative;height:40px}.over span{position:absolute;top:5px;left:5px}
+  .trap{position:relative;z-index:1}.trap button{position:relative;z-index:99}.lid{position:relative;z-index:2;margin-top:-20px;height:30px;background:#ffc;width:100px}</style>
+  <div class=box><div class=tall>Tall</div></div><p style="margin:60px 0 0"></p><div class=name>Unbreakablelongname</div>
+  <div class=row><div class=icon>Icon</div><div class=text>Text</div></div>
+  <input class=date readonly value="2027-11-01 to 2027-12-31 "><div class=over><span>First text here</span><span>Second one here</span></div>
+  <div class=trap><button>Under</button></div><div class=lid></div>`;
+/** Rows of which one is not in order. */
+const rows = `<!doctype html><title>Rows</title><style>body{margin:0}.row{display:flex;gap:8px;padding:10px}.row>*{width:50px;height:20px;background:#ccc}</style>
+  <div class=row id=even><i></i><i></i><i></i></div><div class=row id=gaps><i></i><i></i><i style="margin-left:4px"></i></div>
+  <div class=row id=slip style="align-items:flex-start"><b style="height:24px"></b><i style="margin-top:3px;height:14px"></i></div>
+  <iframe id=f src="/inner" style="border:2px solid;margin:10px"></iframe>`;
 const b = useBrowser(12444, {
+  '/misfits': misfits,
+  '/rows': rows,
+  '/inner':
+    '<style>body{margin:0}</style><button style="margin:5px;width:40px;height:20px"></button>',
+  '/shrinks':
+    '<!doctype html><meta name=viewport content="width=device-width"><title>Shrinks</title><style>body{margin:0}.wide{width:700px;height:10px}</style><div class=wide></div>',
   '/bad': `<!doctype html><title>Bad</title><style>body{margin:0}${bad[0]}</style>${bad[1]}<img style="width:200px;height:50px"><script>${picture}</script>`,
   '/bad-parts': inComponent(bad),
   '/slotted': inComponent(
@@ -81,7 +107,7 @@ test('layout names what is wrong and where', async () => {
   );
   const details = report.problems.map(({ detail }) => detail);
   assert.match(details[0], /to the right of the \d+px wide page and is 1460px wide; table in it/);
-  assert.equal(details[1], 'div.cover is on top of it');
+  assert.equal(details[1], 'div.cover is on top of it (it comes later in the document)');
   assert.match(details[2], /^\d+px of its width cannot be seen/);
   assert.match(details[3], /of its height cannot be seen, because div\.low is \d+×20px/);
   assert.equal(details[4], 'is 100×100 but shown as 200×50, too wide by 300%');
@@ -90,6 +116,79 @@ test('layout names what is wrong and where', async () => {
     tab: await b.open('/bad'),
   });
   assert.equal(part, 1);
+});
+
+test('layout finds what does not fit, and says why something is on top', async () => {
+  const tab = await b.open('/misfits');
+  const { problems } = await b.mcp.run('return await page.layout()', { tab });
+  const found = Object.fromEntries(problems.map((p) => [`${p.problem} ${p.element}`, p.detail]));
+  assert.match(
+    found['sticks out div.tall'],
+    /^it is 50px at the bottom larger than div\.box around it \(200×40px\)/,
+  );
+  assert.match(found['sticks out div.name'], /^its text is \d+px wider than it \(\d+px in 60px\)$/);
+  assert.match(
+    found['squeezed div.icon'],
+    /^it should be 120px wide and is 80px, because div\.row has no room/,
+  );
+  assert.match(found['cut text input.date'], /^its value needs \d+px and it shows \d+px$/);
+  assert.match(found['overlapping texts span'], /^it is printed on the text of span/);
+  assert.match(
+    found['covered button'],
+    /^div\.lid is on top of it \(its z-index: 99 counts only inside div\.trap, which has z-index: 1 and is below div\.lid: z-index 2 against 1\)$/,
+  );
+  assert.equal(problems.length, 6, JSON.stringify(problems, null, 1));
+});
+
+test('rows are looked at closely where somebody asks for them', async () => {
+  const tab = await b.open('/rows');
+  const run = (code) => b.mcp.run(code, { tab });
+  assert.deepEqual((await run('return await page.layout()')).problems, []);
+  const look = async (selector) =>
+    (await run(`return await page.layout({ selector: '${selector}' })`)).problems.map(
+      ({ problem, detail }) => `${problem}: ${detail}`,
+    );
+  assert.deepEqual(await look('#even'), []);
+  assert.deepEqual(await look('#gaps'), [
+    'uneven gaps: the gaps between its 3 i elements are 8, 12px',
+  ]);
+  assert.match(
+    (await look('#slip'))[0],
+    /^not aligned: .*tops \(3px apart\).*middles \(2px\).*bottoms \(7px\)/,
+  );
+  const gaps = await run("return await page.measure('#gaps > *')");
+  assert.deepEqual(gaps.together, [
+    'a row with gaps of 8, 12px',
+    'all 50px in width',
+    'all 20px in height',
+  ]);
+  assert.deepEqual(gaps.relations, [
+    'i → i: 8px to the right; tops, middles, bottoms in line',
+    'i → i: 12px to the right; tops, middles, bottoms in line',
+  ]);
+  // What is in an iframe is measured from the corner of the page.
+  const inner = await run(
+    "return await page.measure('#f', page.frameLocator('#f').locator('button'))",
+  );
+  assert.match(
+    inner.relations[0],
+    /^iframe#f → button: inside of it, with top 7, right [\d.]+, bottom [\d.]+, left 7 between/,
+  );
+});
+
+test('several window sizes are looked at in one call, and the window is as before', async () => {
+  const tab = await b.open('/shrinks');
+  const code = `const size = () => page.evaluate(() => innerWidth); const before = await size();
+    const report = await page.layout({ widths: [390, 1000] });
+    await page.setViewportSize({ width: 500, height: 400 }); await page.layout({ widths: [600] });
+    return [Object.entries(report).map(([width, { problems }]) => [width, problems.length]), await size(), before]`;
+  const [report, own, before] = await b.mcp.run(code, { tab });
+  assert.deepEqual(report, [
+    ['390', 1],
+    ['1000', 0],
+  ]);
+  assert.equal(own, 500, 'the size that the script has set');
+  assert.equal(await b.mcp.run('return await page.evaluate(() => innerWidth)', { tab }), before);
 });
 
 test('layout looks into components, and at what is put into them', async () => {
@@ -105,7 +204,7 @@ test('layout looks into components, and at what is put into them', async () => {
       ['cut text', 'p'],
     ],
   );
-  assert.equal(inside[1].detail, 'div.cover is on top of it');
+  assert.match(inside[1].detail, /^div\.cover is on top of it/);
   const [text, ...rest] = await look('/slotted');
   assert.deepEqual([text.problem, text.element, rest], ['cut text', 'b', []]);
   assert.match(text.detail, /because div\.box is 80×/);

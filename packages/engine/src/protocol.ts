@@ -105,8 +105,21 @@ export interface LayoutInfo {
   };
   /** Sentences about display, position, and the flex or grid container. */
   layout: string[];
+  /** Names and sizes of the elements around it, the nearest first, and of those directly in it. */
+  parents: string[];
+  children: string[];
   /** Why properties would do nothing here, by name, whether or not somebody sets them. */
   inactive: Record<string, string>;
+}
+
+/** Where something is, in the page it belongs to. */
+export interface MeasuredBox {
+  /** Tag, id and classes. */
+  element: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 /** Elements that a selector may have meant. */
@@ -119,7 +132,16 @@ export interface Suggestions {
 
 /** Something that looks wrong on a page. */
 export interface LayoutProblem {
-  problem: 'overflow' | 'covered' | 'cut text' | 'distorted image';
+  problem:
+    | 'overflow'
+    | 'covered'
+    | 'cut text'
+    | 'distorted image'
+    | 'sticks out'
+    | 'squeezed'
+    | 'overlapping texts'
+    | 'uneven gaps'
+    | 'not aligned';
   /** Tag, id and classes, as in a stylesheet. */
   element: string;
   /** Locator of the element in JavaScript syntax. */
@@ -277,8 +299,13 @@ export interface EngineOps {
   previewCollect: { owner: string; steps: { id: string; css: string }[]; token: string };
   /** Compare the page's own styles with what was tried out, see `VerifyResult`. */
   previewVerify: { owner: string; wanted: WantedStyle[]; token: string };
-  /** Look for problems in the layout, as `LayoutReport`. */
-  problems: { selector: string; strict?: boolean };
+  /**
+   * Look for problems in the layout, as `LayoutReport`. With `closely` it also looks for what is only
+   * a problem where somebody is not content with a part of a page, such as gaps that differ.
+   */
+  problems: { selector: string; closely?: boolean; strict?: boolean };
+  /** Boxes of all visible elements that match, at most `most`, as `MeasuredBox` in the viewport. */
+  measure: { selector: string; most: number };
   /**
    * Bring animations to their end and hide the text cursor, or let them go on, so that two images of
    * the page can be compared.

@@ -3,7 +3,7 @@ import type { ImageContent } from '@mcp-chrome-pro/protocol';
 import type { Expectation, LayoutReport, ReadKind } from '@mcp-chrome-pro/engine';
 import * as actions from './actions';
 import { STANDSTILL } from './actions';
-import { sleep, untilAborted } from './clock';
+import { sleep, untilAborted, within } from './clock';
 import { send, steady } from './debugger';
 import type { DialogPolicy, DialogRecord } from './dialogs';
 import { listFrames, nextChange, runEngine, type OperationContext } from './engine-client';
@@ -212,15 +212,27 @@ const emulateTouch = (tabId: number, enabled: boolean) =>
     send(tabId, 'Emulation.setScrollbarsHidden', { hidden: enabled }),
   ]);
 
-/** Size of the window as the page sees it now. The pixel ratio is not in it: it changes earlier. */
-async function windowSize(tabId: number): Promise<string> {
+/** Longest time for a page to say how large its window is. */
+const WINDOW_SIZE_MS = 500;
+
+/**
+ * Size of the window as the page sees it now. The pixel ratio is not in it: it changes earlier.
+ * @param tabId Target tab.
+ * @returns For example `390x844`; undefined when the page does not say, because it is being loaded
+ *   again or hangs. Never rejects.
+ */
+async function windowSize(tabId: number): Promise<string | undefined> {
   const expression = 'innerWidth + "x" + innerHeight';
-  return (await send(tabId, 'Runtime.evaluate', { expression })).result.value;
+  const asking = send(tabId, 'Runtime.evaluate', { expression }).then(
+    ({ result }) => result.value as string,
+    () => undefined,
+  );
+  return within(asking, WINDOW_SIZE_MS, undefined);
 }
 
 /**
  * Change the size of the window and wait until the page has noticed, which it does a moment after
- * the command has returned.
+ * the command has returned. The size is changed whatever the page is doing.
  * @param tabId Target tab.
  * @param change Changes the size.
  * @returns Resolves after 250ms at the latest, because the size may have been the same before.
@@ -228,6 +240,7 @@ async function windowSize(tabId: number): Promise<string> {
 async function resizeWindow(tabId: number, change: () => Promise<unknown>): Promise<void> {
   const before = await windowSize(tabId);
   await change();
+  if (before === undefined) return;
   for (let i = 0; i < 25 && (await windowSize(tabId)) === before; i += 1) await sleep(10);
 }
 

@@ -8,6 +8,7 @@ import { workerOf } from '../lib/worker.mjs';
 const page = (title, body = '') => `<!doctype html><title>${title}</title>${body}`;
 const b = useBrowser(12451, {
   '/plain': page('Plain', '<h1>Plain</h1><input id=text>'),
+  '/wide': page('Wide'),
   '/dropped': page('Dropped', '<h1>Dropped</h1>'),
   '/replaced': page('Replaced', '<h1>Replaced</h1>'),
   '/hang': page('Hang', '<h1>Hang</h1>'),
@@ -148,5 +149,23 @@ test('a connection that Chrome drops at once is not taken for "Cancel"', async (
     assert.doesNotMatch(text, /Note/);
   } finally {
     await inWorker('reattach()');
+  }
+});
+
+test('the window has its size back although the page is being loaded again', async () => {
+  const mcp = await client();
+  const inWorker = await workerOf(b.chrome);
+  const tab = await b.open('/wide');
+  const width = 'await page.evaluate(() => innerWidth)';
+  const before = await mcp.run(`return ${width}`, { tab });
+  // Nobody can ask a page for its size while it is replaced.
+  await inWorker(`(() => { const send = chrome.debugger.sendCommand; globalThis.answer = () => { chrome.debugger.sendCommand = send; };
+    chrome.debugger.sendCommand = (...args) => args[2]?.expression?.includes('innerWidth + "x"') ? Promise.reject(new Error('Cannot find context with specified id')) : Reflect.apply(send, chrome.debugger, args); })()`);
+  try {
+    const code = `await page.setViewportSize({ width: 390, height: 600 }); return ${width}`;
+    assert.equal(await mcp.run(code, { tab }), 390);
+    assert.equal(await mcp.run(`return ${width}`, { tab }), before);
+  } finally {
+    await inWorker('answer()');
   }
 });

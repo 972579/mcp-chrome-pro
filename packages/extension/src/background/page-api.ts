@@ -81,8 +81,8 @@ export interface Run {
   handedOver: boolean;
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
-  /** Tabs with another window size than the user's, see `setViewportSize`. */
-  resized: Set<number>;
+  /** Window sizes that differ from the user's, by tab, see `setViewportSize`. */
+  resized: Map<number, string>;
   /** Changes of the main document that a polling loop of the script has seen, by tab. */
   seen: Map<number, number>;
   /**
@@ -771,16 +771,23 @@ export const pageMethods: Record<
    * a phone, and how long the debugger stays connected after a script is not certain.
    */
   async setViewportSize(run, tabId, size: ViewportSize | null) {
-    if (!size) return restoreViewport(tabId);
+    const before = run.resized.get(tabId);
+    if (!size) {
+      run.resized.delete(tabId);
+      return before === undefined ? undefined : restoreViewport(tabId);
+    }
     const { width, height, scale = 0, mobile = false } = size;
-    if (!run.resized.has(tabId)) run.defer(() => restoreViewport(tabId));
-    run.resized.add(tabId);
+    if (before === undefined) run.defer(() => restoreViewport(tabId));
+    const now = `${width}x${height} ${mobile}`;
+    run.resized.set(tabId, now);
     pretendScale(tabId, scale);
     const metrics = { width, height, deviceScaleFactor: scale, mobile };
-    await resizeWindow(tabId, async () => {
+    const change = async () => {
       await send(tabId, 'Emulation.setDeviceMetricsOverride', metrics);
       await emulateTouch(tabId, mobile);
-    });
+    };
+    // There is nothing to wait for when the page has this size already.
+    await (before === now ? change() : resizeWindow(tabId, change));
   },
 
   // Tabs

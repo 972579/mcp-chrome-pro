@@ -152,6 +152,17 @@ test('viewport size can be changed and restored', async () => {
   assert.deepEqual(await b.mcp.run(code, { tab: await b.open('/tall') }), [400, true]);
 });
 
+test('a window size that is there already is not waited for', async () => {
+  const code = `const phone = (scale) => page.setViewportSize({ width: 390, height: 700, mobile: true, scale });
+    await phone(1); const started = Date.now();
+    for (const scale of [1, 1, 2]) await phone(scale);
+    const again = Date.now() - started; await page.setViewportSize(null); await page.setViewportSize(null);
+    return [again, Date.now() - started - again, await page.evaluate(() => devicePixelRatio)]`;
+  const [again, back] = await b.mcp.run(code, { tab: await b.open('/tall') });
+  assert.ok(again < 200, `${again} ms to set the size three more times`);
+  assert.ok(back < 350, `${back} ms to go back twice`);
+});
+
 test('large data goes into a file, and long logs do not hide the result', async () => {
   const tab = await b.open('/app');
   const code = `const rows = Array.from({ length: 20000 }, (_, i) => ({ id: i, name: '订单, ' + i }));

@@ -446,7 +446,7 @@ async function execute(
     slept: 0,
     repeats: noteRepeats(session, code),
     seen: new Map(),
-    resized: new Set(),
+    resized: new Map(),
     defer: (cleanup) => void (over ? cleanup() : deferred.push(cleanup)),
     finish,
     stop(reason) {

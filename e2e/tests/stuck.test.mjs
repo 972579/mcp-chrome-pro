@@ -29,9 +29,16 @@ const b = useBrowser(12439, {
 // Requests that never end keep their connections, and Chrome opens only six to one site at a time.
 // With the tabs of earlier tests still there, the next page would wait for a connection for ever.
 afterEach(async () => {
-  const { targetInfos } = await b.chrome.cdp('Target.getTargets');
-  const pages = targetInfos.filter(({ type, url }) => type === 'page' && url.startsWith('http'));
-  await Promise.all(pages.map(({ targetId }) => b.chrome.cdp('Target.closeTarget', { targetId })));
+  const pages = async () => {
+    const { targetInfos } = await b.chrome.cdp('Target.getTargets');
+    return targetInfos.filter(({ type, url }) => type === 'page' && url.startsWith('http'));
+  };
+  const close = ({ targetId }) => b.chrome.cdp('Target.closeTarget', { targetId });
+  await Promise.all((await pages()).map(close));
+  // Chrome answers before the tab is gone, and the next test must not get one that is closing.
+  const isOpen = async () => /http/.test((await b.mcp.call('tabs', { action: 'list' })).text);
+  while ((await pages()).length || (await isOpen()))
+    await new Promise((resolve) => setTimeout(resolve, 20));
 });
 
 /** Open a page without waiting for its iframes. @returns {Promise<number>} Tab id. */

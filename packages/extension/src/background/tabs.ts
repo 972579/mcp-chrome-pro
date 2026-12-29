@@ -285,17 +285,26 @@ export async function openUrl(
   return { tabId: await untilAborted(created, signal), how: 'opened', note };
 }
 
-/** Tab each MCP session worked on last. */
-const sessionTabs = new Map<string, number>();
+/** Tab each MCP session worked on last, and the number of the choice that led to it. */
+const sessionTabs = new Map<string, { tabId: number; choice: number }>();
+let lastChoice = 0;
+
+/**
+ * Begin to choose a tab, which can take as long as a page needs to load.
+ * @returns Number for `rememberTab`. Of several choices the last one that began counts, not the one
+ *   whose page took longest.
+ */
+export const beginChoice = (): number => ++lastChoice;
 
 /**
  * Remember the tab a session works on, and keep other clients from being given it for a while.
  * @param session MCP session id.
  * @param tabId Tab id.
+ * @param choice Number from `beginChoice`; without it the choice is made now.
  */
-export function rememberTab(session: string, tabId: number): void {
-  sessionTabs.set(session, tabId);
+export function rememberTab(session: string, tabId: number, choice = beginChoice()): void {
   noteUse(session, tabId);
+  if (choice > (sessionTabs.get(session)?.choice ?? 0)) sessionTabs.set(session, { tabId, choice });
 }
 
 /**
@@ -313,13 +322,16 @@ export function forgetSession(session: string): void {
  * @param session MCP session id.
  * @param spec Tab id, "active", or part of a URL or title.
  * @param url Address to show; used when no tab is given.
+ * @param options For `openUrl`. After an abort of `signal` the session's tab stays what it was.
  * @returns The tab, with a note for the client when it got another one than it may expect.
  */
 export async function resolveTab(
   session: string,
   spec: TabSpec,
   url?: string,
+  options: { signal?: AbortSignal; avoidRunning?: boolean } = {},
 ): Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }> {
+  const choice = beginChoice();
   let tab: chrome.tabs.Tab & { id: number };
   let note: string | undefined;
   const numeric = typeof spec === 'string' && /^\d+$/.test(spec) ? Number(spec) : spec;
@@ -333,13 +345,14 @@ export async function resolveTab(
     };
     tab = findTab(await chrome.tabs.query({}), numeric, isTaken) as typeof tab;
   } else if (url) {
-    const opened = await openUrl(session, url);
+    const opened = await openUrl(session, url, options);
     tab = await requireTab(opened.tabId);
     note = opened.note;
   } else {
-    const last = sessionTabs.get(session);
+    const last = sessionTabs.get(session)?.tabId;
     tab = last === undefined ? await activeTab() : await requireTab(last);
   }
-  rememberTab(session, tab.id);
+  options.signal?.throwIfAborted();
+  rememberTab(session, tab.id, choice);
   return { tab, note };
 }

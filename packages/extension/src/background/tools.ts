@@ -9,7 +9,7 @@ import { noteSession } from './sessions';
 import { assertSelector, takeSnapshot } from './snapshot';
 import { shortenRepeated } from './snapshot-diff';
 import { Step, Timings } from './steps';
-import { openUrl, rememberTab, requireTab, resolveTab, type TabSpec } from './tabs';
+import { beginChoice, openUrl, rememberTab, requireTab, resolveTab, type TabSpec } from './tabs';
 
 const READ_TIMEOUT_MS = 5000;
 
@@ -46,13 +46,14 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
   async run({ session, signal, timings }, args) {
     if (typeof args.code !== 'string' || !args.code.trim())
       throw new ToolError('code must be a non-empty string');
-    const pick = () => resolveTab(session, args.tab as TabSpec, args.url);
+    const pick = (ended: AbortSignal) =>
+      resolveTab(session, args.tab as TabSpec, args.url, { signal: ended });
     return runScript(session, args.code, pick, runTimeout(args.timeoutMs), signal, timings);
   },
 
   async snapshot({ session, signal, timings }, args) {
     if (args.selector !== undefined) assertSelector(args.selector);
-    const picking = resolveTab(session, args.tab as TabSpec, args.url);
+    const picking = resolveTab(session, args.tab as TabSpec, args.url, { signal });
     const { tab, note } = await timings.measure('the tab', picking);
     refusePrivateUrl(tab.url);
     const step = new Step('snapshot', timings);
@@ -65,7 +66,7 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
   },
 
   async screenshot({ session, signal, timings }, args) {
-    const picking = resolveTab(session, args.tab as TabSpec, args.url);
+    const picking = resolveTab(session, args.tab as TabSpec, args.url, { signal });
     const { tab, note } = await timings.measure('the tab', picking);
     refusePrivateUrl(tab.url);
     if (typeof args.path === 'string') await askBridge('checkTarget', { name: args.path });
@@ -83,7 +84,7 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     return textResult(`${text}\nSaved to ${path}`);
   },
 
-  async tabs({ session }, args) {
+  async tabs({ session, signal }, args) {
     const action = args.action ?? (args.url ? 'open' : 'list');
     if (action === 'list') {
       const tabs = await chrome.tabs.query({});
@@ -95,13 +96,15 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     }
     if (action === 'open') {
       if (typeof args.url !== 'string') throw new ToolError('open needs a url');
-      const { tabId, how, note } = await openUrl(session, args.url, { newTab: args.newTab });
-      rememberTab(session, tabId);
+      const choice = beginChoice();
+      const opening = openUrl(session, args.url, { newTab: args.newTab, signal });
+      const { tabId, how, note } = await opening;
+      rememberTab(session, tabId, choice);
       const text = `${heading(await requireTab(tabId))} (${how})`;
       return textResult(note ? `${text}\n${note}` : text);
     }
     if (args.tab === undefined) throw new ToolError(`${action} needs a tab`);
-    const { tab } = await resolveTab(session, args.tab as TabSpec);
+    const { tab } = await resolveTab(session, args.tab as TabSpec, undefined, { signal });
     if (action === 'close') {
       await chrome.tabs.remove(tab.id);
       return textResult(`Closed ${heading(tab)}`);

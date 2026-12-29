@@ -145,8 +145,10 @@ interface ActiveRun extends Run {
   ended: boolean;
 }
 
-/** Finds the tab a script starts on, when it is its turn. */
-export type PickTab = () => Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }>;
+/** Finds the tab a script starts on, when it is its turn. The signal ends the search. */
+export type PickTab = (
+  signal: AbortSignal,
+) => Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }>;
 
 const activeRuns = new Map<string, ActiveRun>();
 /** Aborted when a session ends, so that its scripts that wait for their turn never start. */
@@ -584,7 +586,10 @@ async function execute(
   givenUp.addEventListener('abort', onCancel, { once: true });
   try {
     // A slow page must not keep a cancelled call, and with it the session's next one, waiting.
-    const { tab: picked, note } = await timings.measure('the tab', Promise.race([pick(), aborted]));
+    const { tab: picked, note } = await timings.measure(
+      'the tab',
+      Promise.race([pick(abort.signal), aborted]),
+    );
     if (note) run.notes.push(note);
     await run.useTab(picked.id);
     // The script that was there before may have navigated or closed the tab.

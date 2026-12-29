@@ -40,6 +40,7 @@ import type { ScriptEvents } from './script-events';
 import { waiting, type Step } from './steps';
 import { limitText, takeSnapshot, type SnapshotOptions } from './snapshot';
 import {
+  beginChoice,
   openUrl,
   pageInfo,
   parseUrl,
@@ -803,6 +804,7 @@ export const pageMethods: Record<
     (await chrome.tabs.query({})).map((tab) => ({ ...pageInfo(tab), active: tab.active })),
   async 'tabs.open'(run, _tabId, url: string, options?: Options, isAlone = true) {
     const claims = run.claims(isAlone);
+    const choice = beginChoice();
     const { tabId, note } = await openUrl(run.session, url, {
       newTab: options?.newTab,
       timeoutMs: options?.timeout,
@@ -812,7 +814,7 @@ export const pageMethods: Record<
     if (note) run.notes.push(note);
     await run.useTab(tabId);
     claims.add(tabId);
-    rememberTab(run.session, tabId);
+    rememberTab(run.session, tabId, choice);
     return pageInfo(await requireTab(tabId));
   },
   async 'tabs.use'(run, _tabId, spec: TabSpec) {

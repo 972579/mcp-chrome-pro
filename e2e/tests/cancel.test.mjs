@@ -15,6 +15,8 @@ const b = useBrowser(12431, {
     (hits[url.searchParams.get('k')] ??= []).push(Date.now());
     response.end('ok');
   },
+  '/slow': (url, _request, response) =>
+    setTimeout(() => response.end(`<title>Slow ${url.search}</title>`), 700),
   '/hangs': (_url, _request, response) => void setTimeout(() => response.end('late'), 8000),
 });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -136,6 +138,41 @@ test('a call that waits for a slow page does not hold up the next one', async ()
   const started = Date.now();
   assert.equal(await client.run('return 2', { tab }), 2);
   assert.ok(Date.now() - started < 3000);
+});
+
+test('a page that loads after its call was cancelled does not become the current tab', async () => {
+  const url = `${b.site.origin}/slow`;
+  await Promise.all(
+    Object.entries({
+      run: { url: `${url}?run`, code: 'return 1' },
+      snapshot: { url: `${url}?snapshot` },
+      screenshot: { url: `${url}?screenshot` },
+      tabs: { action: 'open', url: `${url}?tabs`, newTab: true },
+    }).map(async ([name, args]) => {
+      const client = await new McpClient(b.port).connect();
+      const tab = await openFor(client);
+      const call = client.post({
+        id: name,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      await sleep(150);
+      await cancel(client, name);
+      await call;
+      assert.equal(await client.run('return page.id', { tab }), tab);
+      await sleep(1100);
+      const { text } = await client.call('tabs', { action: 'list' });
+      assert.match(text, new RegExp(`Slow \\?${name}`), 'the page has loaded meanwhile');
+      assert.equal(await client.run('return page.id'), tab, name);
+    }),
+  );
+  // Of two tabs that are opened together, the one that was asked for last is the current one.
+  const client = await new McpClient(b.port).connect();
+  const slow = client.call('tabs', { action: 'open', url: `${url}?last`, newTab: true });
+  await sleep(50);
+  const last = await openFor(client);
+  await slow;
+  assert.equal(await client.run('return page.id'), last);
 });
 
 test('the stdio command passes a cancellation on', async () => {

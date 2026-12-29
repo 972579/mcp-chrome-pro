@@ -1,4 +1,5 @@
 /** File uploads, downloads and pages opened by an action. */
+import { markAttribute } from '@mcp-chrome-pro/engine/marks';
 import { RUN_LIMITS } from '@mcp-chrome-pro/protocol';
 import { askBridge } from './bridge-link';
 import { poll } from './clock';
@@ -16,10 +17,11 @@ import { takeTurn } from './turns';
  * @returns Expression evaluating to an array of elements.
  */
 export function markedElements(token: string): string {
+  const mark = markAttribute(token);
   return `(() => {
     const found = [];
     const visit = (root) => {
-      for (const e of root.querySelectorAll('[data-mcp-mark="${token}"]')) { e.removeAttribute('data-mcp-mark'); found.push(e); }
+      for (const e of root.querySelectorAll('[${mark}]')) { e.removeAttribute('${mark}'); found.push(e); }
       for (const e of root.querySelectorAll('*')) {
         if (e.shadowRoot) visit(e.shadowRoot);
         if (e.tagName === 'IFRAME') try { if (e.contentDocument) visit(e.contentDocument); } catch {}

@@ -3,7 +3,8 @@
  * processes of their own, each with its own protocol session below that of the tab.
  */
 import { evaluationResult } from './actions';
-import { untilAborted } from './clock';
+import { markAttribute } from '@mcp-chrome-pro/engine/marks';
+import { untilAborted, within } from './clock';
 import { hold, listen, release, send } from './debugger';
 import { callEngine, type OperationContext } from './engine-client';
 import { messageOf, ToolError } from './errors';
@@ -25,10 +26,52 @@ export interface RemoteElement {
   sessionId?: string;
 }
 
+/** Longest time to wait for others that work with nodes. They may be stuck in a hung page. */
+const NODES_BUSY_MS = 2000;
+/** The last work with nodes of each process, by tab and session. */
+const nodeWork = new Map<string, Promise<unknown>>();
+
+/**
+ * Work with the nodes of a process. Whoever does so one by one, because the numbers of nodes and the
+ * results of searches are lost when somebody else asks for the document or switches the domain off.
+ * @param tabId Tab whose connection the caller holds.
+ * @param sessionId Session of the process; undefined for that of the tab.
+ * @param work Commands of the domain `DOM`, which is on, with the document requested.
+ * @returns The result of `work`.
+ */
+export async function withNodes<T>(
+  tabId: number,
+  sessionId: string | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const key = `${tabId}:${sessionId ?? ''}`;
+  const before = nodeWork.get(key);
+  const dom = (method: string, params: object = {}) =>
+    send(tabId, `DOM.${method}`, params, sessionId);
+  const run = async () => {
+    if (before) await within(before, NODES_BUSY_MS, undefined);
+    await dom('enable');
+    try {
+      await dom('getDocument', { depth: 0 });
+      return await work();
+    } finally {
+      await dom('disable').catch(() => undefined);
+    }
+  };
+  const mine = run();
+  const settled = mine.then(
+    () => undefined,
+    () => undefined,
+  );
+  nodeWork.set(key, settled);
+  void settled.then(() => nodeWork.get(key) === settled && nodeWork.delete(key));
+  return mine;
+}
+
 /**
  * Find the element that carries a mark, in any document of one process.
  * @param tabId Tab whose connection the caller holds.
- * @param token Value of the element's `data-mcp-mark`.
+ * @param token Token of the mark, see `markAttribute`.
  * @param sessionId Session of the process.
  * @returns The element, or undefined when it is not in this process.
  */
@@ -39,25 +82,85 @@ async function findIn(
 ): Promise<RemoteElement | undefined> {
   const dom = (method: string, params: object = {}) =>
     send(tabId, `DOM.${method}`, params, sessionId);
-  await dom('enable');
-  try {
-    // The search refuses to work before the document was requested.
-    await dom('getDocument', { depth: 0 });
+  return withNodes(tabId, sessionId, async () => {
     const { searchId, resultCount } = await dom('performSearch', { query: token });
     if (!resultCount) return undefined;
     const { nodeIds } = await dom('getSearchResults', { searchId, fromIndex: 0, toIndex: 1 });
     const { object } = await dom('resolveNode', { nodeId: nodeIds[0] });
     return object?.objectId ? { objectId: object.objectId, sessionId } : undefined;
-  } finally {
-    await dom('disable').catch(() => undefined);
+  });
+}
+
+/** Connections to the iframes of a tab that are in processes of their own. */
+interface FrameSessions {
+  /** How many work with them. They end with the last one. */
+  users: number;
+  /** Sessions in the order in which Chrome told of them; the list grows while iframes are found. */
+  found: string[];
+  /** The session through which each one was reached; undefined for that of the tab. */
+  parents: Map<string, string | undefined>;
+  /** Called with a session that has ended. */
+  onEnd: Set<(session: string) => void>;
+  /** Resolves when Chrome connects to iframes; rejects when it cannot. */
+  ready: Promise<unknown>;
+  stopListening: () => void;
+}
+
+/** By tab. Several calls share them, because Chrome ends all of a tab's at once. */
+const frameSessions = new Map<number, FrameSessions>();
+
+/** Let Chrome connect to the iframes below a session, or end the connections. */
+const autoAttach = (tabId: number, enabled: boolean, sessionId?: string) =>
+  send(
+    tabId,
+    'Target.setAutoAttach',
+    { autoAttach: enabled, waitForDebuggerOnStart: false, flatten: true },
+    sessionId,
+  );
+
+/**
+ * Get the connections to the iframes of a tab. Every call needs a matching `leaveFrames`.
+ * @param tabId Tab whose connection the caller holds.
+ */
+function useFrames(tabId: number): FrameSessions {
+  let sessions = frameSessions.get(tabId);
+  if (!sessions) {
+    const created: FrameSessions = {
+      users: 0,
+      found: [],
+      parents: new Map(),
+      onEnd: new Set(),
+      stopListening: listen(tabId, (method, params, parent) => {
+        if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
+          created.found.push(params.sessionId);
+          created.parents.set(params.sessionId, parent);
+        } else if (method === 'Target.detachedFromTarget')
+          [...created.onEnd].forEach((tell) => tell(params.sessionId));
+      }),
+      ready: autoAttach(tabId, true),
+    };
+    created.ready.catch(() => undefined);
+    sessions = created;
+    frameSessions.set(tabId, sessions);
   }
+  sessions.users += 1;
+  return sessions;
+}
+
+/** Give the connections back; the last one to do so ends them. */
+async function leaveFrames(tabId: number, sessions: FrameSessions): Promise<void> {
+  sessions.users -= 1;
+  if (sessions.users) return;
+  frameSessions.delete(tabId);
+  sessions.stopListening();
+  await autoAttach(tabId, false).catch(() => undefined);
 }
 
 /**
  * Give the marked element of any frame to a function. Sessions of other processes exist only while
- * the function runs.
+ * such functions run.
  * @param tabId Target tab.
- * @param token Value of the element's `data-mcp-mark`.
+ * @param token Token of the mark, see `markAttribute`.
  * @param use Receives the element.
  * @param signal Abort signal of the current run; ends the waiting for a frame that does not answer.
  * @returns What `use` returns; rejects when no frame has the element, and when the frame goes away
@@ -70,59 +173,50 @@ export async function withMarked<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   await hold(tabId, 'frames');
-  const attached: string[] = [];
-  /** The session through which each session was reached; undefined for that of the tab. */
-  const parents = new Map<string, string | undefined>();
+  let sessions: FrameSessions | undefined;
   /** Session that `use` works in. */
   let current: string | undefined;
   let onLeft!: (error: Error) => void;
   const left = new Promise<never>((_, reject) => (onLeft = reject));
   left.catch(() => undefined);
-  const stopListening = listen(tabId, (method, params, parent) => {
-    if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
-      attached.push(params.sessionId);
-      parents.set(params.sessionId, parent);
-    } else if (method === 'Target.detachedFromTarget') {
-      // Chrome never answers commands of a session that is gone, or is below one that is gone.
-      for (let session = current; session; session = parents.get(session))
-        if (session === params.sessionId) onLeft(new ToolError(FRAME_LEFT));
-    }
-  });
-  const autoAttach = (enabled: boolean, sessionId?: string) =>
-    send(
-      tabId,
-      'Target.setAutoAttach',
-      { autoAttach: enabled, waitForDebuggerOnStart: false, flatten: true },
-      sessionId,
-    );
-  let looked = false;
+  const onEnd = (ended: string) => {
+    // Chrome never answers commands of a session that is gone, or is below one that is gone.
+    for (let session = current; session; session = sessions?.parents.get(session))
+      if (session === ended) onLeft(new ToolError(FRAME_LEFT));
+  };
   const work = async (): Promise<T> => {
     const own = await findIn(tabId, token);
     if (own) return await use(own);
-    looked = true;
+    // Nobody would give them back after an abort.
+    signal?.throwIfAborted();
+    sessions = useFrames(tabId);
+    sessions.onEnd.add(onEnd);
+    const { found, ready } = sessions;
     try {
-      await autoAttach(true);
+      await ready;
     } catch {
       throw new ToolError('Scripts in iframes of other sites need Chrome 125 or later.');
     }
     // The list grows while nested iframes are attached.
     for (let i = 0; ; i += 1) {
-      if (i >= attached.length) await new Promise((resolve) => setTimeout(resolve, ATTACH_MS));
-      if (i >= attached.length) break;
-      const found = await findIn(tabId, token, attached[i]).catch(() => undefined);
-      if (found) {
-        current = attached[i];
-        return await Promise.race([use(found), left]);
+      if (i >= found.length) await new Promise((resolve) => setTimeout(resolve, ATTACH_MS));
+      if (i >= found.length) break;
+      const element = await findIn(tabId, token, found[i]).catch(() => undefined);
+      if (element) {
+        current = found[i];
+        return await Promise.race([use(element), left]);
       }
-      await autoAttach(true, attached[i]).catch(() => undefined);
+      await autoAttach(tabId, true, found[i]).catch(() => undefined);
     }
     throw new ToolError('The iframe was replaced while the script looked at it. Try again.');
   };
   try {
     return await untilAborted(work(), signal);
   } finally {
-    stopListening();
-    if (looked) await autoAttach(false).catch(() => undefined);
+    if (sessions) {
+      sessions.onEnd.delete(onEnd);
+      await leaveFrames(tabId, sessions);
+    }
     release(tabId, 'frames');
   }
 }
@@ -149,7 +243,7 @@ export async function callInFrame<T>(
     token,
   });
   if (reply.s !== 'ok') throw new ToolError('The iframe is not ready for scripts. Try again.');
-  const functionDeclaration = `function () { this.removeAttribute('data-mcp-mark'); return (${expression}); }`;
+  const functionDeclaration = `function () { this.removeAttribute('${markAttribute(token)}'); return (${expression}); }`;
   const running = withMarked(
     ctx.tabId,
     token,

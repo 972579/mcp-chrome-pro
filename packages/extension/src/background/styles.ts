@@ -1,9 +1,10 @@
 /** Explains why elements look the way they do, and lets scripts try out other styles. */
 import type { LayoutInfo, PreviewResult } from '@mcp-chrome-pro/engine';
+import { markAttribute } from '@mcp-chrome-pro/engine/marks';
 import { decide, type Decision, type Declaration, type MatchedStyles } from './cascade';
 import { listen, send } from './debugger';
 import { callEngine, runEngine, type OperationContext } from './engine-client';
-import { withMarked } from './frame-scripts';
+import { withMarked, withNodes } from './frame-scripts';
 import { waiting } from './steps';
 
 /** Most lines about styles in one result. */
@@ -145,7 +146,7 @@ export function describeDecisions(
 /**
  * Explain the styles of a marked element.
  * @param ctx Tab, timeout and abort signal.
- * @param token Value of the element's `data-mcp-mark`, which is removed.
+ * @param token Token of the mark on the element, which is removed.
  * @param props Properties to explain; without them, all that the page sets on the element.
  * @param tried Selectors of the styles that are being tried out. Only properties that another rule
  *   decides are explained then.
@@ -174,11 +175,8 @@ async function explain(
         if (method === 'CSS.styleSheetAdded' && session === sessionId)
           sheets.set(params.header.styleSheetId, params.header);
       });
-      try {
-        await inPage("function () { this.removeAttribute('data-mcp-mark'); }");
-        await ask('DOM.enable');
+      const explaining = async () => {
         await ask('CSS.enable');
-        await ask('DOM.getDocument', { depth: 0 });
         const { nodeId } = await ask('DOM.requestNode', { objectId });
         const [matched, values, file, origin] = await Promise.all([
           ask<MatchedStyles>('CSS.getMatchedStylesForNode', { nodeId }),
@@ -223,10 +221,14 @@ async function explain(
         const more = lines.length - MAX_LINES;
         if (more > 0) lines.splice(MAX_LINES, more, `… ${more} more; pass props to choose`);
         return { lines, file };
+      };
+      try {
+        await inPage(`function () { this.removeAttribute('${markAttribute(token)}'); }`);
+        return await withNodes(tabId, sessionId, () =>
+          explaining().finally(() => ask('CSS.disable').catch(() => undefined)),
+        );
       } finally {
         stopListening();
-        await ask('CSS.disable').catch(() => undefined);
-        await ask('DOM.disable').catch(() => undefined);
       }
     },
     signal,

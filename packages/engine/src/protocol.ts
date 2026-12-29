@@ -152,7 +152,7 @@ export interface PreviewResult {
   changed: string[];
   /**
    * Declarations that left an element as it was: it had the value already, or another rule is
-   * stronger. `mark` is that element; the worker gets the value of its `data-mcp-mark` instead.
+   * stronger. `mark` is that element; the worker gets the token of a mark on it instead, see marks.ts.
    */
   same: { selector: string; property: string; mark: unknown }[];
   /** Names of declarations that the browser did not understand. */

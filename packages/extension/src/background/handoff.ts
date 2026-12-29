@@ -1,4 +1,5 @@
 /** Hands a tab to the user for a step that only they can do, such as signing in. */
+import { markAttribute } from '@mcp-chrome-pro/engine/marks';
 import { sleep } from './clock';
 import { runEngine, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
@@ -16,7 +17,7 @@ const RELOAD_MS = 200;
  * Runs in the page: show what the user is asked to do, and wait for their answer.
  * @param id Element id of the card.
  * @param message What to do.
- * @param mark Mark of the element to point at, or null.
+ * @param mark Attribute that marks the element to point at, or null.
  * @returns `done` or `closed`, as the user decides. Never settles when the page goes away.
  */
 function askInPage(id: string, message: string, mark: string | null): Promise<'done' | 'closed'> {
@@ -46,8 +47,8 @@ function askInPage(id: string, message: string, mark: string | null): Promise<'d
   find('.close').textContent = chinese ? '取消' : 'Cancel';
   find('.done').textContent = chinese ? '完成' : 'Done';
   document.documentElement.append(host);
-  const target = mark ? document.querySelector(`[data-mcp-mark="${mark}"]`) : null;
-  target?.removeAttribute('data-mcp-mark');
+  const target = mark ? document.querySelector(`[${mark}]`) : null;
+  target?.removeAttribute(mark!);
   target?.scrollIntoView({ block: 'center' });
   const ring = find('.ring');
   const follow = () => {
@@ -94,8 +95,9 @@ export async function handOff(
   const { tabId, signal } = ctx;
   let mark: string | null = null;
   if (selector) {
-    mark = crypto.randomUUID();
-    const { target } = await runEngine(ctx, 'mark', { selector, token: mark }, 'handoff');
+    const token = crypto.randomUUID();
+    mark = markAttribute(token);
+    const { target } = await runEngine(ctx, 'mark', { selector, token }, 'handoff');
     // In an iframe nothing can be pointed at, but the message is still useful.
     if (target.frameId) mark = null;
   }

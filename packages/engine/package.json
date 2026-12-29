@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./locators": "./src/locators.ts",
+    "./marks": "./src/marks.ts",
     "./runs": "./src/runs.ts"
   },
   "scripts": {

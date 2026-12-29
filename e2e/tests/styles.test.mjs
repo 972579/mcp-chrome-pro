@@ -87,10 +87,29 @@ test('inspect names the rule that decides, where it is, and what it overrides', 
   );
   assert.deepEqual(inner, ['padding: 4px ← .card { padding: 4px } (<style> in /inner:2)']);
   assert.equal(
-    await b.mcp.run("return await page.locator('[data-mcp-mark]').count()", { tab }),
-    0,
+    await b.mcp.run(
+      'return await page.evaluate(() => /data-mcp/.test(document.documentElement.outerHTML))',
+      { tab },
+    ),
+    false,
     'marks stay in the page',
   );
+});
+
+test('elements can be inspected at the same time, and keep their attributes', async () => {
+  const tab = await open();
+  const code = `await page.evaluate(() => { b1.setAttribute('data-mcp-mark', 'original'); window.changes = [];
+      new MutationObserver((all) => changes.push(...all.map((change) => change.attributeName))).observe(b1, { attributes: true, attributeFilter: ['data-mcp-mark'] }); });
+    const card = page.frameLocator('#f').locator('.card');
+    const [one, two, inner, text, other] = await Promise.all([
+      page.inspect('#b1', { props: 'color' }), page.inspect('#b1', { props: 'padding' }),
+      card.inspect({ props: 'padding' }), card.evaluate((element) => element.textContent), page.inspect('#q', { props: 'opacity' })]);
+    return [one.styles.length, two.styles[0].slice(0, 17), inner.styles.length, text, other.styles.length,
+      await page.getAttribute('#b1', 'data-mcp-mark'), await page.evaluate(() => [changes, b1.getAttributeNames()])]`;
+  assert.deepEqual(await b.mcp.run(code, { tab }), [
+    ...[1, 'padding: 4px 12px', 1, 'inner', 1, 'original'],
+    [[], ['class', 'id', 'data-mcp-mark']],
+  ]);
 });
 
 test('previews change the page, say what does not work, and can be taken back', async () => {

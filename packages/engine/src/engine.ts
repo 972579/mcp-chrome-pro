@@ -9,6 +9,7 @@
 import { refCounter } from '@injected/ariaSnapshot';
 import { InjectedScript, type ElementState } from '@playwright-injected';
 import { findContent, toMarkdown } from './markdown';
+import { markAttribute } from './marks';
 import { findProblems } from './problems';
 import { skipOutside, skipRepeated, skipUnmatched, type Skip } from './skip';
 import { addPreview, holdStill, layoutOf, listPreviews, nameOf, resetPreviews } from './styles';
@@ -953,12 +954,13 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   },
   preview({ owner, css }) {
     const result = addPreview(owner, css);
+    const marks = new Map<Element, string>();
     const same = result.same.map((entry) => {
       const element = entry.mark as Element;
       // Pages without https have no crypto.randomUUID.
-      const mark =
-        element.getAttribute('data-mcp-mark') ?? `s${Math.random().toString(36).slice(2)}`;
-      element.setAttribute('data-mcp-mark', mark);
+      const mark = marks.get(element) ?? `s${Math.random().toString(36).slice(2)}`;
+      marks.set(element, mark);
+      element.setAttribute(markAttribute(mark), '');
       return { ...entry, mark };
     });
     return { ...result, same };
@@ -1029,11 +1031,11 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     return origin;
   },
   mark({ selector, token, strict }) {
-    queryOne(selector, strict).setAttribute('data-mcp-mark', token);
+    queryOne(selector, strict).setAttribute(markAttribute(token), '');
     return null;
   },
   markAll({ selector, token }) {
-    queryAll(selector).forEach((element) => element.setAttribute('data-mcp-mark', token));
+    queryAll(selector).forEach((element) => element.setAttribute(markAttribute(token), ''));
     return null;
   },
 };

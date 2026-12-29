@@ -880,7 +880,13 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
       coverAt(point, element) {
         const receiver = injected!.retarget(element, 'button-link') ?? element;
         if (injected!.expectHitTarget(point, receiver) === 'done') return undefined;
-        return document.elementFromPoint(point.x, point.y) ?? undefined;
+        let hit = document.elementFromPoint(point.x, point.y);
+        // A document names only the host of what is in a shadow root.
+        for (;;) {
+          const inner = hit?.shadowRoot?.elementFromPoint(point.x, point.y);
+          if (!inner || inner === hit) return hit ?? undefined;
+          hit = inner;
+        }
       },
       locatorOf: (element) => asLocator('javascript', injected!.generateSelectorSimple(element)),
     });

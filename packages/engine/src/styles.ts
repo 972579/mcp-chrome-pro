@@ -13,7 +13,7 @@ export function nameOf(element: Element): string {
 }
 
 /** The parent in the layout: that of the slot for slotted elements, the host for shadow roots. */
-function layoutParent(element: Element): Element | null {
+export function layoutParent(element: Element): Element | null {
   const parent = element.assignedSlot ?? element.parentNode;
   const next = parent instanceof ShadowRoot ? parent.host : (parent as Element | null);
   if (!(next instanceof Element)) return null;

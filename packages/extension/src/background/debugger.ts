@@ -341,11 +341,9 @@ export async function activate(tabId: number): Promise<void> {
   if (!connection) return;
   await connection.ready;
   if (!connection.activated) {
-    connection.activated = chrome.debugger.sendCommand(
-      { tabId },
-      'Emulation.setFocusEmulationEnabled',
-      { enabled: true },
-    );
+    connection.activated = command({ tabId }, 'Emulation.setFocusEmulationEnabled', {
+      enabled: true,
+    });
     if (connection.cold) {
       connection.moving = barSettled(tabId, connection.attachedAt).then(() => {
         connection.moving = undefined;
@@ -355,8 +353,11 @@ export async function activate(tabId: number): Promise<void> {
   await connection.activated;
 }
 
-/** What Chrome says about a command that was under way when its connection ended. */
-const CUT_OFF = /detached while handling/i;
+/**
+ * What Chrome says about a command that was under way when its connection ended, and about one that
+ * was sent right after that, before anybody could know.
+ */
+const CUT_OFF = /detached while handling|debugger is not attached/i;
 /** Time for the event that says why the connection has ended. It comes right after the error. */
 const REASON_MS = 100;
 

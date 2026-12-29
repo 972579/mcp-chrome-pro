@@ -10,6 +10,7 @@ const b = useBrowser(12451, {
   '/plain': page('Plain', '<h1>Plain</h1><input id=text>'),
   '/dialog': page('Dialog', '<h1>Dialog</h1>'),
   '/wide': page('Wide'),
+  '/ended': page('Ended', '<h1>Ended</h1><input id=text>'),
   '/dropped': page('Dropped', '<h1>Dropped</h1>'),
   '/replaced': page('Replaced', '<h1>Replaced</h1>'),
   '/hang': page('Hang', '<h1>Hang</h1>'),
@@ -175,6 +176,25 @@ test('a connection that Chrome drops at once is not taken for "Cancel"', async (
   } finally {
     await inWorker('reattach()');
   }
+});
+
+test('a command that comes right after the end of the connection says so in plain words', async () => {
+  const mcp = await client();
+  const inWorker = await workerOf(b.chrome);
+  const tab = await b.open('/ended');
+  const running = mcp.call('run', {
+    tab,
+    code: "await page.fill('#text', 'a'); await page.waitForTimeout(600); return await page.inspect('h1')",
+  });
+  await wait(400);
+  // Chrome ends the connection first and tells the extension after that.
+  await inWorker(`chrome.debugger.detach({ tabId: ${tab} })`);
+  const { text, isError } = await running;
+  assert.ok(isError, text);
+  assert.match(text, /The connection to the tab ended during this step/);
+  assert.doesNotMatch(text, /is not attached/);
+  await inWorker(`chrome.debugger.onDetach.dispatch({ tabId: ${tab} }, 'canceled_by_user')`);
+  assert.equal(await mcp.run('return 1', { tab }), 1);
 });
 
 test('the window has its size back although the page is being loaded again', async () => {

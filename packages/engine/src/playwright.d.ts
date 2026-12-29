@@ -45,7 +45,15 @@ declare module '@playwright-injected' {
     selectText(node: Node): 'error:notconnected' | 'done';
     selectOptions(node: Node, options: Record<string, unknown>[]): string[] | string;
     dispatchEvent(node: Node, type: string, init?: object): void;
-    ariaSnapshot(node: Node, options: { mode: 'ai' | 'default'; depth?: number }): string;
+    ariaSnapshot(
+      node: Node,
+      options: {
+        mode: 'ai' | 'default';
+        depth?: number;
+        /** Added by our build, see `snapshotSkipPlugin`. */
+        skip?: (node: Node) => string | undefined;
+      },
+    ): string;
     expect(
       element: Element,
       options: Record<string, unknown>,

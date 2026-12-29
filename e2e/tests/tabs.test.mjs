@@ -27,6 +27,34 @@ test('an open page is reused, a missing one is opened in the background', async 
   assert.equal(tabs.find((t) => t.active).id, activeBefore, 'focus must not move');
 });
 
+test('one script works in several tabs at the same time without mixing them up', async () => {
+  const code = `const urls = Array.from({ length: 6 }, (_, i) => '${b.site.origin}/form?p=' + i);
+    return await Promise.all(urls.map(async (url, i) => {
+      const tab = await tabs.open(url, { newTab: true });
+      try {
+        for (let n = 0; n < 8; n++) {
+          if (n % 2) await tab.fill('#i' + n, 'tab' + i);
+          else { await tab.click('#i' + n); await tab.keyboard.type('tab' + i); }
+        }
+        await tab.click('#go');
+        return await tab.locator('#ok').innerText();
+      } finally { await tab.close(); }
+    }))`;
+  const tab = await b.open('/form');
+  assert.deepEqual(
+    await b.mcp.run(code, { tab }),
+    Array.from({ length: 6 }, (_, i) => `${Array(8).fill(`tab${i}`).join('|')}|a|false`),
+  );
+});
+
+test('the help shows how to read all pages of a list', async () => {
+  const text = await b.mcp.run("return page.help('patterns')", { tab: await b.open('/list') });
+  const code = /^All pages of a list: (.*)$/m.exec(text)[1];
+  const rows = await b.mcp.run(code, { tab: await b.open('/list') });
+  assert.equal(rows.length, 200);
+  assert.match(rows.at(-1), /^row 199/);
+});
+
 test('tabs are not put into a group', async () => {
   const id = await b.open('/form');
   await b.mcp.run("await page.fill('#i0', 'x')", { tab: id });

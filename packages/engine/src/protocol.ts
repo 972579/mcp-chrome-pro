@@ -135,7 +135,12 @@ export interface EngineOps {
   content: { selector: string; links?: boolean };
   /** Take a snapshot and return where the controls in the viewport are. */
   labels: Record<string, never>;
-  snapshot: { selector?: string; depth?: number };
+  /**
+   * Accessibility tree as text. Of long lists it has only the first items and `skippedText`. With
+   * `search`, a regular expression, all lines that match are in it instead; `exact` looks at every
+   * element for that, also at texts that only a stylesheet adds.
+   */
+  snapshot: { selector?: string; depth?: number; search?: string; exact?: boolean };
   /** Locators of visible elements that resemble what a selector was looking for. */
   suggest: { selector: string };
   /** Describe the element at a viewport point as a reusable selector. */

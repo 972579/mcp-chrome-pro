@@ -8,6 +8,7 @@
  */
 import { InjectedScript, type ElementState } from '@playwright-injected';
 import { findContent, toMarkdown } from './markdown';
+import { skipOutside, skipRepeated, skipUnmatched } from './skip';
 import type {
   ActionState,
   EngineOp,
@@ -592,7 +593,8 @@ const CONTROL_ROLES = new Set(
  */
 function labels(): FrameLabels {
   const { getAriaRole, getElementAccessibleNameText } = injected!.utils;
-  const text = injected!.ariaSnapshot(document.body ?? document.documentElement, { mode: 'ai' });
+  const root = document.body ?? document.documentElement;
+  const text = injected!.ariaSnapshot(root, { mode: 'ai', skip: skipOutside() });
   const result: FrameLabels = { boxes: [], frames: [] };
   const labelled = new Set<Element>();
   for (const line of text.split('\n')) {
@@ -742,9 +744,10 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     return toMarkdown(findContent(), { links });
   },
   labels,
-  snapshot({ selector, depth }) {
+  snapshot({ selector, depth, search, exact }) {
     const root = selector ? queryOne(selector) : (document.body ?? document.documentElement);
-    return injected!.ariaSnapshot(root, { mode: 'ai', depth });
+    const skip = search === undefined ? skipRepeated() : skipUnmatched(search, exact);
+    return injected!.ariaSnapshot(root, { mode: 'ai', depth, skip });
   },
   suggest({ selector }) {
     return suggest(selector);

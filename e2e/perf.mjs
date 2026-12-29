@@ -45,6 +45,10 @@ const site = await startSite({
     const frames = times(10, (i) => `<iframe src="${i % 2 ? other : ''}/dead?${i}"></iframe>`);
     response.end(page('Dead frames', `<button>Here</button>${frames.join('')}`));
   },
+  '/large': page(
+    'Large',
+    `<table>${times(3000, (r) => `<tr>${times(10, (c) => `<td><div>r${r}c${c}</div></td>`).join('')}</tr>`).join('')}</table>`,
+  ),
   '/dead': (_url, _request, response) => response.flushHeaders(),
   '/read': (url, _request, response) =>
     setTimeout(() => response.end(page(`Read ${url.search}`, '<h1>Text</h1>')), 200),
@@ -171,6 +175,18 @@ const scenarios = {
       result[when] = { ms: Number(ms.toFixed(1)), executeScript: counts.executeScript };
     }
     return result;
+  },
+  /** A table with 63,000 elements, of which a snapshot shows the first rows or what was searched. */
+  async largePage({ mcp, open }) {
+    const tab = await open('/large');
+    const lists = { snapshot: [], search: [] };
+    for (let i = 0; i < 4; i += 1)
+      for (const [name, search] of [['snapshot'], ['search', 'r2500c7']]) {
+        const [ms, { text }] = await timed(() => mcp.call('snapshot', { tab, full: true, search }));
+        if (!text.includes(search ?? 'r14c9')) throw new Error(text.slice(0, 300));
+        lists[name].push(ms);
+      }
+    return { snapshot: summary(lists.snapshot), search: summary(lists.search) };
   },
   async queries({ mcp, open, count }) {
     const tab = await open('/query');

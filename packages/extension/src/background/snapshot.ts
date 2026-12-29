@@ -1,4 +1,6 @@
 /** Accessibility snapshots across frames, with filtering and size limits. */
+import type { EngineOps } from '@mcp-chrome-pro/engine';
+import { MAX_RUN, RUN_SAMPLE, SKIPPED_TEXT } from '@mcp-chrome-pro/engine/runs';
 import {
   callEngine,
   framesOfRefs,
@@ -27,9 +29,6 @@ interface SnapshotNode {
 
 /** Longest line shown; tables of logs or JSON would otherwise fill the whole result. */
 const MAX_LINE_CHARS = 400;
-/** A run of similar siblings longer than this is shortened to its first items. */
-const MAX_RUN = 40;
-const RUN_SAMPLE = 15;
 
 /**
  * Parse snapshot text into a tree; nesting is two spaces per level.
@@ -78,16 +77,37 @@ function simplify(nodes: SnapshotNode[]): SnapshotNode[] {
 const roleOf = (node: SnapshotNode) => /^- '?"?([\w/]+)/.exec(node.line)?.[1] ?? '';
 
 /**
+ * Say that items of a list are not shown.
+ * @param count Number of items.
+ * @param role Their role; empty when it is not known.
+ */
+const moreItems = (count: number, role: string) =>
+  `… ${count} more ${role ? `${role} ` : ''}items; use search to find one`;
+
+/**
  * Shorten long runs of similar siblings, such as thousands of tree items, so that the rest of
- * the page fits into the result. Items that are selected, checked or focused are kept.
+ * the page fits into the result. Items that are selected, checked or focused are kept. The engine
+ * has done the same already where the siblings are elements of one kind; what it left out is
+ * described here.
  * @param nodes Sibling nodes.
  */
 function collapseRuns(nodes: SnapshotNode[]): SnapshotNode[] {
   const result: SnapshotNode[] = [];
   for (let start = 0; start < nodes.length;) {
+    const skipped = SKIPPED_TEXT.exec(nodes[start].line);
+    if (skipped) {
+      const before = result.at(-1);
+      const more = moreItems(Number(skipped[1]), before ? roleOf(before) : '');
+      const alone = /^- text: "?⟦[^⟧]*⟧"?$/.test(nodes[start].line);
+      const line = alone ? `- ${more}` : nodes[start].line.replace(SKIPPED_TEXT, more);
+      result.push({ ...nodes[start], line });
+      start += 1;
+      continue;
+    }
     const role = roleOf(nodes[start]);
     let end = start + 1;
-    while (end < nodes.length && roleOf(nodes[end]) === role) end += 1;
+    while (end < nodes.length && roleOf(nodes[end]) === role && !SKIPPED_TEXT.test(nodes[end].line))
+      end += 1;
     const run = nodes.slice(start, end);
     if (run.length <= MAX_RUN) result.push(...run);
     else {
@@ -95,10 +115,7 @@ function collapseRuns(nodes: SnapshotNode[]): SnapshotNode[] {
       const marked = rest.filter((node) => /\[(selected|checked|active)\b/.test(node.line));
       result.push(...run.slice(0, RUN_SAMPLE), ...marked.slice(0, RUN_SAMPLE));
       const hidden = rest.length - Math.min(marked.length, RUN_SAMPLE);
-      result.push({
-        line: `- … ${hidden} more ${role} items; use search to find one`,
-        children: [],
-      });
+      result.push({ line: `- ${moreItems(hidden, role)}`, children: [] });
     }
     start = end;
   }
@@ -188,12 +205,14 @@ export function limitSnapshot(text: string, maxChars: number): string {
  * @param frame Frame to read and how it is reached.
  * @param text The frame's own snapshot.
  * @param depth Nesting level, to stop runaway pages.
+ * @param options What to look for in the iframes.
  */
 async function expandFrames(
   tabId: number,
   frame: FramePlace,
   text: string,
   depth: number,
+  options: EngineOps['snapshot'],
 ): Promise<string> {
   if (depth >= MAX_FRAME_DEPTH || !/^\s*- iframe\b/m.test(text)) return text;
   const matches = text
@@ -205,9 +224,10 @@ async function expandFrames(
     matches.map(async ({ line, match }) => {
       const child = match && children?.get(match[2]);
       if (!child) return line;
-      const reply = await callEngine(tabId, child.frameId, 'snapshot', {}).catch(() => undefined);
+      const asking = callEngine(tabId, child.frameId, 'snapshot', options);
+      const reply = await asking.catch(() => undefined);
       if (reply?.s !== 'ok' || !reply.v) return line;
-      const nested = await expandFrames(tabId, child, reply.v as string, depth + 1);
+      const nested = await expandFrames(tabId, child, reply.v as string, depth + 1, options);
       const indented = nested
         .split('\n')
         .map((l) => `${match[1]}  ${l}`)
@@ -230,15 +250,18 @@ export async function takeSnapshot(
 ): Promise<{ text: string; complete: boolean }> {
   // The first one is that of the page. Pages built from parts may have more in their shadow DOM.
   const selector = options.selector ?? 'body >> nth=0';
-  const { value, target } = await runEngine<string, 'snapshot'>(
-    ctx,
-    'snapshot',
-    { selector },
-    'snapshot',
-  );
-  const frame = { frameId: target.frameId, path: target.path };
-  let text = await waiting(ctx, 'the iframes to answer', expandFrames(ctx.tabId, frame, value, 0));
-  text = compactSnapshot(text, options.search);
+  const read = async (what: EngineOps['snapshot']): Promise<string> => {
+    const arg = { ...what, selector };
+    const { value, target } = await runEngine<string, 'snapshot'>(ctx, 'snapshot', arg, 'snapshot');
+    const frame = { frameId: target.frameId, path: target.path };
+    const expanding = expandFrames(ctx.tabId, frame, value, 0, what);
+    return compactSnapshot(await waiting(ctx, 'the iframes to answer', expanding), options.search);
+  };
+  const { search } = options;
+  let text = await read({ search });
+  // The engine left out what it was sure not to match. Before saying that there is nothing, look
+  // at everything.
+  if (search && !text) text = await read({ search, exact: true });
   if (options.search && !text)
     return { text: `Nothing on the page matches /${options.search}/i.`, complete: false };
   const limited = limitSnapshot(text, options.maxChars ?? DEFAULT_MAX_CHARS);

@@ -1,5 +1,10 @@
 /** Longer notes on parts of the API, returned by `page.help(name)` so tool definitions stay short. */
 const TOPICS: Record<string, string> = {
+  patterns: `Whole tasks in one run.
+Search, wait for the data, read: await page.getByLabel('Order').fill('42'); const r = await page.waitForResponse('/api/orders', () => page.getByRole('button', {name: 'Search'}).click()); return r.json().rows;
+All pages of a list: const rows = []; for (;;) { rows.push(...await page.locator('tbody tr').allInnerTexts()); const next = page.getByRole('button', {name: 'Next'}); if (!await next.isEnabled()) break; const first = await page.locator('tbody tr').first().textContent(); await next.click(); await expect(page.locator('tbody tr').first()).not.toHaveText(first); } return rows;
+Several pages at the same time: return await Promise.all(urls.map(async (url) => { const tab = await tabs.open(url, {newTab: true}); try { return await tab.locator('h1').innerText(); } finally { await tab.close(); } })); Steps on different tabs run in parallel, about 8 tabs at a time are fine; steps on one tab need await.
+A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .catch(() => null) for one that may be left out. Do not repeat a step that saves or sends something without looking at the page first.`,
   locator:
     'page.locator(sel): CSS (pierces open shadow DOM), xpath=…, text=…, or a snapshot ref such as "e12". More than one match is an error: narrow it, or use .first()/.nth(i). Refs belong to the latest snapshot.',
   click:

@@ -6,6 +6,9 @@ import { useBrowser } from '../lib/setup.mjs';
 
 const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
 const b = useBrowser(12434, {
+  // The second page of a list whose rows are all in the document, with a selected row further down.
+  '/rows': `<title>Rows</title><table>${Array.from({ length: 900 }, (_, i) => `<tr ${i < 300 ? 'hidden' : ''} ${i === 700 ? 'aria-selected=true' : ''}><td>Row ${i}</td><td><button>Edit ${i}</button></td></tr>`).join('')}</table>
+    <div>${Array.from({ length: 60 }, (_, i) => `<div>Item ${i} <button ${i === 55 ? 'aria-labelledby=far' : ''}>b</button></div>`).join('')}</div><b id=far>From elsewhere</b>`,
   '/tall':
     '<title>Tall</title><body style="margin:0"><div style="height:7000px;background:linear-gradient(red,blue)">x</div>',
   '/taller': '<title>Taller</title><body style="margin:0"><div style="height:15000px">x</div>',
@@ -98,6 +101,25 @@ test('a repeated snapshot shows only what changed', async () => {
   assert.match(full, /Item 5"/);
   assert.match((await b.mcp.call('snapshot', { tab, search: 'Item 7' })).text, /Item 7/);
   assert.match(await b.mcp.run('return await page.snapshot()', { tab }), /Item 5"/);
+});
+
+test('long lists are shortened in the page, and a search still finds everything in them', async () => {
+  const tab = await b.open('/rows');
+  const read = async (search) =>
+    (await b.mcp.call('snapshot', { tab, full: true, search })).text.split('\n');
+  const lines = await read();
+  const rows = lines.flatMap((line) => /- cell "?Row (\d+)/.exec(line)?.[1] ?? []).map(Number);
+  assert.deepEqual(rows, [...Array.from({ length: 15 }, (_, i) => 300 + i), 700]);
+  assert.ok(lines.some((line) => line.includes('… 584 more row items; use search to find one')));
+  assert.match((await read('Row 850')).join(), /cell "Row 850" \[ref=/);
+  // The name of this button is the text of an element outside of the list.
+  assert.match((await read('From elsewhere')).join(), /button "From elsewhere"/);
+  assert.match((await read('Row 12')).join(), /Nothing on the page matches/);
+  const [, ref] = /button "Edit 850" \[ref=(\w+)\]/.exec((await read('Edit 850')).join());
+  assert.equal(
+    await b.mcp.run(`return await page.locator('${ref}').textContent()`, { tab }),
+    'Edit 850',
+  );
 });
 
 test('labels name the visible controls, also in iframes, without touching the page', async () => {

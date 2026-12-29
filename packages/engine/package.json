@@ -6,7 +6,8 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./locators": "./src/locators.ts"
+    "./locators": "./src/locators.ts",
+    "./runs": "./src/runs.ts"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

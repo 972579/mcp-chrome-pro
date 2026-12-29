@@ -4,6 +4,7 @@
  */
 import { Recordings } from './recordings';
 import { closeSandbox } from './script-runner';
+import { endPreviews } from './styles';
 import { forgetShown } from './snapshot-diff';
 import { forgetSession } from './tabs';
 
@@ -19,8 +20,8 @@ export function noteSession(session: string): void {
 }
 
 /**
- * Give up everything a session has: its script and those that wait, `state`, recordings, and its
- * tabs, which stay open and are free for other clients at once.
+ * Give up everything a session has: its script and those that wait, `state`, recordings, styles that
+ * it is trying out, and its tabs, which stay open and are free for other clients at once.
  * @param session MCP session id.
  * @returns Resolves when its worker was told to end.
  */
@@ -31,6 +32,7 @@ export async function endSession(session: string): Promise<void> {
   // Stops the session's script first, so it cannot start another recording afterwards.
   const closed = closeSandbox(session);
   Recordings.end(session);
+  endPreviews(session);
   await closed;
 }
 

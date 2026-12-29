@@ -20,6 +20,7 @@ import type { ResponseData } from '../background/traffic';
 import { PAGE_EVENTS } from '../page-events';
 import { urlMatcher, type UrlPattern } from '../url-pattern';
 import { createExpect, type Subject } from './assertions';
+import { styleRule } from './css-text';
 import { fileText } from './file-text';
 import { help } from './help';
 import { LiveResponse, PageRequest, PageResponse, Route } from './network-objects';
@@ -375,6 +376,10 @@ class Locator {
     return this._page.markdown({ ...options, selector: this._selector });
   }
 
+  /** Explain why the element looks the way it does. */
+  inspect(options?: Options) {
+    return this._call('inspect', options);
+  }
   textContent(options?: Options) {
     return this._read<string | null>('textContent', undefined, options);
   }
@@ -633,6 +638,7 @@ class Page {
   readonly network: Record<string, Function>;
   readonly trace: Record<string, Function>;
   readonly gif: Record<string, Function>;
+  readonly css: Record<string, Function>;
 
   constructor(info: PageInfo) {
     this._id = info.id;
@@ -675,6 +681,20 @@ class Page {
       start: (o?: Options) => this._call('trace.start', o),
       stop: (o?: Options) => this._call('trace.stop', o),
       analyze: (path: string, insight?: string) => this._call('trace.analyze', path, insight),
+    };
+    this.css = {
+      /** Takes a selector with styles, or whole CSS; the options come last. */
+      preview: (first: string, second?: Options, third?: Options) => {
+        const isRule = /[{]/.test(first);
+        if (!isRule && !second) throw new Error('css.preview needs a selector and styles, or CSS');
+        const text = isRule ? first : styleRule(first, second!);
+        return this._call('css.preview', text, isRule ? second : third);
+      },
+      reset: (id?: string | Options, options?: Options) =>
+        typeof id === 'object' && id
+          ? this._call('css.reset', undefined, id)
+          : this._call('css.reset', id, options),
+      export: (options?: Options) => this._call('css.export', options),
     };
     this.gif = {
       start: (o?: Options) => this._call('gif.start', o),
@@ -1115,6 +1135,9 @@ class Page {
   }
   isVisible(selector: string) {
     return this.locator(selector).isVisible();
+  }
+  inspect(selector: string, options?: Options) {
+    return this.locator(selector).inspect(options);
   }
   $$eval(selector: string, fn: Function | string, arg?: unknown) {
     return this.locator(selector).evaluateAll(fn, arg);

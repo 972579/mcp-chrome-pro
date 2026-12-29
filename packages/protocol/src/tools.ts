@@ -30,6 +30,7 @@ The code is an async function body. \`return\` a JSON value; console.log is capt
 - Act: click({button,modifiers,position}), dblclick, fill, press, pressSequentially, check, uncheck, selectOption, setInputFiles(path|url), hover, focus, dragTo(locator), scrollIntoViewIfNeeded; page.keyboard, page.mouse
 - Events: page.on/once('request'|'response'|'console'|'pageerror'|'dialog'|'popup', fn), page.waitForEvent(name), page.route(glob, r => r.fulfill({json})|r.continue()|r.abort()); they last until the script ends
 - Read: textContent, innerText, inputValue, getAttribute, count, all, allInnerTexts, isVisible, boundingBox, waitFor({state}); page.evaluate(fn,arg) in the page; page.snapshot({search}), page.markdown() for articles, page.text(sel?), page.content(); page.save('rows.csv', rows) writes large data to a file and returns its path
+- Styles: locator.inspect({props}) says which rule decides and where it is; page.css.preview(selector,{…}), .reset(), .export()
 - Developer: page.console(), page.network.start()/stop({bodies:true}), page.request(url,{method,headers,body}), page.screenshot() (attached to the result), page.onDialog('accept'|'dismiss',text), page.waitForDownload(fn), page.waitForPopup(fn), page.setViewportSize, page.trace.start()/stop(), page.gif.start()/stop()
 - User: page.handoff(message) lets the user sign in, solve a captcha or enter a code in the tab and waits for them (timeoutMs: 300000); page.pickElement(prompt)
 - Tabs: tabs.list(), tabs.open(url), tabs.use(tab) return pages; page.bringToFront(), page.close()

@@ -16,6 +16,9 @@ A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .c
   save: 'const {path} = await page.save("orders.csv", rows) writes data to a new file and returns where it is; use it instead of returning more than some thousand characters. Text stays as it is, .csv takes lists or objects, everything else becomes JSON. UTF-8; for Excel put "\\ufeff" before a text. Files go to ~/.mcp-chrome-pro/files.',
   screenshot:
     'page.screenshot({fullPage, selector, clip:{x,y,width,height}, type:"jpeg|png"}) attaches an image to the result; long pages become up to 4 images. {labels:true} marks the controls in the viewport with their refs, for icons and maps.',
+  inspect:
+    'await page.inspect("#save", {props: ["margin", "color"]}) or locator.inspect() tells why an element looks as it does: size, flex or grid context, and for each property the rule that decides, its file and line, and the rules it overrides. Without props: all that the page sets. `file` is the component in development builds of Vue and React up to 18.',
+  css: 'await page.css.preview(".card", {marginTop: 8, color: "teal"}) or page.css.preview("css text") tries styles out without touching the page\'s own; also where addStyleTag is blocked. It returns an id, what changed, and withoutEffect: declarations that a stronger rule overrides, so they would not work in the source either. Then page.screenshot(). page.css.reset(id) ends one, reset() all, export() returns the CSS. Previews last until reset, a reload, or the end of the session. Last argument {frame: "iframe#x"} for an iframe.',
   console:
     'page.console({level:"error|warning|log", search, limit, clear}) returns console messages and uncaught errors, including those logged before the call.',
   network:
@@ -69,6 +72,7 @@ export function help(name?: string): string {
     off: 'on',
     waitForEvent: 'on',
     frame: 'frames',
+    preview: 'css',
   };
   return (
     TOPICS[topic] ??

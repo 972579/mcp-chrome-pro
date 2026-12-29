@@ -38,7 +38,16 @@ describe('nameCall', () => {
     expect(selectorFirst.sort()).toEqual(
       [
         ...['click', 'dispatchEvent', 'drag', 'evaluateInFrame', 'evaluateOn', 'fill', 'focus'],
-        ...['hover', 'press', 'read', 'scroll', 'selectOption', 'selectText', 'setChecked'],
+        ...[
+          'hover',
+          'inspect',
+          'press',
+          'read',
+          'scroll',
+          'selectOption',
+          'selectText',
+          'setChecked',
+        ],
         ...['setInputFiles', 'type', 'waitFor'],
       ].sort(),
     );

@@ -50,6 +50,7 @@ import {
   type TabSpec,
 } from './tabs';
 import { redactHeaders } from './redact';
+import { exportPreviews, inspect, previewStyles, resetPreview } from './styles';
 import { analyzeTrace, startTrace, stopTrace } from './trace';
 import { expectResponses, forgetResponses, nextResponse, waitForNetworkIdle } from './traffic';
 import { globToRegex, type UrlPattern } from '../url-pattern';
@@ -240,6 +241,10 @@ export const readOnlyMethods = new Set([
   'evaluateOn',
   'evaluateInFrame',
   'frames',
+  'inspect',
+  'css.preview',
+  'css.reset',
+  'css.export',
   'markdown',
   'snapshot',
   'screenshot',
@@ -558,6 +563,18 @@ export const pageMethods: Record<
     const argument = arg === undefined ? '' : JSON.stringify(arg);
     return evaluateInFrame(ctx, target.frameId, `(${source})(${argument})`);
   },
+  /** Explain size, layout and styles of an element. Waits for the debugging bar, see `read`. */
+  async inspect(run, tabId, selector: string, options?: Options) {
+    const ctx = context(run, tabId, options);
+    await standStill(ctx);
+    return inspect(ctx, selector, options);
+  },
+  'css.preview': (run, tabId, css: string, options?: Options) =>
+    previewStyles(context(run, tabId, options), run.session, css, options?.frame),
+  'css.reset': (run, tabId, id?: string, options?: Options) =>
+    resetPreview(context(run, tabId, options), run.session, id, options?.frame),
+  'css.export': (run, tabId, options?: Options) =>
+    exportPreviews(context(run, tabId, options), run.session, options?.frame),
   snapshot: async (run, tabId, options?: SnapshotOptions & Options) =>
     (await takeSnapshot(context(run, tabId, options), options)).text,
   /** Main content of the page, or one element, as Markdown. */

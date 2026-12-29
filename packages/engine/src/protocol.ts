@@ -87,6 +87,40 @@ export interface FrameLabels {
   frames: { ref: string; x: number; y: number; width: number; height: number }[];
 }
 
+/** Size of an element and what decides about it. */
+export interface LayoutInfo {
+  /** Tag, id and classes. */
+  element: string;
+  /** Position in the viewport of the frame, and the widths of the edges around the content. */
+  box: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    margin: string;
+    border: string;
+    padding: string;
+  };
+  /** Sentences about display, position, and the flex or grid container. */
+  layout: string[];
+}
+
+/** What came of styles that are tried out. */
+export interface PreviewResult {
+  id: string;
+  /** Number of elements that the selectors match. */
+  matched: number;
+  /** One line for each selector and property that has a new value. */
+  changed: string[];
+  /**
+   * Declarations that left an element as it was: it had the value already, or another rule is
+   * stronger. `mark` is that element; the worker gets the value of its `data-mcp-mark` instead.
+   */
+  same: { selector: string; property: string; mark: unknown }[];
+  /** Names of declarations that the browser did not understand. */
+  invalid: string[];
+}
+
 export type ActionState = 'visible' | 'enabled' | 'editable' | 'stable';
 
 /** Arguments of every engine operation, by name. */
@@ -143,6 +177,14 @@ export interface EngineOps {
   snapshot: { selector?: string; depth?: number; search?: string; exact?: boolean };
   /** Locators of visible elements that resemble what a selector was looking for. */
   suggest: { selector: string };
+  /** Size and layout of an element, as `LayoutInfo`. */
+  layout: { selector: string; strict?: boolean };
+  /** Try out CSS, see `PreviewResult`. The selector names the document. */
+  preview: { selector: string; owner: string; css: string };
+  /** End the previews of an owner, or one of them; `v` has their ids. */
+  previewReset: { selector: string; owner: string; id?: string };
+  /** Id and CSS of the previews of an owner. */
+  previewList: { selector: string; owner: string };
   /** Describe the element at a viewport point as a reusable selector. */
   describe: Point;
   /**

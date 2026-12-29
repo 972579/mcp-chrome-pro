@@ -50,6 +50,7 @@ const CHANGING: ReadonlySet<EngineOp> = new Set([
   'domClick',
   'select',
   'dispatchEvent',
+  'preview',
 ]);
 
 /** Why there is no result yet, when a document does not answer. */

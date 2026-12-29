@@ -9,6 +9,7 @@
 import { InjectedScript, type ElementState } from '@playwright-injected';
 import { findContent, toMarkdown } from './markdown';
 import { skipOutside, skipRepeated, skipUnmatched } from './skip';
+import { addPreview, layoutOf, listPreviews, resetPreviews } from './styles';
 import type {
   ActionState,
   EngineOp,
@@ -751,6 +752,27 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   },
   suggest({ selector }) {
     return suggest(selector);
+  },
+  layout({ selector, strict }) {
+    return layoutOf(queryOne(selector, strict));
+  },
+  preview({ owner, css }) {
+    const result = addPreview(owner, css);
+    const same = result.same.map((entry) => {
+      const element = entry.mark as Element;
+      // Pages without https have no crypto.randomUUID.
+      const mark =
+        element.getAttribute('data-mcp-mark') ?? `s${Math.random().toString(36).slice(2)}`;
+      element.setAttribute('data-mcp-mark', mark);
+      return { ...entry, mark };
+    });
+    return { ...result, same };
+  },
+  previewReset({ owner, id }) {
+    return resetPreviews(owner, id);
+  },
+  previewList({ owner }) {
+    return listPreviews(owner);
   },
   describe({ x, y }) {
     const element = document.elementFromPoint(x, y);

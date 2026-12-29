@@ -29,6 +29,7 @@ const SELECTOR_FIRST = new Set([
   'evaluateOn',
   'evaluateInFrame',
   'setInputFiles',
+  'inspect',
 ]);
 
 /** Names that scripts know, where the method behind them is called something else. */

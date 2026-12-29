@@ -8,6 +8,7 @@ import { workerOf } from '../lib/worker.mjs';
 const page = (title, body = '') => `<!doctype html><title>${title}</title>${body}`;
 const b = useBrowser(12451, {
   '/plain': page('Plain', '<h1>Plain</h1><input id=text>'),
+  '/dropped': page('Dropped', '<h1>Dropped</h1>'),
   '/replaced': page('Replaced', '<h1>Replaced</h1>'),
   '/hang': page('Hang', '<h1>Hang</h1>'),
   '/other': page('Other', '<style>.a{color:red!important}</style><p class=a>Text</p>'),
@@ -130,5 +131,22 @@ test('styles are tried out although they cannot be explained', async () => {
     assert.deepEqual(await mcp.run(left, { tab }), ['class']);
   } finally {
     await inWorker('restore()');
+  }
+});
+
+test('a connection that Chrome drops at once is not taken for "Cancel"', async () => {
+  const mcp = await client();
+  const inWorker = await workerOf(b.chrome);
+  const tab = await b.open('/dropped');
+  // Chrome does this while the debugging bar of another extension with the same name is up.
+  await inWorker(`(() => { const attach = chrome.debugger.attach; let left = 1; globalThis.reattach = () => { chrome.debugger.attach = attach; };
+    chrome.debugger.attach = async (...args) => { await Reflect.apply(attach, chrome.debugger, args); if (left-- <= 0) return;
+      await chrome.debugger.detach(args[0]); chrome.debugger.onDetach.dispatch(args[0], 'canceled_by_user'); }; })()`);
+  try {
+    const { text } = await mcp.call('run', { tab, code: "return await page.textContent('h1')" });
+    assert.match(text, /=> Dropped$/);
+    assert.doesNotMatch(text, /Note/);
+  } finally {
+    await inWorker('reattach()');
   }
 });

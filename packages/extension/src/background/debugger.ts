@@ -51,7 +51,7 @@ let barUntil = 0;
 /**
  * Chrome shows one debugging bar per extension name. While the bar of another extension with the
  * same name is up, for example of a second copy of this one, Chrome accepts an attach but drops it
- * at once, without an error or an event. The bar disappears five seconds after its detach.
+ * at once, without an error; the event that follows says that the user had cancelled it. The bar disappears five seconds after its detach.
  */
 const SAME_NAME_BAR_MS = 6000;
 const RETRY_MS = 250;
@@ -439,6 +439,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   const { tabId } = source;
   if (tabId === undefined || (source as { sessionId?: string }).sessionId) return;
+  // Chrome says the same when it drops a connection at once because of the bar of another copy, see
+  // `SAME_NAME_BAR_MS`. `connect` notices that by itself and tries again.
+  if (connections.get(tabId)?.attachedAt === 0) return;
   connections.delete(tabId);
   if (reason !== 'canceled_by_user') return;
   cancelled.add(tabId);

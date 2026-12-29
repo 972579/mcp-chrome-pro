@@ -89,8 +89,8 @@ export interface Run {
    */
   starting?: Step;
   /**
-   * Register work to do when the run ends, however it ends. The next script on the tab waits for a
-   * returned promise, which must not reject.
+   * Register work to do when the run ends, however it ends; at once when it has ended already. The
+   * next script on the tab waits for a returned promise, which must not reject.
    */
   defer(cleanup: () => void | Promise<void>): void;
   /**
@@ -775,6 +775,7 @@ export const pageMethods: Record<
     const { tabId, note } = await openUrl(run.session, url, {
       newTab: options?.newTab,
       timeoutMs: options?.timeout,
+      signal: run.signal,
     });
     if (note) run.notes.push(note);
     await run.useTab(tabId);

@@ -17,7 +17,8 @@ export interface Turn {
  * script never starts after its client was told that it failed.
  * @param key What is needed, for example `tab 12`.
  * @param busy Gives the error message when it does not become free in time.
- * @param signal Ends the waiting, for example because the client is gone.
+ * @param signal Ends the waiting, for example because the client is gone. Nobody gets a turn after
+ *   that, because the one who asked may not be there any more to end it.
  * @param patienceMs Longest time to wait.
  * @returns The turn, which the caller must end; rejects when it did not get one.
  */
@@ -27,6 +28,7 @@ export async function takeTurn(
   signal?: AbortSignal,
   patienceMs: number = RUN_LIMITS.queueMs,
 ): Promise<Turn> {
+  signal?.throwIfAborted();
   const before = lines.get(key);
   let end!: () => void;
   const mine = new Promise<void>((resolve) => (end = resolve));
@@ -50,7 +52,6 @@ export async function takeTurn(
         signal?.removeEventListener('abort', onAbort);
         resolve();
       });
-      if (signal?.aborted) onAbort();
     });
   } catch (error) {
     end();

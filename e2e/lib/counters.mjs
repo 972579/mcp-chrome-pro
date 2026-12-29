@@ -1,4 +1,5 @@
 /** Counts how often the extension goes into pages and talks to the debugger. */
+import { workerOf } from './worker.mjs';
 
 /** Runs in the extension's worker: count from now on, in `counts`. */
 function install() {
@@ -23,15 +24,7 @@ function install() {
  *   commands by name.
  */
 export async function countCalls(chrome) {
-  const { targetInfos } = await chrome.cdp('Target.getTargets');
-  const { targetId } = targetInfos.find(
-    ({ type, url }) => type === 'service_worker' && url.includes(chrome.extensionId),
-  );
-  const { sessionId } = await chrome.cdp('Target.attachToTarget', { targetId, flatten: true });
-  const inWorker = async (expression) => {
-    const params = { expression, returnByValue: true };
-    return (await chrome.cdp('Runtime.evaluate', params, sessionId)).result.value;
-  };
+  const inWorker = await workerOf(chrome);
   await inWorker(`(${install})()`);
   return async (step) => {
     await inWorker('globalThis.counts = { executeScript: 0 }');

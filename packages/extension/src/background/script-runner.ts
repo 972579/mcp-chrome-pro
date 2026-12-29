@@ -339,8 +339,11 @@ async function execute(
 ): Promise<ToolResult> {
   const connection = await connect();
   const abort = new AbortController();
-  const cleanups = new Map<number, () => void>();
+  /** Whether the script has ended. Calls that it did not wait for may still be at work. */
+  let over = false;
   const deferred: (() => void | Promise<void>)[] = [];
+  /** Tabs with the debugger, or without it when there is none to be had. */
+  const prepared = new Set<number>();
   /** Tabs this run has to itself, or waits for. */
   const turns = new Map<number, Promise<boolean>>();
   const endTurns: (() => void)[] = [];
@@ -395,7 +398,7 @@ async function execute(
     repeats: noteRepeats(session, code),
     seen: new Map(),
     resized: new Set(),
-    defer: (cleanup) => void deferred.push(cleanup),
+    defer: (cleanup) => void (over ? cleanup() : deferred.push(cleanup)),
     finish,
     stop(reason) {
       abort.abort(new ToolError(reason));
@@ -409,12 +412,12 @@ async function execute(
         turn.catch(() => turns.delete(tabId));
       }
       await turn;
-      if (cleanups.has(tabId)) return;
-      cleanups.set(tabId, () => undefined);
+      if (prepared.has(tabId)) return;
+      prepared.add(tabId);
       try {
         await timings.measure('the debugger', hold(tabId, 'run'));
       } catch (error) {
-        cleanups.delete(tabId);
+        prepared.delete(tabId);
         // Reading and DOM-event fallbacks still work without the debugger.
         if (!(error instanceof DebuggerUnavailableError)) throw error;
         run.notes.push(`Note: ${error.message} Using simulated input.`);
@@ -428,12 +431,12 @@ async function execute(
           run.notes.push(`Note: ${dialog.type} dialog "${dialog.message}" was ${dialog.action}ed.`);
         },
       );
-      cleanups.set(tabId, () => {
+      run.defer(() => {
         stop();
         release(tabId, 'run');
       });
       // Tells a missing element on a loading page from one that will never come.
-      deferred.push(await timings.measure('the debugger', watchTraffic(tabId, 'run-traffic')));
+      run.defer(await timings.measure('the debugger', watchTraffic(tabId, 'run-traffic')));
     },
   };
   /**
@@ -497,8 +500,8 @@ async function execute(
     activeRuns.delete(session);
     run.steps.clear();
     events.close();
+    over = true;
     const cleaning = deferred.map((cleanup) => cleanup());
-    cleanups.forEach((cleanup) => cleanup());
     // The result does not wait for this, only the next script on these tabs does.
     void finishLeftovers(run, abort, cleaning).then(() => endTurns.forEach((end) => end()));
   }

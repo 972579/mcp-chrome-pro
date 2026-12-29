@@ -1,4 +1,5 @@
 /** Choosing which tab a call works on. */
+import { untilAborted } from './clock';
 import { ToolError } from './errors';
 import { mark, waitForNavigation } from './navigation';
 import { refusePrivateUrl } from './private-pages';
@@ -185,21 +186,23 @@ export interface OpenedTab {
  * becomes the session's.
  * @param session MCP session id.
  * @param input Address.
- * @param options `newTab` skips reuse; `timeoutMs` limits the loading.
+ * @param options `newTab` skips reuse; `timeoutMs` limits the loading; `signal` ends the waiting for
+ *   it, while the tab goes on loading.
  * @returns Tab id and what was done.
  */
 export async function openUrl(
   session: string,
   input: string,
-  options: { newTab?: boolean; timeoutMs?: number } = {},
+  options: { newTab?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<OpenedTab> {
+  const { signal } = options;
   const url = parseUrl(input);
   const timeoutMs = options.timeoutMs ?? 30_000;
   const key = `${session} ${url.href}`;
   let note: string | undefined;
   if (!options.newTab) {
     const pending = opening.get(key);
-    if (pending) return { tabId: await pending, how: 'reused' };
+    if (pending) return { tabId: await untilAborted(pending, signal), how: 'reused' };
     const tabs = await chrome.tabs.query({});
     // Nothing may be awaited between looking at who uses a tab and taking it.
     const usable = tabs.filter((tab) => {
@@ -217,7 +220,7 @@ export async function openUrl(
       noteUse(session, match.tab.id!);
       const since = mark();
       await chrome.tabs.update(match.tab.id!, { url: url.href });
-      await waitForNavigation(match.tab.id!, since, 'domcontentloaded', timeoutMs);
+      await waitForNavigation(match.tab.id!, since, 'domcontentloaded', timeoutMs, signal);
       return { tabId: match.tab.id!, how: 'navigated' };
     }
     const taken = matchTab(tabs, url);
@@ -227,11 +230,9 @@ export async function openUrl(
   }
   const created = createTab(session, url, timeoutMs);
   if (!options.newTab) opening.set(key, created);
-  try {
-    return { tabId: await created, how: 'opened', note };
-  } finally {
-    opening.delete(key);
-  }
+  const forget = () => opening.delete(key);
+  created.then(forget, forget);
+  return { tabId: await untilAborted(created, signal), how: 'opened', note };
 }
 
 /** Tab each MCP session worked on last. */

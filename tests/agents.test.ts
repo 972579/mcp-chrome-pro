@@ -133,4 +133,11 @@ describe('takeTurn', () => {
     await failed;
     first.end();
   });
+
+  it('gives nothing to a run that is over, not even what is free', async () => {
+    await expect(takeTurn('v', () => 'busy', AbortSignal.abort(new Error('over')))).rejects.toThrow(
+      'over',
+    );
+    expect((await takeTurn('v', () => 'busy')).waited).toBe(false);
+  });
 });

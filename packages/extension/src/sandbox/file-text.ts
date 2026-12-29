@@ -1,4 +1,7 @@
-/** Turns what a script wants to save into text. */
+/** Turns what a script wants to save into the content of a file. */
+
+/** Chrome refuses larger messages to the bridge; base64 adds a third. */
+const MAX_FILE_BYTES = 40 * 1024 * 1024;
 
 /**
  * Write one field of a CSV file.
@@ -39,4 +42,22 @@ export function fileText(name: string, data: unknown): string {
   if (text === undefined)
     throw new Error('page.save got nothing to write. Give it a text, or data for JSON or CSV.');
   return text;
+}
+
+/**
+ * Encode text for the way to the bridge. This is done here because Chrome writes messages as JSON,
+ * in which quotes and line breaks take twice the space and would make a large file too large.
+ * @param text Content of the file.
+ * @returns The text as UTF-8 in base64; throws when it is too long for one file.
+ */
+export function encodeFile(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > MAX_FILE_BYTES)
+    throw new Error(
+      `page.save: ${Math.round(bytes.length / 1024 / 1024)} MB are too much for one file, the limit is 40 MB. Use several.`,
+    );
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
 }

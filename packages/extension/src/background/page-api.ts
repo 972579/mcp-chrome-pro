@@ -719,8 +719,8 @@ export const pageMethods: Record<
   // Files and new pages
   setInputFiles: (run, tabId, selector, value: string | string[], options?: Options) =>
     files.setInputFiles(context(run, tabId, options), selector, [value ?? []].flat()),
-  /** Write data to a file, see `saveText`. */
-  save: async (_run, _tabId, name: unknown, text: string) => files.saveText(name, text),
+  /** Write data to a file, see `saveData`. */
+  save: async (_run, _tabId, name: unknown, base64: string) => files.saveData(name, base64),
   /** Announce a download. Waits while another script expects one, see `expectDownload`. */
   'download.expect': async (run) => {
     const token = await files.expectDownload(run.signal);

@@ -180,6 +180,27 @@ test('large data goes into a file, and long logs do not hide the result', async 
   assert.ok(failed.text.length < 31000);
 });
 
+test('data of many quotes fits into a file, and too much for a call is an error at once', async () => {
+  const tab = await b.open('/app');
+  // Quotes take twice the space in the messages of Chrome, which has a limit of 64 MB.
+  const save = `const file = await page.save('quotes.txt', '"'.repeat(34 * 1024 * 1024) + 'ä'); return file`;
+  const { path: file, bytes } = await b.mcp.run(`state.kept = 1; ${save}`, { tab });
+  assert.equal(bytes, 34 * 1024 * 1024 + 2);
+  assert.equal(fs.statSync(file).size, bytes);
+  assert.equal(fs.readFileSync(file, 'utf8').slice(-2), '"ä');
+  for (const [step, message] of [
+    ["page.save('big.txt', 'x'.repeat(41 * 1024 * 1024))", /page\.save: 41 MB are too much/],
+    [
+      `page.evaluate((text) => text.length, '"'.repeat(34 * 1024 * 1024))`,
+      /evaluate: .*too much data/,
+    ],
+  ]) {
+    const { text } = await b.mcp.call('run', { tab, timeoutMs: 20_000, code: `await ${step}` });
+    assert.match(text, message);
+    assert.equal(await b.mcp.run('return state.kept', { tab }), 1, 'the sandbox was not reset');
+  }
+});
+
 test('script errors point at the line, page errors keep their message', async () => {
   const tab = await b.open('/app');
   assert.match(

@@ -21,7 +21,7 @@ import { PAGE_EVENTS } from '../page-events';
 import { urlMatcher, type UrlPattern } from '../url-pattern';
 import { createExpect, type Subject } from './assertions';
 import { styleRule } from './css-text';
-import { fileText } from './file-text';
+import { encodeFile, fileText } from './file-text';
 import { help } from './help';
 import { LiveResponse, PageRequest, PageResponse, Route } from './network-objects';
 import { explainUnsupported } from './unsupported';
@@ -1271,7 +1271,7 @@ class Page {
    * @returns Path and size of the file.
    */
   async save(name: string, data: unknown): Promise<{ path: string; bytes: number }> {
-    return this._call('save', name, fileText(String(name), data));
+    return this._call('save', name, encodeFile(fileText(String(name), data)));
   }
   /**
    * Run `action` and return the download it starts. Without an action, later calls are held back

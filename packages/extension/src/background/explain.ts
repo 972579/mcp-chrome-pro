@@ -238,7 +238,9 @@ function explainerOf(
   /** Whether a stylesheet has styles that somebody is trying out. */
   const isPreview = once(async (id) => {
     if (!sheets.get(id)?.isConstructed) return false;
-    const { text } = await ask('CSS.getStyleSheetText', { styleSheetId: id });
+    const asking = ask('CSS.getStyleSheetText', { styleSheetId: id });
+    // The page may have thrown it away meanwhile.
+    const { text } = await asking.catch(() => ({ text: '' }));
     return text.slice(0, 200).includes(PREVIEW_MARK);
   });
 

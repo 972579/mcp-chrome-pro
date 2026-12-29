@@ -36,6 +36,10 @@ const b = useBrowser(12434, {
     ];
     response.end(`<title>Fields</title><form>${fields.join('')}${end.map(row).join('')}</form>`);
   },
+  // Buttons 200 px from the top of the window at any position of the page, one of them in an iframe.
+  '/scrolled': `<title>Scrolled</title><style>body{margin:0;height:5000px}button{width:100px;height:50px;border:0;background:#fff}
+    #page{position:fixed;left:300px;top:200px}iframe{position:fixed;left:600px;top:150px;width:200px;height:200px;border:0}</style>
+    <button id=page>Page</button><iframe srcdoc="<style>body{margin:0;height:900px}button{position:absolute;left:50px;top:50px;width:100px;height:50px;border:0;background:#fff}</style><button>Frame</button>"></iframe>`,
   // The first of many buttons has its name from its text, the others that match have it from elsewhere.
   '/named': `<title>Named</title><style>#styled::before{content:"Con"} .icon::before{content:"\\e900"}</style><main>${Array.from(
     { length: 60 },
@@ -223,6 +227,43 @@ test('labels name the visible controls, also in iframes, without touching the pa
   const [icon, , inside] = labels.map(([ref]) => ref);
   const code = `await page.click('${icon}'); await page.click('${inside}'); return [await page.textContent('${icon}'), await page.frameLocator('iframe').locator('button').textContent()]`;
   assert.deepEqual(await b.mcp.run(code, { tab }), ['hit', 'inner hit']);
+});
+
+test('labels are on the controls wherever the page is scrolled to', async () => {
+  const tab = await b.open('/scrolled');
+  /** Edges of what has the colour of button labels between two positions from the left. */
+  const edges = (image, from, to) =>
+    b.mcp.run(
+      `return page.evaluate(async ([data, from, to]) => {
+        const bitmap = await createImageBitmap(await (await fetch('data:image/jpeg;base64,' + data)).blob());
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        const pixels = context.getImageData(from, 0, to - from, bitmap.height).data;
+        let [left, top, right, bottom] = [Infinity, Infinity, 0, 0];
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] < 120 || pixels[i + 1] > 110) continue;
+          const [x, y] = [from + ((i / 4) % (to - from)), Math.floor(i / 4 / (to - from))];
+          [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
+        }
+        return [left, top, right, bottom];
+      }, ${JSON.stringify([image.data, from, to])})`,
+      { tab },
+    );
+  for (const y of [0, 100, 1000]) {
+    await b.mcp.run(`await page.evaluate(() => scrollTo(0, ${y}))`, { tab });
+    const { text, images } = await b.mcp.call('screenshot', { tab, labels: true });
+    assert.match(text, /button "Page"[\s\S]*button "Frame"/);
+    // The name of the label is above the control.
+    for (const [from, to, left] of [
+      [250, 500, 300],
+      [600, 850, 650],
+    ]) {
+      const [x, top, right, bottom] = await edges(images[0], from, to);
+      const wanted = [left, 185, left + 99, 249];
+      const off = [x, top, right, bottom].map((value, i) => Math.abs(value - wanted[i]));
+      assert.ok(Math.max(...off) <= 2, `scrolled ${y}: ${[x, top, right, bottom]} for ${wanted}`);
+    }
+  }
 });
 
 test('markdown is the article without menus and hidden parts', async () => {

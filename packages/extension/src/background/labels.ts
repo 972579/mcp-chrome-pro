@@ -63,15 +63,16 @@ async function collect(
 /**
  * Find the controls to label.
  * @param tabId Target tab.
- * @param viewport Size of the main viewport.
+ * @param viewport Size of the main viewport. Boxes are measured from its corner, however far the
+ *   page is scrolled.
  * @returns At most 150 boxes in the order of the page.
  */
 export async function findLabels(
   tabId: number,
-  viewport: { width: number; height: number },
+  { width, height }: { width: number; height: number },
 ): Promise<LabelBox[]> {
   const main = { frameId: 0, path: [] };
-  return (await collect(tabId, main, { x: 0, y: 0, ...viewport }, 0)).slice(0, MAX_LABELS);
+  return (await collect(tabId, main, { x: 0, y: 0, width, height }, 0)).slice(0, MAX_LABELS);
 }
 
 /**

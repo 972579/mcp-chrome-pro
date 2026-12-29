@@ -56,7 +56,7 @@ declare module '@playwright-injected' {
       options: {
         mode: 'ai' | 'default';
         depth?: number;
-        /** Added by our build, see `snapshotSkipPlugin`. */
+        /** Added by our build, see `snapshotPlugin`. */
         skip?: (node: Node) => string | undefined;
       },
     ): string;
@@ -67,6 +67,10 @@ declare module '@playwright-injected' {
       frameVisible: boolean,
     ): Promise<{ matches: boolean; received?: { value?: unknown } }>;
   }
+}
+declare module '@injected/ariaSnapshot' {
+  /** Added by our build, see `snapshotPlugin`: the number of the last ref that was given. */
+  export const refCounter: { last: number };
 }
 declare module '@playwright-isomorphic/selectorParser' {
   export interface ParsedSelector {

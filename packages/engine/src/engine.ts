@@ -6,6 +6,7 @@
  * background tabs to about one per second, so "not ready yet" is reported to the worker, which
  * retries on its own unthrottled clock.
  */
+import { refCounter } from '@injected/ariaSnapshot';
 import { InjectedScript, type ElementState } from '@playwright-injected';
 import { findContent, toMarkdown } from './markdown';
 import { findProblems } from './problems';
@@ -646,6 +647,23 @@ const CONTROL_ROLES = new Set(
 const refOf = (element: Element) =>
   (element as { _ariaRef?: { ref: string; role: string; name: string } })._ariaRef;
 
+/** What an element is and what it is called, as snapshots say it. */
+function meaningOf(element: Element): { role: string; name: string } {
+  const { getAriaRole, getElementAccessibleNameText, normalizeWhiteSpace } = injected!.utils;
+  return {
+    role: getAriaRole(element) ?? 'generic',
+    name: normalizeWhiteSpace(getElementAccessibleNameText(element, false)),
+  };
+}
+
+/**
+ * Numbers in a name that only count: those alone in brackets, times, and clocks. "Delete (3)" is the
+ * same button as "Delete (2)", but "Delete order 3" is not the same as "Delete order 2".
+ */
+const COUNTS =
+  /[([（]\s*\d[\d.,:\s]*[kKmMsS+%]?\s*[)\]）]|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|秒钟?|分钟?)(?![\p{L}\p{N}])|\d{1,2}:\d{2}/giu;
+const withoutCounts = (name: string) => name.replace(COUNTS, '');
+
 /**
  * Whether a ref still stands for what the snapshot with it said. Pages use elements again, for
  * example for another row of a list, and a ref must not lead to a "Delete" that was a "View" then.
@@ -654,12 +672,39 @@ const refOf = (element: Element) =>
 function isSame(element: Element): boolean {
   // Playwright gives iframes no name.
   if (/^I?FRAME$/.test(element.nodeName)) return true;
-  const { getAriaRole, getElementAccessibleNameText, normalizeWhiteSpace } = injected!.utils;
   const known = refOf(element)!;
-  return (
-    known.role === (getAriaRole(element) ?? 'generic') &&
-    known.name === normalizeWhiteSpace(getElementAccessibleNameText(element, false))
-  );
+  const { role, name } = meaningOf(element);
+  return role === known.role && withoutCounts(name) === withoutCounts(known.name);
+}
+
+/** Refs that a script has acted on since the last snapshot, which may change what they are called. */
+const acted = new Set<string>();
+
+/**
+ * Do something to the element of a selector. A ref must still stand for what the script has read,
+ * because the page may have changed since the snapshot without anybody looking.
+ * @param selector Playwright selector.
+ * @param strict When not false, more than one match is an error.
+ * @param act What to do; may throw NotReady to be called again later.
+ * @returns The result of `act`. Throws when the element has become something else.
+ */
+function actOn<T>(selector: string, strict: boolean | undefined, act: (element: Element) => T): T {
+  const element = queryOne(selector, strict);
+  const ref = /^aria-ref=(\S+)$/.exec(selector)?.[1];
+  if (ref && !acted.has(ref) && !isSame(element)) {
+    const describe = ({ role, name }: { role: string; name: string }) =>
+      `${role} ${JSON.stringify(name.length > 80 ? `${name.slice(0, 80)}…` : name)}`;
+    const locator = injected!.utils.asLocator(
+      'javascript',
+      injected!.generateSelectorSimple(element),
+    );
+    throw new Error(
+      `the page has changed: ${ref} was ${describe(refOf(element)!)} and is ${describe(meaningOf(element))} now, so nothing was done. Take a new snapshot, or use page.${locator} if that is what you want`,
+    );
+  }
+  const result = act(element);
+  if (ref) acted.add(ref);
+  return result;
 }
 
 /** Stands for an element that is no longer what it was; refs to it are gone. */
@@ -690,6 +735,7 @@ function keepRef(kept: Element) {
  * @returns The snapshot as text.
  */
 function takeAria(root: Element, skip: Skip, depth?: number): string {
+  acted.clear();
   const earlier = injected!._lastAriaSnapshotForQuery?.info;
   const text = injected!.ariaSnapshot(root, { mode: 'ai', depth, skip });
   const info = injected!._lastAriaSnapshotForQuery!.info;
@@ -765,17 +811,18 @@ function frameTokenOf({ selector, token, send, strict }: EngineOps['frame']): st
 
 const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   target({ selector, states, strict, position, force, watch }) {
-    const element = queryOne(selector, strict);
-    if (!force) requireStates(element, states);
-    reveal(element);
-    const point = clickPoint(element, position);
-    if (!force) {
-      const receiver = injected!.retarget(element, 'button-link') ?? element;
-      const hit = injected!.expectHitTarget(point, receiver);
-      if (hit !== 'done') throw new NotReady(`${hit.hitTargetDescription} covers the element`);
-    }
-    if (watch) watchInput(element, 'press');
-    return point;
+    return actOn(selector, strict, (element) => {
+      if (!force) requireStates(element, states);
+      reveal(element);
+      const point = clickPoint(element, position);
+      if (!force) {
+        const receiver = injected!.retarget(element, 'button-link') ?? element;
+        const hit = injected!.expectHitTarget(point, receiver);
+        if (hit !== 'done') throw new NotReady(`${hit.hitTargetDescription} covers the element`);
+      }
+      if (watch) watchInput(element, 'press');
+      return point;
+    });
   },
   filled({ value }) {
     if (!filling) return true;
@@ -789,20 +836,22 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     return landed?.() ?? { at: 'target' };
   },
   fill({ selector, value, strict, force }) {
-    const element = queryOne(selector, strict);
-    if (!force) requireStates(element, ['visible', 'enabled', 'editable']);
-    const control = injected!.retarget(element, 'follow-label') ?? element;
-    filling = { control, before: contentOf(control) };
-    return injected!.fill(element, value);
+    return actOn(selector, strict, (element) => {
+      if (!force) requireStates(element, ['visible', 'enabled', 'editable']);
+      const control = injected!.retarget(element, 'follow-label') ?? element;
+      filling = { control, before: contentOf(control) };
+      return injected!.fill(element, value);
+    });
   },
   select({ selector, options, strict }) {
-    const element = queryOne(selector, strict);
-    requireStates(element, ['visible', 'enabled']);
-    const result = injected!.selectOptions(element, options);
-    if (result === 'error:optionsnotfound') throw new NotReady('the option does not exist yet');
-    if (result === 'error:optionnotenabled') throw new NotReady('the option is disabled');
-    if (typeof result === 'string') throw new NotReady('element was replaced');
-    return result;
+    return actOn(selector, strict, (element) => {
+      requireStates(element, ['visible', 'enabled']);
+      const result = injected!.selectOptions(element, options);
+      if (result === 'error:optionsnotfound') throw new NotReady('the option does not exist yet');
+      if (result === 'error:optionnotenabled') throw new NotReady('the option is disabled');
+      if (typeof result === 'string') throw new NotReady('element was replaced');
+      return result;
+    });
   },
   read,
   waitFor({ selector, state, strict }) {
@@ -822,27 +871,29 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     return null;
   },
   focus({ selector, strict, watch }) {
-    const element = queryOne(selector, strict) as HTMLElement;
-    element.focus();
-    if (watch) watchInput(element, 'key');
-    return null;
+    return actOn(selector, strict, (element) => {
+      (element as HTMLElement).focus();
+      if (watch) watchInput(element, 'key');
+      return null;
+    });
   },
   scroll({ selector, strict }) {
     reveal(queryOne(selector, strict));
     return null;
   },
   domClick({ selector, button = 0, count = 1, strict }) {
-    domClick(queryOne(selector, strict), button, count);
+    actOn(selector, strict, (element) => domClick(element, button, count));
     return null;
   },
   domFill({ selector, value, strict }) {
-    const element = queryOne(selector, strict);
-    requireStates(element, ['visible', 'enabled', 'editable']);
-    domFill(element, value);
-    return null;
+    return actOn(selector, strict, (element) => {
+      requireStates(element, ['visible', 'enabled', 'editable']);
+      domFill(element, value);
+      return null;
+    });
   },
   dispatchEvent({ selector, type, init, strict }) {
-    injected!.dispatchEvent(queryOne(selector, strict), type, init);
+    actOn(selector, strict, (element) => injected!.dispatchEvent(element, type, init));
     return null;
   },
   selectText({ selector, strict }) {
@@ -1012,12 +1063,16 @@ if (!globalThis.__mcpEngine) {
     return { s: 'error', message: error instanceof Error ? error.message : String(error) };
   };
   globalThis.__mcpEngine = {
-    call(op, arg, frameSeq) {
+    call(op, arg, frameSeq, refs = 0) {
       try {
         engine(frameSeq);
+        // Refs of an earlier document must not lead to an element of this one.
+        refCounter.last = Math.max(refCounter.last, refs);
         const v = (operations[op] as (a: typeof arg) => unknown)(arg);
         // Waiting for a change is part of looking for something, so it does not end the search.
         if (op === 'changed') return Promise.resolve(v).then((now) => ({ s: 'ok', v: now }));
+        if (op === 'snapshot' || op === 'labels')
+          return { ...succeeded(v), refs: refCounter.last } as EngineReply;
         return v instanceof Promise ? v.then(succeeded, failed) : succeeded(v);
       } catch (error) {
         return failed(error);

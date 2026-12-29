@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
-import { inlineCssPlugin, playwrightAliases, snapshotSkipPlugin } from './plugin.mjs';
+import { inlineCssPlugin, playwrightAliases, snapshotPlugin } from './plugin.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -20,7 +20,7 @@ const result = await esbuild.build({
   legalComments: 'none',
   banner: { js: '/*! Includes Playwright (c) Microsoft Corporation, Apache-2.0 */' },
   alias: playwrightAliases,
-  plugins: [inlineCssPlugin, snapshotSkipPlugin],
+  plugins: [inlineCssPlugin, snapshotPlugin],
   metafile: true,
   logLevel: 'warning',
 });

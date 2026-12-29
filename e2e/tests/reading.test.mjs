@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { McpClient } from '../lib/mcp.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
 const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
@@ -40,6 +41,12 @@ const b = useBrowser(12434, {
   '/scrolled': `<title>Scrolled</title><style>body{margin:0;height:5000px}button{width:100px;height:50px;border:0;background:#fff}
     #page{position:fixed;left:300px;top:200px}iframe{position:fixed;left:600px;top:150px;width:200px;height:200px;border:0}</style>
     <button id=page>Page</button><iframe srcdoc="<style>body{margin:0;height:900px}button{position:absolute;left:50px;top:50px;width:100px;height:50px;border:0;background:#fff}</style><button>Frame</button>"></iframe>`,
+  // Buttons that change what they are called: by themselves, when they are pressed, and by counting.
+  '/changing': `<title>Changing</title><button id=view onclick="document.title='hit '+this.textContent">View</button>
+    <button id=play onclick="this.textContent=this.textContent==='Play'?'Pause':'Play'">Play</button>
+    <button id=many onclick="document.title='many'">Delete (0)</button><button id=wait onclick="document.title='sent'">重新发送 59s</button><input id=field aria-label=Name><iframe src="/changing-inner"></iframe>`,
+  '/changing-inner':
+    '<button onclick="top.document.title=\'hit \'+this.textContent">Inner view</button>',
   // The first of many buttons has its name from its text, the others that match have it from elsewhere.
   '/named': `<title>Named</title><style>#styled::before{content:"Con"} .icon::before{content:"\\e900"}</style><main>${Array.from(
     { length: 60 },
@@ -170,6 +177,62 @@ test('refs do not lead to an element that has become something else', async () =
   await read({ full: true });
   await assert.rejects(click(order), /this ref is gone from the page/);
   assert.equal(await b.mcp.run('return page.title()', { tab }), 'hit Delete order 42');
+});
+
+test('refs are not used for what an element has become since the snapshot', async () => {
+  const tab = await b.open('/changing');
+  const snapshot = async (client = b.mcp) =>
+    (await client.call('snapshot', { tab, full: true })).text;
+  const refOf = (text, name) =>
+    text
+      .split('\n')
+      .flatMap((line) => (line.includes(name) ? (/\[ref=(\w+)\]/.exec(line)?.[1] ?? []) : []))[0];
+  const run = (code) => b.mcp.run(`${code}; return page.title()`, { tab });
+
+  let text = await snapshot();
+  const [view, play, name] = ['"View"', '"Play"', '"Name"'].map((what) => refOf(text, what));
+  const [many, wait, inner] = ['Delete (0)', '重新发送', 'Inner view'].map((what) =>
+    refOf(text, what),
+  );
+  await run(
+    "await page.evaluate(() => { view.textContent = 'Remove'; field.ariaLabel = 'Password'; many.textContent = 'Delete (12)'; wait.textContent = '重新发送 41s'; frames[0].document.querySelector('button').textContent = 'Inner remove'; })",
+  );
+  const changed =
+    /the page has changed: \w+ was button "View" and is button "Remove" now, so nothing was done.*getByRole\('button', \{ name: 'Remove' \}\)/;
+  await assert.rejects(run(`await page.click('${view}')`), changed);
+  await assert.rejects(run(`await page.press('${view}', 'Enter')`), /was button "View"/);
+  await assert.rejects(
+    run(`await page.fill('${name}', 'x')`),
+    /was textbox "Name" and is textbox "Password"/,
+  );
+  await assert.rejects(run(`await page.click('${inner}')`), /is button "Inner remove" now/);
+  assert.equal(
+    await run(`await page.textContent('${view}')`),
+    'Changing',
+    'reading is always possible',
+  );
+  // Numbers that only count do not make it another button.
+  assert.equal(await run(`await page.click('${many}')`), 'many');
+  assert.equal(await run(`await page.click('${wait}')`), 'sent');
+  // What changes because the script has pressed it can be pressed again.
+  const twice = `await page.click('${play}'); await page.click('${play}'); await page.click('${play}'); return page.textContent('${play}')`;
+  assert.equal(await b.mcp.run(twice, { tab }), 'Pause');
+
+  // Another page has other refs, whoever has read it, in the main document and in iframes.
+  text = await snapshot();
+  const old = [refOf(text, '"Remove"'), refOf(text, 'Inner remove')];
+  await run("await page.reload(); await page.frameLocator('iframe').getByRole('button').waitFor()");
+  const other = await new McpClient(b.port).connect();
+  const fresh = await snapshot(other);
+  const refs = [...fresh.matchAll(/\[ref=(\w+)\]/g)].map((match) => match[1]);
+  for (const ref of old) {
+    assert.ok(!refs.includes(ref), `${ref} is used again`);
+    await assert.rejects(
+      run(`await page.click('${ref}', { timeout: 200 })`),
+      /this ref is gone from the page/,
+    );
+  }
+  assert.equal(await run(`await page.click('${refOf(fresh, '"View"')}')`), 'hit View');
 });
 
 test('long lists are shortened in the page, and a search still finds everything in them', async () => {

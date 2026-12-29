@@ -28,18 +28,30 @@ const VISIT_OR_SKIP = `        if (!(child as Element | Text).assignedSlot) {
           else ariaNode.children.push(instead);
         }`;
 
+/** What is different in our build of ariaSnapshot.ts. */
+const SNAPSHOT_CHANGES = [
+  [VISIT, VISIT_OR_SKIP],
+  // Numbers of refs go on in the next document, see `takeAria` in src/engine.ts.
+  ['let lastRef = 0;', 'export const refCounter = { last: 0 };'],
+  ["+ 'e' + (++lastRef)", "+ 'e' + (++refCounter.last)"],
+];
+
 /**
- * Adds the option `skip` to snapshots, see src/skip.ts. The vendored file itself stays as it is, so
- * that a new version of Playwright can replace it; the build fails when this no longer fits.
+ * Adds the option `skip` to snapshots, see src/skip.ts, and gives access to the number of the last
+ * ref. The vendored file itself stays as it is, so that a new version of Playwright can replace it;
+ * the build fails when this no longer fits.
  */
-export const snapshotSkipPlugin = {
-  name: 'snapshot-skip',
+export const snapshotPlugin = {
+  name: 'snapshot',
   setup(build) {
     build.onLoad({ filter: /injected[\\/]src[\\/]ariaSnapshot\.ts$/ }, (args) => {
-      const source = fs.readFileSync(args.path, 'utf8');
-      if (source.split(VISIT).length !== 2)
-        throw new Error('ariaSnapshot.ts has changed; adapt snapshotSkipPlugin');
-      return { contents: source.replace(VISIT, VISIT_OR_SKIP), loader: 'ts' };
+      let contents = fs.readFileSync(args.path, 'utf8');
+      for (const [theirs, ours] of SNAPSHOT_CHANGES) {
+        if (contents.split(theirs).length !== 2)
+          throw new Error('ariaSnapshot.ts has changed; adapt snapshotPlugin');
+        contents = contents.replace(theirs, () => ours);
+      }
+      return { contents, loader: 'ts' };
     });
   },
 };

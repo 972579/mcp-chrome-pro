@@ -3,10 +3,11 @@
 /**
  * Reply of one engine call. `wait` means "not ready yet, call again"; the worker owns all timing.
  * When nothing matches, `idleMs` says for how long the document has not gained any elements.
- * `version` counts the changes of the document so far, see the operation `changed`.
+ * `version` counts the changes of the document so far, see the operation `changed`. `refs` comes with
+ * snapshots and is the number of the last ref that this document has given.
  */
 export type EngineReply =
-  | { s: 'ok'; v?: unknown }
+  | { s: 'ok'; v?: unknown; refs?: number }
   | { s: 'wait'; why: string; idleMs?: number; version?: number }
   | { s: 'error'; message: string }
   | { s: 'missing' };
@@ -264,11 +265,15 @@ export interface EngineOps {
 export type EngineOp = keyof EngineOps;
 
 export interface EngineApi {
-  /** The reply comes as a promise only from operations that have to wait for the browser. */
+  /**
+   * The reply comes as a promise only from operations that have to wait for the browser. `refs` is
+   * the number of the last ref that any document in this frame has given.
+   */
   call<K extends EngineOp>(
     op: K,
     arg: EngineOps[K],
     frameSeq: number,
+    refs?: number,
   ): EngineReply | Promise<EngineReply>;
 }
 

@@ -62,6 +62,17 @@ const ERROR_PAGE = 'the tab shows an error page';
 const frameNumbers = new Map<string, number>();
 const framesByNumber = new Map<string, number>();
 let lastFrameNumber = 0;
+/**
+ * Number of the last ref that was given in each frame, by tab and frame number. The next document
+ * goes on from there, so that a ref never leads to an element of another page.
+ */
+const lastRefs = new Map<string, number>();
+/** Refs start again after this one, to stay short. Nobody uses those of so long ago. */
+const MAX_REF = 9999;
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  for (const key of lastRefs.keys()) if (key.startsWith(`${tabId}:`)) lastRefs.delete(key);
+});
 
 /**
  * Number of a frame, stable for as long as the worker lives.
@@ -86,10 +97,16 @@ function frameNumber(tabId: number, frameId: number): number {
  * @param op Operation name.
  * @param arg Operation arguments.
  * @param seq Frame number.
+ * @param refs Number of the last ref that was given in this frame.
  */
-function invoke(op: string, arg: unknown, seq: number): EngineReply | Promise<EngineReply> {
+function invoke(
+  op: string,
+  arg: unknown,
+  seq: number,
+  refs: number,
+): EngineReply | Promise<EngineReply> {
   const engine = globalThis.__mcpEngine;
-  return engine ? engine.call(op as never, arg as never, seq) : { s: 'missing' };
+  return engine ? engine.call(op as never, arg as never, seq, refs) : { s: 'missing' };
 }
 
 /**
@@ -127,17 +144,20 @@ async function ask<K extends EngineOp>(
   arg: EngineOps[K],
 ): Promise<EngineReply> {
   const target = { tabId, frameIds: [frameId] };
-  const args = [op, JSON.parse(JSON.stringify(arg)), frameNumber(tabId, frameId)] as const;
+  const number = frameNumber(tabId, frameId);
+  const key = `${tabId}:${number}`;
+  const args = [op, JSON.parse(JSON.stringify(arg)), number, lastRefs.get(key) ?? 0] as const;
   const attempt = async () => {
     const [result] = await chrome.scripting.executeScript({
       target,
       func: invoke,
-      args: args as unknown as [string, unknown, number],
+      args: args as unknown as [string, unknown, number, number],
       injectImmediately: true,
     });
-    return (
-      (result?.result as EngineReply | undefined) ?? { s: 'wait' as const, why: 'page is loading' }
-    );
+    const reply = result?.result as EngineReply | undefined;
+    if (reply?.s === 'ok' && reply.refs !== undefined)
+      lastRefs.set(key, reply.refs > MAX_REF ? 0 : reply.refs);
+    return reply ?? { s: 'wait' as const, why: 'page is loading' };
   };
   try {
     const reply = await attempt();
@@ -571,7 +591,9 @@ export async function runEngine<T, K extends EngineOp = EngineOp>(
       );
     }
     missing = reply.s === 'wait' && reply.idleMs !== undefined;
-    if (missing && target.selector.startsWith('aria-ref=')) {
+    // An iframe that is gone does not come back: another one in its place has another number.
+    const isGone = missing || (reply.s === 'wait' && /No frame with id/.test(reply.why));
+    if (isGone && target.selector.startsWith('aria-ref=')) {
       throw new ToolError(`${what}: this ref is gone from the page. Take a new snapshot.`);
     }
     const result = toAttempt<T>(reply, what);

@@ -1,6 +1,7 @@
 /** The way from a style that is tried out to the one in the source. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { transform } from 'esbuild';
 import { useBrowser } from '../lib/setup.mjs';
 
 /** The page's stylesheet, which the tests change like somebody who edits the source. */
@@ -15,7 +16,43 @@ const original = `:root { --gap: 4px; --brand: var(--blue); --blue: #2468ac }
 @media (max-width: 500px) { .card { padding: 1px } }`;
 const body = `<div class=card id=card>Text</div><a class=link href="#">Link</a> <span id=span>Span</span>
 <div class=row><b>One</b><b>Two</b></div>`;
+/** The same styles as a compiler writes them: in one line, with a map that leads to the source. */
+const compile = (sourcefile) =>
+  transform(
+    `/* A comment */\n.box {\n  color: red;\n  margin: 3px;\n}\n${'.x { top: 0 }\n'.repeat(80)}.box {\n  padding: 5px;\n}`,
+    {
+      ...{ loader: 'css', minifyWhitespace: true, sourcemap: 'external', sourcefile },
+    },
+  );
+const send = (type, make) => async (_url, _request, response) => {
+  response.setHeader('content-type', type);
+  response.end(await make());
+};
 const b = useBrowser(12452, {
+  '/compiled': async (_url, _request, response) => {
+    const inline = await compile('webpack://app/./src/inline.scss?a1b2');
+    const data = Buffer.from(inline.map).toString('base64');
+    response.end(`<!doctype html><title>Compiled</title><link rel=stylesheet href="/css/mapped.css">
+      <style>${inline.code.replaceAll('.box', '#inline')}\n/*# sourceMappingURL=data:application/json;base64,${data} */</style>
+      <link rel=stylesheet href="/css/plain.css"><link rel=stylesheet href="/css/broken.css">
+      <p class=box>1</p><p id=inline>2</p><p class=plain>3</p><p class=broken>4</p>`);
+  },
+  '/css/mapped.css': send(
+    'text/css',
+    async () =>
+      `${(await compile('../src/card.scss')).code}\n/*# sourceMappingURL=mapped.css.map */`,
+  ),
+  '/css/mapped.css.map': send(
+    'application/json',
+    async () => (await compile('../src/card.scss')).map,
+  ),
+  '/css/plain.css': send('text/css', async () =>
+    (await compile('x')).code.replaceAll('.box', '.plain'),
+  ),
+  '/css/broken.css': send(
+    'text/css',
+    () => '.broken{color:red}\n/*# sourceMappingURL=http://192.0.2.1/x.map */',
+  ),
   '/page': (_url, _request, response) =>
     response.end(
       `<!doctype html><title>Tuning</title><link rel=stylesheet href="/app.css">${body}<iframe id=f src="/inner"></iframe>`,
@@ -183,4 +220,25 @@ test('inspect follows variables, and looks at parts and states of elements', asy
     tried[0],
     /^padding: 9px ← \.card \{ padding: 9px \} \(tried out with css\.preview\); overrides/,
   );
+});
+
+test('compiled styles lead to the source they were written in', async () => {
+  const tab = await b.open('/compiled');
+  const look = (selector) =>
+    `(await page.inspect('${selector}', { props: ['color', 'padding'] })).styles`;
+  const run = (code) => b.mcp.run(code, { tab });
+  assert.deepEqual(await run(`return ${look('.box')}`), [
+    'color: rgb(255, 0, 0) ← .box { color: red } (/src/card.scss:3)',
+    'padding: 5px ← .box { padding: 5px } (/src/card.scss:87)',
+  ]);
+  const inline = await run(`return ${look('#inline')}`);
+  assert.match(inline[0], /\(src\/inline\.scss:3\)$/);
+  // Without a map, the place in a long line helps more than its number.
+  const plain = await run(`return ${look('.plain')}`);
+  assert.match(plain[0], /\(\/css\/plain\.css:1\)$/);
+  assert.match(plain[1], /\(\/css\/plain\.css:1:\d{3,}\)$/);
+  // The page must not send anybody to another computer.
+  const started = Date.now();
+  assert.match((await run(`return ${look('.broken')}`))[0], /\(\/css\/broken\.css:1\)$/);
+  assert.ok(Date.now() - started < 1500);
 });

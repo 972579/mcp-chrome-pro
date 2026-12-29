@@ -66,6 +66,63 @@ export function isInSight(point: { x: number; y: number }, element: Element): bo
   return true;
 }
 
+/** Whether an element hides what is below it. */
+export function isOpaque(element: Element): boolean {
+  const { backgroundColor, backgroundImage } = getComputedStyle(element);
+  return backgroundImage !== 'none' || !/^(?:transparent|rgba\(.*, 0\))$/.test(backgroundColor);
+}
+
+/**
+ * Whether an element, or something between it and one around it, hides what is below.
+ * @param element Element to start from.
+ * @param until Element around it, which does not count.
+ */
+export function hidesBelow(element: Element, until: Element | null): boolean {
+  for (let node: Element | null = element; node && node !== until; node = layoutParent(node))
+    if (isOpaque(node)) return true;
+  return false;
+}
+
+/** Whether somebody can see where an element ends. */
+export function hasEdges(element: Element): boolean {
+  const style = getComputedStyle(element);
+  const widths = ['top', 'right', 'bottom', 'left'].map((side) =>
+    parseFloat(style.getPropertyValue(`border-${side}-width`)),
+  );
+  return isOpaque(element) || style.boxShadow !== 'none' || widths.some((width) => width > 0);
+}
+
+/** The nearest element around two others. */
+export function commonParent(a: Element, b: Element): Element | null {
+  const chain = new Set<Element>();
+  for (let node: Element | null = a; node; node = layoutParent(node)) chain.add(node);
+  return nearest(b, (node) => chain.has(node)) ?? null;
+}
+
+/**
+ * The part of the page in which an element can be seen: what boxes around it hide or scroll is left
+ * out.
+ * @param element Element inside of these boxes.
+ */
+export function visibleArea(element: Element): { x: [number, number]; y: [number, number] } {
+  const area = { x: [-Infinity, Infinity], y: [-Infinity, Infinity] } as ReturnType<
+    typeof visibleArea
+  >;
+  for (
+    let node = layoutParent(element);
+    node && node !== document.body;
+    node = layoutParent(node)
+  ) {
+    const style = getComputedStyle(node);
+    const { left, right, top, bottom } = node.getBoundingClientRect();
+    if (!showsOverflow(style, 'x'))
+      area.x = [Math.max(area.x[0], left), Math.min(area.x[1], right)];
+    if (!showsOverflow(style, 'y'))
+      area.y = [Math.max(area.y[0], top), Math.min(area.y[1], bottom)];
+  }
+  return area;
+}
+
 /** Whether what sticks out of an element can be seen on this axis. */
 export const showsOverflow = (style: CSSStyleDeclaration, axis: 'x' | 'y') =>
   (axis === 'x' ? style.overflowX : style.overflowY) === 'visible';

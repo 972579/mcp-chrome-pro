@@ -1,5 +1,15 @@
 /** Finds elements that do not fit into the place they have, or do not go with those next to them. */
-import { isClipped, nearest, showsOverflow, type Found, type Tools } from './layout-tools';
+import {
+  commonParent,
+  hasEdges,
+  hidesBelow,
+  isClipped,
+  nearest,
+  showsOverflow,
+  visibleArea,
+  type Found,
+  type Tools,
+} from './layout-tools';
 import { layoutParent, nameOf } from './styles';
 
 /** Differences up to this many pixels come from rounding. */
@@ -64,6 +74,12 @@ export function misfits(elements: Element[], tools: Tools): Found[] {
   return found;
 }
 
+/** Whether there is something to see of an element. */
+const hasContent = (element: Element) =>
+  hasEdges(element) ||
+  !!element.textContent?.trim() ||
+  !!element.querySelector('img,svg,canvas,video,input,button,select,textarea');
+
 /**
  * Say how far an element, or the text in it, sticks out of the box around it.
  * @returns Undefined when it does not, or when that is not seen or is on purpose.
@@ -78,36 +94,47 @@ function excessOf(
   if (style.display === 'inline' || /^(?:inline$|table|contents)/.test(around.display))
     return undefined;
   if (/^table-/.test(style.display) || !isInPlace(style)) return undefined;
+  const area = visibleArea(element);
+  const own = element.getBoundingClientRect();
+  /** The next element, when a box lies on it. */
+  const nextBelow = (box: DOMRect, ...others: (Element | null)[]) =>
+    others.find((other) => {
+      if (!other) return false;
+      const { left, right, top, bottom } = other.getBoundingClientRect();
+      return (
+        Math.min(box.right, right) - Math.max(box.left, left) > TOLERANCE &&
+        Math.min(box.bottom, bottom) - Math.max(box.top, top) > TOLERANCE
+      );
+    });
   const text = textBox(element);
   if (text && showsOverflow(style, 'x') && text.width > 2) {
-    const { left, right } = element.getBoundingClientRect();
-    const over = Math.max(text.right - right, left - text.left);
-    if (over > TOLERANCE)
-      return `its text is ${Math.round(over)}px wider than it (${Math.round(text.width)}px in ${Math.round(right - left)}px)`;
+    const [left, right] = [Math.max(text.left, area.x[0]), Math.min(text.right, area.x[1])];
+    const over = Math.max(right - own.right, own.left - left);
+    // Nobody sees where a box without edges ends, as long as there is nothing next to it.
+    if (over > TOLERANCE && (hasEdges(element) || nextBelow(text, element.nextElementSibling)))
+      return `its text sticks out by ${Math.round(over)}px (${Math.round(text.width)}px of text in a box of ${Math.round(own.width)}px)`;
   }
   // What makes the page itself larger is reported as such.
   if (parent === document.body || parent === document.documentElement) return undefined;
   if (!showsOverflow(around, 'x') || !showsOverflow(around, 'y')) return undefined;
-  const own = element.getBoundingClientRect();
   const box = parent.getBoundingClientRect();
   // Boxes without a height hold floats or are there only to keep things together.
   if (box.width < 2 || box.height < 2 || own.width < 2 || own.height < 2) return undefined;
   const over = {
-    right: own.right - box.right,
-    left: box.left - own.left,
-    bottom: own.bottom - box.bottom,
-    top: box.top - own.top,
+    right: Math.min(own.right, area.x[1]) - box.right,
+    left: box.left - Math.max(own.left, area.x[0]),
+    bottom: Math.min(own.bottom, area.y[1]) - box.bottom,
+    top: box.top - Math.max(own.top, area.y[0]),
   };
   const sides = Object.entries(over).filter(([, by]) => by > TOLERANCE);
   if (!sides.length) return undefined;
+  // An empty box disturbs nobody, wherever it lies.
+  const next = hasContent(element)
+    ? nextBelow(own, element.nextElementSibling, parent.nextElementSibling)
+    : undefined;
+  if (!hasEdges(parent) && !next) return undefined;
   const amounts = sides.map(([side, by]) => `${Math.round(by)}px at the ${side}`).join(' and ');
-  const next = element.nextElementSibling ?? parent.nextElementSibling;
-  const other = next?.getBoundingClientRect();
-  const isOver =
-    other &&
-    Math.min(own.right, other.right) - Math.max(own.left, other.left) > TOLERANCE &&
-    Math.min(own.bottom, other.bottom) - Math.max(own.top, other.top) > TOLERANCE;
-  return `it is ${amounts} larger than ${nameOf(parent)} around it (${Math.round(box.width)}×${Math.round(box.height)}px)${isOver ? `, and lies on ${nameOf(next!)}` : ''}`;
+  return `it is ${amounts} larger than ${nameOf(parent)} around it (${Math.round(box.width)}×${Math.round(box.height)}px)${next ? `, and lies on ${nameOf(next)}` : ''}`;
 }
 
 /**
@@ -152,23 +179,6 @@ function valueCut(element: HTMLElement): string | undefined {
 /** Most texts that are compared with each other. */
 const MAX_TEXTS = 3000;
 
-/** Whether an element or something between it and one around it hides what is below. */
-function isOpaque(element: Element, until: Element | null): boolean {
-  for (let node: Element | null = element; node && node !== until; node = layoutParent(node)) {
-    const { backgroundColor, backgroundImage } = getComputedStyle(node);
-    if (backgroundImage !== 'none' || !/^(?:transparent|rgba\(.*, 0\))$/.test(backgroundColor))
-      return true;
-  }
-  return false;
-}
-
-/** The nearest element around two others. */
-function around(a: Element, b: Element): Element | null {
-  const chain = new Set<Element>();
-  for (let node: Element | null = a; node; node = layoutParent(node)) chain.add(node);
-  return nearest(b, (node) => chain.has(node)) ?? null;
-}
-
 /**
  * Find texts that are printed on other texts, so that neither can be read. What covers a text with a
  * background of its own, like a menu, is no such case.
@@ -205,7 +215,8 @@ export function textsOnTexts(elements: Element[], tools: Tools): Found[] {
       );
       if (atA < 0 || atB < 0) continue;
       const [upper, lower] = atA < atB ? [a.element, b.element] : [b.element, a.element];
-      if (isOpaque(upper, around(upper, lower)) || isFaded(upper) || isFaded(lower)) continue;
+      if (hidesBelow(upper, commonParent(upper, lower)) || isFaded(upper) || isFaded(lower))
+        continue;
       found.push({
         problem: 'overlapping texts',
         element: upper,

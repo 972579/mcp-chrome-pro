@@ -958,7 +958,8 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     const { asLocator, isElementVisible } = injected!.utils;
     const page = document.scrollingElement ?? document.documentElement;
     const found = findProblems(root, {
-      isVisible: isElementVisible,
+      // The second question is about what is folded away, for example in a closed <details>.
+      isVisible: (element) => isElementVisible(element) && element.checkVisibility(),
       pointOf: clickPoint,
       coverAt(point, element) {
         const receiver = injected!.retarget(element, 'button-link') ?? element;

@@ -2,6 +2,8 @@
 import { misfits, stackingReason, textsOnTexts, unevenRows } from './fit';
 import {
   childrenOf,
+  commonParent,
+  hidesBelow,
   isClipped,
   isInSight,
   isPinned,
@@ -33,7 +35,11 @@ function everything(root: Element): Element[] {
   const visit = (element: Element) => {
     if (found.length >= MAX_ELEMENTS) return;
     found.push(element);
-    childrenOf(element).forEach(visit);
+    // What is folded away keeps the place it would have.
+    const isFolded = element instanceof HTMLDetailsElement && !element.open;
+    childrenOf(element).forEach((child) => {
+      if (!isFolded || child.localName === 'summary') visit(child);
+    });
   };
   visit(root);
   return found;
@@ -158,6 +164,31 @@ function cutTexts(elements: Element[], tools: Tools): Found[] {
   return found;
 }
 
+/** Component libraries give their popups a level of a thousand and more. */
+const LAYER_LEVEL = 900;
+
+/** Whether an element is a dialog, a menu or the like, which lies on the page as long as it is open. */
+const isLayer = (element: Element) =>
+  element.matches(LAYERS) ||
+  (Number(getComputedStyle(element).zIndex) >= LAYER_LEVEL && isPositioned(element));
+const isPositioned = (element: Element) => getComputedStyle(element).position !== 'static';
+
+/**
+ * Whether what is on top of a control is a part of the same one, like the text that a select box
+ * shows above its field. It does not hide the control, and both are close together in the page.
+ * @param element The control.
+ * @param cover What is on top.
+ */
+function isSameControl(element: Element, cover: Element): boolean {
+  const around = commonParent(element, cover);
+  const depth = (node: Element) => {
+    let count = 0;
+    for (let at: Element | null = node; at && at !== around; at = layoutParent(at)) count += 1;
+    return count;
+  };
+  return !!around && depth(element) <= 3 && depth(cover) <= 3 && !hidesBelow(cover, around);
+}
+
 /**
  * Find controls in the window that something else covers. What a dialog covers, or what can be
  * scrolled out from under a fixed bar, is as it should be.
@@ -179,7 +210,7 @@ function covered(elements: Element[], tools: Tools): Found[] {
     if (isClipped(element) || !isInSight(point, element)) continue;
     const cover = tools.coverAt(point, element);
     if (!cover || nearest(element, (node) => node === cover)) continue;
-    if (nearest(cover, (node) => node.matches(LAYERS))) continue;
+    if (nearest(cover, isLayer) || isSameControl(element, cover)) continue;
     const area = cover.getBoundingClientRect();
     if (area.width * area.height > (innerWidth * innerHeight) / 2) continue;
     const upper = point.y < innerHeight / 2;

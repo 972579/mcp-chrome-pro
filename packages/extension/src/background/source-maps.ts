@@ -6,12 +6,15 @@ import { originalPositionFor, TraceMap } from '@jridgewell/trace-mapping';
 import { within } from './clock';
 
 /** Largest map that is read, in bytes. */
-const MAX_BYTES = 20_000_000;
-/** Longest time for one map. The place in the compiled file is good enough when it takes longer. */
-const LOAD_MS = 2000;
-/** How long a map is kept, because a development server makes a new one after every change. */
-const KEEP_MS = 30_000;
-const MAX_KEPT = 20;
+const MAX_BYTES = 10_000_000;
+/**
+ * Longest time to wait for a map. The place in the compiled file is good enough when it takes longer,
+ * and the map is there for the next question.
+ */
+const LOAD_MS = 800;
+/** How long a map is kept. One of a changed stylesheet has another key. */
+const KEEP_MS = 300_000;
+const MAX_KEPT = 12;
 
 /** The part of a stylesheet's header that leads to its map. */
 export interface MappedSheet {

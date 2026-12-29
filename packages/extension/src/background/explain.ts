@@ -211,6 +211,30 @@ function explainerOf(
     const at = attributes.indexOf('data-vite-dev-id');
     return at < 0 ? undefined : attributes[at + 1].replace(/\?.*$/, '');
   });
+  /**
+   * Ask the browser about an element. Large pages take their time for that, and following variables
+   * asks for the same element again and again.
+   */
+  const asked = new Map<string, Promise<[MatchedStyles, [string, string][], string]>>();
+  const answersFor = (key: string, objectId: string, { pseudo, states }: Question) => {
+    const find = async (): Promise<[MatchedStyles, [string, string][], string]> => {
+      const { nodeId } = await ask('DOM.requestNode', { objectId });
+      if (states?.length) await forceStates(ask, objectId, states);
+      return Promise.all([
+        ask<MatchedStyles>('CSS.getMatchedStylesForNode', { nodeId }),
+        pseudo
+          ? inPage(objectId, valuesInPage, pseudo)
+          : ask('CSS.getComputedStyleForNode', { nodeId }).then(({ computedStyle }) =>
+              computedStyle.map(({ name, value }: any) => [name, value]),
+            ),
+        inPage(objectId, function (this: Element) {
+          return this.ownerDocument.defaultView!.location.origin;
+        }),
+      ]);
+    };
+    if (!asked.has(key)) asked.set(key, find());
+    return asked.get(key)!;
+  };
   /** Whether a stylesheet has styles that somebody is trying out. */
   const isPreview = once(async (id) => {
     if (!sheets.get(id)?.isConstructed) return false;
@@ -227,19 +251,8 @@ function explainerOf(
       const element = elements.get(number);
       if (!element) return undefined;
       const { objectId } = element;
-      const { nodeId } = await ask('DOM.requestNode', { objectId });
-      if (states?.length) await forceStates(ask, objectId, states);
-      const [answer, values, origin] = await Promise.all([
-        ask<MatchedStyles>('CSS.getMatchedStylesForNode', { nodeId }),
-        pseudo
-          ? inPage(objectId, valuesInPage, pseudo)
-          : ask('CSS.getComputedStyleForNode', { nodeId }).then(({ computedStyle }) =>
-              computedStyle.map(({ name, value }: any) => [name, value]),
-            ),
-        inPage(objectId, function (this: Element) {
-          return this.ownerDocument.defaultView!.location.origin;
-        }),
-      ]);
+      const key = [number, pseudo, ...(states ?? [])].join(' ');
+      const [answer, values, origin] = await answersFor(key, objectId, { pseudo, states });
       const matched = pseudo ? stylesOfPart(answer, pseudo.replace(/^::/, '')) : answer;
       const computed = new Map<string, string>(values);
       const open = [...openShorthands(matched), ...(props ?? [])];
@@ -258,22 +271,22 @@ function explainerOf(
       // Everything about places is found out now, so that describing them needs no waiting.
       const places = new Map<Declaration, string>();
       const tried = new Set<string>();
-      for (const declaration of used) {
+      const find = async (declaration: Declaration) => {
         const { sheet, line = 0, column = 0 } = declaration;
-        if (!sheet || places.has(declaration)) continue;
+        if (!sheet) return;
         const header = sheets.get(sheet);
         if (await isPreview(sheet)) {
           tried.add(sheet);
           places.set(declaration, 'tried out with css.preview');
-          continue;
+          return;
         }
         const file = await fileOf(sheet);
         const source =
-          file || !header
-            ? undefined
-            : await originalPlace(ask, header, line, column, String(origin));
-        places.set(declaration, source ?? placeOf(declaration, header, file, String(origin)));
-      }
+          file || !header ? undefined : await originalPlace(ask, header, line, column, origin);
+        places.set(declaration, source ?? placeOf(declaration, header, file, origin));
+      };
+      // All at once, because maps of large projects take a while to load.
+      await Promise.all([...new Set(used)].map(find));
       return {
         decisions,
         computed,

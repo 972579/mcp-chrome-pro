@@ -16,6 +16,8 @@ const good = [
   `.bar{position:sticky;top:0;height:60px;background:#eee;z-index:2}.dots{width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;width:90px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap}.sr2{position:absolute;clip:rect(0 0 0 0);overflow:hidden;width:30px;height:10px}.scroll{width:200px;overflow:auto}.wide{width:3000px}.slides{width:200px;overflow:hidden;display:flex}.slides>div{flex:0 0 200px}.head{width:200px;overflow:hidden}.off{position:absolute;left:-9999px}.switch{position:relative;display:inline-block;width:40px;height:20px}.switch input{opacity:0}.switch span{position:absolute;inset:0;background:#8cf}dialog{position:fixed}
   .pull{width:100px;height:20px}.pull div{margin-right:-10px;height:20px}.menu{position:relative;height:20px}.menu ul{position:absolute;top:0;margin:0;padding:0;background:#fff}.cards{display:flex;width:200px}.cards div{flex:1 1 150px;min-width:0}
   .stack{display:grid}.stack>*{grid-area:1/1}.stack>:first-child{opacity:0}.float div{float:left;width:50px;height:30px}.badge{position:relative;width:60px;height:20px}.badge i{position:absolute;top:-8px;right:-8px}
+  .strip{width:200px;overflow:hidden}.track{display:flex;width:200px;background:#eee}.track>*{flex:0 0 200px}.quiet{height:10px;width:80px}.quiet div{height:16px;margin-bottom:20px}
+  .select{position:relative;width:120px;height:24px;border:1px solid}.select input{width:100px}.select span{position:absolute;left:4px;top:3px;width:100px}.pop{position:absolute;z-index:1002;top:20px;left:200px;width:150px;height:60px;background:#fff}
   .long{width:120px}.tight{line-height:1;height:14px}.moved{width:80px;height:20px}.moved p{transform:translateX(30px);margin:0;width:80px}`,
   `<div class=bar>Bar</div><div style="height:30px"></div><button>Under the bar after scrolling</button>
     <div class=dots>A text that is much too long</div><div class=clamp>One two three four five six seven eight nine ten eleven</div>
@@ -27,6 +29,8 @@ const good = [
     <div class=pull><div></div></div><div class=menu>Text below the menu<ul><li>Menu entry</li></ul></div><div class=cards><div>One</div><div>Two</div></div>
     <div class=stack><p>Slide one</p><p>Slide two</p></div><div class=float><div></div><div></div></div><br><div class=badge>Inbox<i>3</i></div>
     <input class=long value="https://example.com/a/very/long/address/that/never/fits/into/a/field"><div class=tight>Tight <b>line</b></div><div class=moved><p>Moved</p></div>
+    <div class=strip><div class=track><div>Slide A</div><div>Slide B</div></div></div><div class=quiet><div></div></div><details><summary>More</summary><div style="height:900px">Folded</div></details>
+    <div class=select><input><span>Choose</span></div><div class=pop>Popup</div>
     <div style="height:2000px"></div>`,
 ];
 /** A page whose content is all in a component. Texts and controls can be put into it from outside. */
@@ -126,7 +130,10 @@ test('layout finds what does not fit, and says why something is on top', async (
     found['sticks out div.tall'],
     /^it is 50px at the bottom larger than div\.box around it \(200×40px\)/,
   );
-  assert.match(found['sticks out div.name'], /^its text is \d+px wider than it \(\d+px in 60px\)$/);
+  assert.match(
+    found['sticks out div.name'],
+    /^its text sticks out by \d+px \(\d+px of text in a box of 60px\)$/,
+  );
   assert.match(
     found['squeezed div.icon'],
     /^it should be 120px wide and is 80px, because div\.row has no room/,

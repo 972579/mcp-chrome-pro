@@ -80,6 +80,14 @@ test('a predicate chooses among several responses', async () => {
   assert.equal(await go(code), 2);
 });
 
+test('a predicate that turns down one response after another does not wait for ever', async () => {
+  const code = `await page.evaluate(() => void setInterval(() => fetch('/api/search?n=1'), 60));
+    await page.waitForResponse((r) => r.json().n === '2', { timeout: 600 })`;
+  const { text, ms } = await fail(code, '/search');
+  assert.match(text, /no further matching response within 600ms/);
+  assert.ok(ms < 2500, `${ms} ms`);
+});
+
 test('returning the response shows its data', async () => {
   const value = await go(
     "return await page.waitForResponse('/api/search', () => page.click('#go'))",

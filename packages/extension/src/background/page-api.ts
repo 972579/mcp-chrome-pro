@@ -261,6 +261,7 @@ export const readOnlyMethods = new Set([
   'trace.analyze',
   'onDialog',
   'dialogs',
+  'save',
   'download.expect',
   'download.forget',
   'popup.expect',
@@ -314,6 +315,7 @@ export const pageMethods: Record<
     options?: Options,
   ) {
     const { timeoutMs } = context(run, tabId, options, DEFAULT_NAVIGATION_TIMEOUT_MS);
+    const deadline = Date.now() + timeoutMs;
     const regex =
       pattern.regex !== undefined
         ? new RegExp(pattern.regex, pattern.flags)
@@ -325,7 +327,8 @@ export const pageMethods: Record<
       pattern.glob ?? String(regex),
       run.signal,
     );
-    await waitForState(run, tabId, options?.waitUntil ?? 'domcontentloaded', timeoutMs);
+    const left = Math.max(deadline - Date.now(), 0);
+    await waitForState(run, tabId, options?.waitUntil ?? 'domcontentloaded', left);
     return pageInfo(await requireTab(tabId));
   },
   async waitForLoadState(run, tabId, state = 'load', options?: Options) {
@@ -354,7 +357,7 @@ export const pageMethods: Record<
   },
   'response.wait': (run, tabId, token: string, index: number, options?: Options) => {
     const { timeoutMs } = context(run, tabId, options, DEFAULT_NAVIGATION_TIMEOUT_MS);
-    return nextResponse(token, index, timeoutMs, run.signal);
+    return nextResponse(token, index, timeoutMs, options?.until, run.signal);
   },
   /** End a wait early. Otherwise it reads every further match, although nobody asks for them. */
   'response.forget': async (_run, _tabId, token: string) => forgetResponses(token),
@@ -617,6 +620,8 @@ export const pageMethods: Record<
   // Files and new pages
   setInputFiles: (run, tabId, selector, value: string | string[], options?: Options) =>
     files.setInputFiles(context(run, tabId, options), selector, [value ?? []].flat()),
+  /** Write data to a file, see `saveText`. */
+  save: async (_run, _tabId, name: unknown, text: string) => files.saveText(name, text),
   /** Announce a download. Waits while another script expects one, see `expectDownload`. */
   'download.expect': async (run) => {
     const token = await files.expectDownload(run.signal);

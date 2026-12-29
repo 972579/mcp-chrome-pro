@@ -20,6 +20,7 @@ import type { ResponseData } from '../background/traffic';
 import { PAGE_EVENTS } from '../page-events';
 import { urlMatcher, type UrlPattern } from '../url-pattern';
 import { createExpect, type Subject } from './assertions';
+import { fileText } from './file-text';
 import { help } from './help';
 import { LiveResponse, PageRequest, PageResponse, Route } from './network-objects';
 import { explainUnsupported } from './unsupported';
@@ -617,6 +618,9 @@ class Download {
 const DIALOG_GRACE_MS = 5000;
 const ROUTE_GRACE_MS = 10_000;
 
+/** How long `waitForResponse` waits after its action. */
+const RESPONSE_TIMEOUT_MS = 20_000;
+
 /** Whether a text given to evaluate is a function rather than an expression. */
 const isFunctionText = (text: string) =>
   /^\s*(async\s*)?(\([^)]*\)|[\w$]+)\s*=>|^\s*(async\s+)?function\b/.test(text);
@@ -752,8 +756,11 @@ class Page {
       const id = await token;
       try {
         await action?.();
+        // One limit for all responses, however many the predicate turns down.
+        const timeout = options?.timeout ?? RESPONSE_TIMEOUT_MS;
+        const limits = { timeout, until: Date.now() + timeout };
         for (let index = 0; ; index += 1) {
-          const data = await this._call<ResponseData>('response.wait', id, index, options);
+          const data = await this._call<ResponseData>('response.wait', id, index, limits);
           const response = new PageResponse(data);
           if (typeof match !== 'function' || (await match(response))) return response;
         }
@@ -1174,6 +1181,15 @@ class Page {
     return this._call('request', url, options);
   }
   /**
+   * Write data to a new file on the user's computer, for example rows that are too many to return.
+   * @param name File name such as `orders.csv`; its ending decides how rows are written.
+   * @param data Text, or anything that JSON can hold; for `.csv` a list of rows or objects.
+   * @returns Path and size of the file.
+   */
+  async save(name: string, data: unknown): Promise<{ path: string; bytes: number }> {
+    return this._call('save', name, fileText(String(name), data));
+  }
+  /**
    * Run `action` and return the download it starts. Without an action, later calls are held back
    * until the download is expected, so that the step that starts it cannot come first.
    * @param action Step that starts the download.
@@ -1298,6 +1314,11 @@ const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor a
 ) => (...args: unknown[]) => Promise<unknown>;
 const state: Record<string, unknown> = {};
 
+/** More of one text never fits into a result, so it need not leave the worker. */
+const MAX_TEXT_CHARS = 40_000;
+/** Console output of one script that is kept. A loop can write without end. */
+const MAX_LOG_CHARS = 1_000_000;
+
 /**
  * Run one script and report its result.
  * @param message Run request with the code and the starting tab.
@@ -1309,8 +1330,14 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
   listeners.clear();
   waits.clear();
   const page = new Page(message.page);
-  const log = (...values: unknown[]) =>
-    post({ type: 'log', runId, text: values.map(format).join(' ') });
+  let logged = 0;
+  const log = (...values: unknown[]) => {
+    if (logged > MAX_LOG_CHARS) return;
+    const text = values.map(format).join(' ').slice(0, MAX_TEXT_CHARS);
+    logged += text.length;
+    const more = logged > MAX_LOG_CHARS ? '\n… later console output was dropped' : '';
+    post({ type: 'log', runId, text: text + more });
+  };
   const console = { log, info: log, debug: log, warn: log, error: log };
   const tabs = {
     list: () => call(page._id, 'tabs.list'),
@@ -1324,7 +1351,9 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
     const body = `{${message.code}\n}`;
     const script = new AsyncFunction('page', 'tabs', 'state', 'console', 'expect', body);
     const value = await script(page, tabs, state, console, expect);
-    post({ type: 'done', runId, output: value === undefined ? undefined : format(value) });
+    const output = value === undefined ? undefined : format(value);
+    const outputLength = output?.length;
+    post({ type: 'done', runId, output: output?.slice(0, MAX_TEXT_CHARS), outputLength });
   } catch (error) {
     post({ type: 'done', runId, error: describe(error) });
   }

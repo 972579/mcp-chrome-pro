@@ -13,6 +13,7 @@ import { untilAborted, within } from './clock';
 import { activate, hold, release } from './debugger';
 import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
+import { fitOutput } from './output';
 import { refusePrivateUrl } from './private-pages';
 import { ScriptEvents } from './script-events';
 import { Steps, type Step, type Timings } from './steps';
@@ -23,7 +24,6 @@ import { takeTurn } from './turns';
 import { anyTabMethods, mayNavigate, pageMethods, readOnlyMethods, type Run } from './page-api';
 
 const OFFSCREEN_URL = 'offscreen.html';
-const MAX_OUTPUT_CHARS = 30_000;
 /** Time a script gets to finish after its calls were aborted, before its worker is terminated. */
 const GRACE_MS = 300;
 /** Time that calls a script did not await get to finish before the next script may use the tab. */
@@ -65,7 +65,14 @@ export type FromSandbox =
       args: unknown[];
     }
   | { type: 'log'; session: string; runId: number; text: string }
-  | { type: 'done'; session: string; runId: number; output?: string; error?: string };
+  | ({ type: 'done'; session: string; runId: number } & Outcome);
+
+/** How a script ended. A long `output` is cut in the worker; `outputLength` is its whole length. */
+interface Outcome {
+  output?: string;
+  outputLength?: number;
+  error?: string;
+}
 
 interface ActiveRun extends Run {
   runId: number;
@@ -76,7 +83,7 @@ interface ActiveRun extends Run {
   steps: Steps;
   /** When the script reaches its time limit; undefined until it starts. */
   endsBy?: number;
-  finish: (result: { output?: string; error?: string }) => void;
+  finish: (result: Outcome) => void;
   /** Break the run off, wherever it is, without waiting for its worker. */
   stop: (reason: string) => void;
 }
@@ -306,9 +313,7 @@ async function execute(
     return waited;
   };
   let finish!: ActiveRun['finish'];
-  const finished = new Promise<{ output?: string; error?: string }>(
-    (resolve) => (finish = resolve),
-  );
+  const finished = new Promise<Outcome>((resolve) => (finish = resolve));
   const runId = ++lastRunId;
   const events = new ScriptEvents((listener, data) =>
     connection.postMessage({ type: 'event', session, runId, listener, data } satisfies ToSandbox),
@@ -454,15 +459,15 @@ async function execute(
  * Build the tool result: where the script ended up, its logs, and its value or error.
  * @param run Finished run.
  * @param tabId Tab the script started on.
- * @param result Output or error from the sandbox.
+ * @param outcome Output or error from the sandbox.
  */
 async function format(
   run: ActiveRun,
   tabId: number,
-  result: { output?: string; error?: string },
+  { output, outputLength, error }: Outcome,
 ): Promise<ToolResult> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-  const lines = [
+  const head = [
     tab ? `[tab ${tabId}] ${tab.title} ${tab.url}` : `[tab ${tabId}] closed`,
     ...run.notes,
     ...(run.slept >= SLEEP_HINT_MS
@@ -470,15 +475,9 @@ async function format(
           `Note: ${run.slept / 1000}s went into waitForTimeout. page.waitForResponse() and locator.waitFor() return as soon as the result is there.`,
         ]
       : []),
-    ...run.logs,
-    ...(result.error !== undefined ? [`Error: ${result.error}`] : []),
-    ...(result.output !== undefined ? [`=> ${result.output}`] : []),
   ];
-  let text = lines.join('\n');
-  if (text.length > MAX_OUTPUT_CHARS) {
-    text = `${text.slice(0, MAX_OUTPUT_CHARS)}\n… ${text.length - MAX_OUTPUT_CHARS} more characters; return less data.`;
-  }
-  return { content: [{ type: 'text', text }, ...run.images], isError: result.error !== undefined };
+  const text = fitOutput({ head, logs: run.logs, error, output, outputLength });
+  return { content: [{ type: 'text', text }, ...run.images], isError: error !== undefined };
 }
 
 /**

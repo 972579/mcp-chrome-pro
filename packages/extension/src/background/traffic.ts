@@ -331,6 +331,8 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
  * @param token Token from `expectResponses`.
  * @param index Position among the matches, starting at 0.
  * @param timeoutMs Time limit.
+ * @param until When the time is over, if it began before this call, because earlier responses did
+ *   not satisfy the script.
  * @param signal Abort signal of the current run.
  * @returns The response; rejects when the request failed or nothing matched in time.
  */
@@ -338,11 +340,12 @@ export async function nextResponse(
   token: string,
   index: number,
   timeoutMs: number,
+  until: number | undefined,
   signal?: AbortSignal,
 ): Promise<ResponseData> {
   const expectation = expectations.get(token);
   if (!expectation) throw new ToolError('waitForResponse: this wait has already ended');
-  const deadline = Date.now() + timeoutMs;
+  const deadline = until ?? Date.now() + timeoutMs;
   while (expectation.found.length <= index) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new ToolError(noResponse(expectation, timeoutMs));

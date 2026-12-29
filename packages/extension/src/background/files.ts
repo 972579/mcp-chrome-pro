@@ -226,3 +226,34 @@ export async function waitForPopup(ctx: OperationContext, token: string): Promis
   await waitForLoadState(id, 'domcontentloaded', ctx.timeoutMs, ctx.signal);
   return id;
 }
+
+/** Kinds of files a script may write. None of them runs when it is opened by mistake. */
+const DATA_FILE = /\.(?:json|jsonl|csv|tsv|txt|md|xml|log)$/i;
+/** Chrome refuses larger messages to the bridge; base64 adds a third. */
+const MAX_FILE_BYTES = 40 * 1024 * 1024;
+
+/**
+ * Write text to a new file in the bridge's files folder, for data that is too long for a result.
+ * @param name File name without a folder.
+ * @param text Content.
+ * @returns Where the file is and how large.
+ */
+export async function saveText(
+  name: unknown,
+  text: string,
+): Promise<{ path: string; bytes: number }> {
+  if (typeof name !== 'string' || /[\\/]/.test(name) || !DATA_FILE.test(name))
+    throw new ToolError(
+      'page.save needs a file name without a folder, ending in .json, .jsonl, .csv, .tsv, .txt, .md, .xml or .log. The result tells where the file is.',
+    );
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > MAX_FILE_BYTES)
+    throw new ToolError(
+      `page.save: ${Math.round(bytes.length / 1024 / 1024)} MB are too much for one file, the limit is 40 MB. Use several.`,
+    );
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const { path } = await askBridge('saveFile', { name, base64: btoa(binary) });
+  return { path, bytes: bytes.length };
+}

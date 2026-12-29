@@ -13,6 +13,7 @@ A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .c
     'page.snapshot({selector, search, maxChars}): accessibility tree with refs, always complete. search is a regular expression that keeps matching lines and their parents.',
   markdown:
     'page.markdown({selector, links, maxChars}): the article or main content as Markdown, without menus, forms and hidden parts. links:true keeps addresses. locator.markdown() does one element.',
+  save: 'const {path} = await page.save("orders.csv", rows) writes data to a new file and returns where it is; use it instead of returning more than some thousand characters. Text stays as it is, .csv takes lists or objects, everything else becomes JSON. UTF-8; for Excel put "\\ufeff" before a text. Files go to ~/.mcp-chrome-pro/files.',
   screenshot:
     'page.screenshot({fullPage, selector, clip:{x,y,width,height}, type:"jpeg|png"}) attaches an image to the result; long pages become up to 4 images. {labels:true} marks the controls in the viewport with their refs, for icons and maps.',
   console:

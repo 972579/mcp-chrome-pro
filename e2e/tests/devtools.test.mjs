@@ -132,6 +132,34 @@ test('viewport size can be changed and restored', async () => {
   assert.deepEqual(await b.mcp.run(code, { tab: await b.open('/tall') }), [400, true]);
 });
 
+test('large data goes into a file, and long logs do not hide the result', async () => {
+  const tab = await b.open('/app');
+  const code = `const rows = Array.from({ length: 20000 }, (_, i) => ({ id: i, name: '订单, ' + i }));
+    const file = await page.save('orders.csv', rows); return file`;
+  const { path: file, bytes } = await b.mcp.run(code, { tab });
+  assert.ok(file.startsWith(path.join(b.chrome.home, 'files')), file);
+  assert.equal(path.basename(file), 'orders.csv');
+  const content = fs.readFileSync(file, 'utf8').split('\n');
+  assert.deepEqual(
+    [content[0], content[20000], content.length],
+    ['id,name', '19999,"订单, 19999"', 20002],
+  );
+  assert.equal(fs.statSync(file).size, bytes);
+  for (const name of ['../a.json', '/tmp/a.json', 'run.sh', '.zshrc']) {
+    const { text } = await b.mcp.call('run', { tab, code: `await page.save('${name}', 'x')` });
+    assert.match(text, /needs a file name without a folder/, name);
+  }
+  const noisy = "for (let i = 0; i < 9000; i++) console.log('line', i); ";
+  const long = await b.mcp.call('run', { tab, code: `${noisy} return 'x'.repeat(50000)` });
+  assert.match(
+    long.text,
+    /line 0\n[\s\S]*left out[\s\S]*line 8999\n=> x+\n… \d+ more characters; .*page\.save/,
+  );
+  const failed = await b.mcp.call('run', { tab, code: `${noisy} throw new Error('at the end')` });
+  assert.match(failed.text, /line 8999\nError: at the end/);
+  assert.ok(failed.text.length < 31000);
+});
+
 test('script errors point at the line, page errors keep their message', async () => {
   const tab = await b.open('/app');
   assert.match(

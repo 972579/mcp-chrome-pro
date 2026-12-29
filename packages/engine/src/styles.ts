@@ -112,6 +112,25 @@ const adopt = (root: Document | ShadowRoot, sheet: CSSStyleSheet) =>
 const drop = (root: Document | ShadowRoot, sheet: CSSStyleSheet) =>
   (root.adoptedStyleSheets = root.adoptedStyleSheets.filter((other) => other !== sheet));
 
+/** Sheet that holds a page still, and where it is. */
+let still: { sheet: CSSStyleSheet; roots: (Document | ShadowRoot)[] } | undefined;
+
+/**
+ * Hold the page still for an image, or let it go on.
+ * @param on Whether animations jump to their end.
+ */
+export function holdStill(on: boolean): void {
+  still?.roots.forEach((root) => drop(root, still!.sheet));
+  still = undefined;
+  if (!on) return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    '*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}',
+  );
+  still = { sheet, roots: styleRoots() };
+  still.roots.forEach((root) => adopt(root, sheet));
+}
+
 /** All style rules of a sheet, those inside of `@media` and the like included. */
 function styleRules(rules: CSSRuleList): CSSStyleRule[] {
   return [...rules].flatMap((rule) => [

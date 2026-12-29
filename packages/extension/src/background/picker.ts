@@ -1,6 +1,11 @@
 /** Lets the user point at an element for the model. */
-import { callEngine, type OperationContext } from './engine-client';
+import type { PointedElement } from '@mcp-chrome-pro/engine';
+import { callEngine, enterFrame, type OperationContext } from './engine-client';
 import { ToolError } from './errors';
+import { inspect } from './styles';
+
+/** Deepest nesting of iframes that is followed. */
+const MAX_DEPTH = 5;
 
 /**
  * Runs in the page: highlight the element under the mouse and wait for a click or Escape.
@@ -53,10 +58,39 @@ function pickInPage(prompt: string): Promise<{ x: number; y: number } | null> {
 }
 
 /**
+ * Find the element at a point, going into iframes.
+ * @param tabId Tab id.
+ * @param point Point in the main viewport.
+ * @returns The innermost element, with a selector that leads to it from the page. Rejects when it is
+ *   gone.
+ */
+async function elementAt(
+  tabId: number,
+  point: { x: number; y: number },
+): Promise<Pick<PointedElement, 'selector' | 'preview'>> {
+  let frameId = 0;
+  let prefix = '';
+  let at = point;
+  for (let depth = 0; ; depth += 1) {
+    const reply = await callEngine(tabId, frameId, 'describe', at);
+    if (reply.s !== 'ok' || !reply.v) throw new ToolError('The selected element is gone.');
+    const { selector, preview, origin } = reply.v as PointedElement;
+    const found = { selector: prefix + selector, preview };
+    const inner = origin && depth < MAX_DEPTH && (await enterFrame(tabId, frameId, selector));
+    // An iframe that cannot be read is all that there is to select.
+    if (!inner) return found;
+    prefix = inner.prefix(found.selector);
+    frameId = inner.frameId;
+    at = { x: at.x - origin.x, y: at.y - origin.y };
+  }
+}
+
+/**
  * Bring the tab to the front and ask the user to click an element.
  * @param ctx Tab and abort signal.
  * @param prompt What the user should click.
- * @returns Selector and short description of the element.
+ * @returns Selector and short description of the element, also inside of iframes, with its size,
+ *   its place in the layout, and the file of its component if known.
  */
 export async function pickElement(
   ctx: OperationContext,
@@ -90,7 +124,7 @@ export async function pickElement(
   });
   const [result] = await Promise.race([picked, aborted]);
   if (!result?.result) throw new ToolError('The user cancelled the selection.');
-  const reply = await callEngine(tabId, 0, 'describe', result.result);
-  if (reply.s !== 'ok' || !reply.v) throw new ToolError('The selected element is gone.');
-  return reply.v;
+  const { selector, preview } = await elementAt(tabId, result.result);
+  const { box, layout, file } = await inspect(ctx, selector, { props: [] });
+  return { selector, preview, ...(file ? { file } : {}), box, layout };
 }

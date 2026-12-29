@@ -8,8 +8,9 @@
  */
 import { InjectedScript, type ElementState } from '@playwright-injected';
 import { findContent, toMarkdown } from './markdown';
+import { findProblems } from './problems';
 import { skipOutside, skipRepeated, skipUnmatched } from './skip';
-import { addPreview, layoutOf, listPreviews, resetPreviews } from './styles';
+import { addPreview, holdStill, layoutOf, listPreviews, resetPreviews } from './styles';
 import type {
   ActionState,
   EngineOp,
@@ -227,6 +228,11 @@ function read(arg: EngineOps['read']): unknown {
   if (kind === 'count') return queryAll(selector).length;
   if (kind === 'allTextContents') return queryAll(selector).map((e) => e.textContent ?? '');
   if (kind === 'allInnerTexts') return queryAll(selector).map((e) => (e as HTMLElement).innerText);
+  if (kind === 'allBoxes')
+    return queryAll(selector).map((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height };
+    });
   if (kind === 'visible' || kind === 'hidden') {
     // These never wait: a missing element is simply not visible.
     const [first] = queryAll(selector);
@@ -756,6 +762,30 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
   layout({ selector, strict }) {
     return layoutOf(queryOne(selector, strict));
   },
+  problems({ selector, strict }) {
+    const root = queryOne(selector, strict);
+    const { asLocator, isElementVisible } = injected!.utils;
+    const page = document.scrollingElement ?? document.documentElement;
+    const found = findProblems(root, {
+      isVisible: isElementVisible,
+      pointOf: clickPoint,
+      coverAt(point, element) {
+        const receiver = injected!.retarget(element, 'button-link') ?? element;
+        if (injected!.expectHitTarget(point, receiver) === 'done') return undefined;
+        return document.elementFromPoint(point.x, point.y) ?? undefined;
+      },
+      locatorOf: (element) => asLocator('javascript', injected!.generateSelectorSimple(element)),
+    });
+    return {
+      viewport: { width: document.documentElement.clientWidth, height: innerHeight },
+      page: { width: page.scrollWidth, height: page.scrollHeight },
+      ...found,
+    };
+  },
+  still({ on }) {
+    holdStill(on);
+    return null;
+  },
   preview({ owner, css }) {
     const result = addPreview(owner, css);
     const same = result.same.map((entry) => {
@@ -780,6 +810,7 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     return {
       selector: injected!.generateSelectorSimple(element),
       preview: injected!.previewNode(element),
+      origin: element instanceof HTMLIFrameElement ? contentOrigin(element) : undefined,
     };
   },
   frame: frameTokenOf,

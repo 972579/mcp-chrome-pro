@@ -389,6 +389,23 @@ const ENTER = ' >> internal:control=enter-frame >> ';
 const MAX_LISTED_FRAMES = 50;
 
 /**
+ * Go into an iframe that was found in a document.
+ * @param tabId Tab id.
+ * @param frameId Frame that contains the iframe element.
+ * @param selector Selector of the element in that frame.
+ * @returns The frame it shows, and what makes a selector for elements in it out of one for the
+ *   iframe; undefined when it cannot be read.
+ */
+export async function enterFrame(
+  tabId: number,
+  frameId: number,
+  selector: string,
+): Promise<{ frameId: number; prefix: (iframe: string) => string } | undefined> {
+  const child = await childFrame(tabId, frameId, selector);
+  return child.done ? { frameId: child.value, prefix: (iframe) => iframe + ENTER } : undefined;
+}
+
+/**
  * List the iframes of a tab that can be read, nested ones included.
  * @param ctx Tab, timeout and abort signal.
  * @returns `frames`: at most 50 iframes; each parent comes before its children. `unread`: the `src`

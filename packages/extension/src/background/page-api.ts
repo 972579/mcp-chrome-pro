@@ -1,6 +1,6 @@
 /** Methods the script sandbox can call. Each one works on an explicit tab. */
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
-import type { Expectation, ReadKind } from '@mcp-chrome-pro/engine';
+import type { Expectation, LayoutReport, ReadKind } from '@mcp-chrome-pro/engine';
 import * as actions from './actions';
 import { STANDSTILL } from './actions';
 import { sleep, untilAborted } from './clock';
@@ -50,6 +50,7 @@ import {
   type TabSpec,
 } from './tabs';
 import { redactHeaders } from './redact';
+import { diffMark, markPage, type DiffOptions, type MarkOptions } from './visual';
 import { exportPreviews, inspect, previewStyles, resetPreview } from './styles';
 import { analyzeTrace, startTrace, stopTrace } from './trace';
 import { expectResponses, forgetResponses, nextResponse, waitForNetworkIdle } from './traffic';
@@ -78,6 +79,8 @@ export interface Run {
   handedOver: boolean;
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
+  /** Tabs with another window size than the user's, see `setViewportSize`. */
+  resized: Set<number>;
   /** Changes of the main document that a polling loop of the script has seen, by tab. */
   seen: Map<number, number>;
   /**
@@ -163,6 +166,46 @@ export function textToEnter(value: unknown, method: string): string {
   );
 }
 
+/** Window size that a script asks for. */
+interface ViewportSize {
+  width: number;
+  height: number;
+  /** Lay the page out as on a phone, with touch instead of a mouse. */
+  mobile?: boolean;
+  /** Pixels of the screen per CSS pixel; that of the user's screen by default. */
+  scale?: number;
+}
+
+/** Tell the page whether the screen can be touched. */
+const emulateTouch = (tabId: number, enabled: boolean) =>
+  send(tabId, 'Emulation.setTouchEmulationEnabled', { enabled, maxTouchPoints: enabled ? 5 : 1 });
+
+/** Size of the window as the page sees it now. The pixel ratio is not in it: it changes earlier. */
+async function windowSize(tabId: number): Promise<string> {
+  const expression = 'innerWidth + "x" + innerHeight';
+  return (await send(tabId, 'Runtime.evaluate', { expression })).result.value;
+}
+
+/**
+ * Change the size of the window and wait until the page has noticed, which it does a moment after
+ * the command has returned.
+ * @param tabId Target tab.
+ * @param change Changes the size.
+ * @returns Resolves after 250ms at the latest, because the size may have been the same before.
+ */
+async function resizeWindow(tabId: number, change: () => Promise<unknown>): Promise<void> {
+  const before = await windowSize(tabId);
+  await change();
+  for (let i = 0; i < 25 && (await windowSize(tabId)) === before; i += 1) await sleep(10);
+}
+
+/** Give the page the size of its window back. Never rejects: the tab may be gone. */
+async function restoreViewport(tabId: number): Promise<void> {
+  const change = () =>
+    Promise.all([send(tabId, 'Emulation.clearDeviceMetricsOverride'), emulateTouch(tabId, false)]);
+  await resizeWindow(tabId, change).catch(() => undefined);
+}
+
 /** Start of the note about iframes that `page.frames()` left out. */
 const UNREAD_FRAMES = 'Note: page.frames() left out';
 /** Most addresses in that note. */
@@ -242,6 +285,9 @@ export const readOnlyMethods = new Set([
   'evaluateInFrame',
   'frames',
   'inspect',
+  'layout',
+  'visual.mark',
+  'visual.diff',
   'css.preview',
   'css.reset',
   'css.export',
@@ -569,6 +615,28 @@ export const pageMethods: Record<
     await standStill(ctx);
     return inspect(ctx, selector, options);
   },
+  /** Look for problems in the layout of the page or of a part of it. */
+  async layout(run, tabId, options?: Options) {
+    const ctx = context(run, tabId, options);
+    await standStill(ctx);
+    const selector = options?.selector ?? 'body >> nth=0';
+    const { value } = await runEngine(ctx, 'problems', { selector }, 'layout');
+    const { more, ...report } = value as LayoutReport;
+    return more ? { ...report, moreProblems: more } : report;
+  },
+  'visual.mark': (run, tabId, name: string, options?: MarkOptions & Options) =>
+    markPage(context(run, tabId, options), run.session, String(name), options),
+  async 'visual.diff'(run, tabId, name: string, options?: DiffOptions & Options) {
+    const ctx = context(run, tabId, options);
+    const { result, image } = await diffMark(ctx, run.session, String(name), options);
+    if (image && run.images.length < MAX_IMAGES) {
+      run.images.push(image);
+      run.notes.push(
+        `Note: image ${run.images.length} shows "${name}" on the left and now on the right.`,
+      );
+    }
+    return result;
+  },
   'css.preview': (run, tabId, css: string, options?: Options) =>
     previewStyles(context(run, tabId, options), run.session, css, options?.frame),
   'css.reset': (run, tabId, id?: string, options?: Options) =>
@@ -684,24 +752,20 @@ export const pageMethods: Record<
   close: async (_run, tabId) => {
     await chrome.tabs.remove(tabId);
   },
-  async setViewportSize(run, tabId, size: { width: number; height: number } | null) {
-    const width = () => actions.evaluate(context(run, tabId), 'innerWidth', false, undefined);
-    const before = await width();
-    if (size) {
-      await send(tabId, 'Emulation.setDeviceMetricsOverride', {
-        width: size.width,
-        height: size.height,
-        deviceScaleFactor: 0,
-        mobile: false,
-      });
-    } else await send(tabId, 'Emulation.clearDeviceMetricsOverride');
-    // The page learns its new size a moment after the command returns. Restoring the size the
-    // window already had changes nothing, hence the time limit.
-    for (let i = 0; i < 25; i += 1) {
-      const now = await width();
-      if (size ? now === size.width : now !== before) return;
-      await sleep(10, run.signal);
-    }
+  /**
+   * Pretend another window size until the script ends. The user's tab must not stay in the shape of
+   * a phone, and how long the debugger stays connected after a script is not certain.
+   */
+  async setViewportSize(run, tabId, size: ViewportSize | null) {
+    if (!size) return restoreViewport(tabId);
+    const { width, height, scale = 0, mobile = false } = size;
+    if (!run.resized.has(tabId)) run.defer(() => restoreViewport(tabId));
+    run.resized.add(tabId);
+    const metrics = { width, height, deviceScaleFactor: scale, mobile };
+    await resizeWindow(tabId, async () => {
+      await send(tabId, 'Emulation.setDeviceMetricsOverride', metrics);
+      await emulateTouch(tabId, mobile);
+    });
   },
 
   // Tabs

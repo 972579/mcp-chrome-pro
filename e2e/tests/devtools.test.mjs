@@ -23,6 +23,14 @@ const b = useBrowser(12414, {
     });
   },
   '/app': `<title>App</title><button id=go onclick="fetch('/api?q=1',{method:'POST',headers:{authorization:'Bearer t'},body:'{&quot;x&quot;:1}'}).then(r=>r.json()).then(d=>o.textContent=d.method)">Load</button><p id=o></p>`,
+  '/phone':
+    '<title>Phone</title><meta name=viewport content="width=device-width,initial-scale=1"><p>Text',
+  '/framed': (_url, request, response) =>
+    response.end(
+      `<title>Framed</title><iframe src="http://localhost:${request.socket.localPort}/deep" style="position:absolute;left:50px;top:60px;border:5px solid;width:300px;height:200px"></iframe>`,
+    ),
+  '/deep':
+    '<title>Deep</title><button style="position:absolute;left:20px;top:30px;width:100px">Deep</button>',
   '/slow-start':
     '<title>Slow start</title><h1>Hello</h1><script>const end=performance.now()+150;while(performance.now()<end);</script>',
   '/tall':
@@ -126,6 +134,18 @@ test('screenshots of the viewport, the full page and an element, in the backgrou
   assert.equal(run.images.length, 2);
 });
 
+test('a phone is emulated until the script ends', async () => {
+  const tab = await b.open('/phone');
+  const look = `await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints])`;
+  const before = await b.mcp.run(`return ${look}`, { tab });
+  const phone = `await page.setViewportSize({ width: 390, height: 844, mobile: true, scale: 3 })`;
+  assert.deepEqual(await b.mcp.run(`${phone}; return ${look}`, { tab }), [390, 844, 3, 5]);
+  assert.deepEqual(await b.mcp.run(`return ${look}`, { tab }), before);
+  // Also after a script that fails.
+  assert.ok((await b.mcp.call('run', { tab, code: `${phone}; throw new Error('x')` })).isError);
+  assert.deepEqual(await b.mcp.run(`return ${look}`, { tab }), before);
+});
+
 test('viewport size can be changed and restored', async () => {
   const code =
     'const w = () => page.evaluate(() => innerWidth); const a = await w(); await page.setViewportSize({width:400,height:700}); const m = await w(); await page.setViewportSize(null); return [m, await w() === a]';
@@ -206,14 +226,13 @@ test('GIF recordings are saved', async () => {
   assert.ok(bytes.readUInt16LE(6) <= 300);
 });
 
-test('the user can pick an element or cancel', async () => {
-  const tab = await b.open('/app');
+/** Plays the user's part in choosing an element, through a connection of its own. */
+async function userOf(path) {
   const { targetInfos } = await b.chrome.cdp('Target.getTargets');
   const { sessionId } = await b.chrome.cdp('Target.attachToTarget', {
-    targetId: targetInfos.find((t) => t.url.endsWith('/app')).targetId,
+    targetId: targetInfos.find((t) => t.type === 'page' && t.url.endsWith(path)).targetId,
     flatten: true,
   });
-  // Play the user's part through a separate connection.
   const picker = async () => {
     for (;;) {
       const { result } = await b.chrome.cdp(
@@ -225,14 +244,43 @@ test('the user can pick an element or cancel', async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   };
+  const click = async (x, y) => {
+    await picker();
+    // Input goes to the iframe below until the browser has drawn what now covers it.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      const button = type === 'mouseMoved' ? 'none' : 'left';
+      const event = { type, x, y, button, clickCount: 1 };
+      await b.chrome.cdp('Input.dispatchMouseEvent', event, sessionId);
+    }
+  };
+  return { sessionId, picker, click };
+}
+
+test('the user can pick an element in an iframe of another site', async () => {
+  const tab = await b.open('/framed');
+  await b.mcp.run("await page.waitForLoadState('load')", { tab });
+  const { click } = await userOf('/framed');
+  const picked = b.mcp.run('return await page.pickElement()', { tab });
+  // The iframe starts at 50, 60 with a border of 5, and the button in it at 20, 30.
+  await click(50 + 5 + 20 + 40, 60 + 5 + 30 + 10);
+  const { selector, preview, box, layout } = await picked;
+  assert.match(preview, /<button/);
+  assert.deepEqual([box.x, box.y, box.width], [20, 30, 100]);
+  assert.match(layout[0], /position absolute/);
+  assert.equal(
+    await b.mcp.run(`return await page.locator(${JSON.stringify(selector)}).textContent()`, {
+      tab,
+    }),
+    'Deep',
+  );
+});
+
+test('the user can pick an element or cancel', async () => {
+  const tab = await b.open('/app');
+  const { sessionId, picker, click } = await userOf('/app');
   const picked = b.mcp.run("return await page.pickElement('Click Load')", { tab });
-  await picker();
-  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
-    await b.chrome.cdp(
-      'Input.dispatchMouseEvent',
-      { type, x: 20, y: 18, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 },
-      sessionId,
-    );
+  await click(20, 18);
   const { selector } = await picked;
   assert.equal(
     await b.mcp.run(`return await page.locator(${JSON.stringify(selector)}).textContent()`, {

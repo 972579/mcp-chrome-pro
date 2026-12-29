@@ -7,6 +7,7 @@ import { closeSandbox } from './script-runner';
 import { endPreviews } from './styles';
 import { forgetShown } from './snapshot-diff';
 import { forgetSession } from './tabs';
+import { forgetMarks } from './visual';
 
 /** Sessions that have called a tool and have not ended. */
 const sessions = new Set<string>();
@@ -33,6 +34,7 @@ export async function endSession(session: string): Promise<void> {
   const closed = closeSandbox(session);
   Recordings.end(session);
   endPreviews(session);
+  forgetMarks(session);
   await closed;
 }
 

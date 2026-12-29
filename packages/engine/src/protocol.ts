@@ -33,7 +33,8 @@ export type ReadKind =
   | 'checked'
   | 'count'
   | 'allTextContents'
-  | 'allInnerTexts';
+  | 'allInnerTexts'
+  | 'allBoxes';
 
 /**
  * What became of watched input.
@@ -103,6 +104,34 @@ export interface LayoutInfo {
   };
   /** Sentences about display, position, and the flex or grid container. */
   layout: string[];
+}
+
+/** Something that looks wrong on a page. */
+export interface LayoutProblem {
+  problem: 'overflow' | 'covered' | 'cut text' | 'distorted image';
+  /** Tag, id and classes, as in a stylesheet. */
+  element: string;
+  /** Locator of the element in JavaScript syntax. */
+  locator: string;
+  detail: string;
+}
+
+/** Widths of a page and what looks wrong in its layout. */
+export interface LayoutReport {
+  /** Size of the window, and of all that can be scrolled to. */
+  viewport: { width: number; height: number };
+  page: { width: number; height: number };
+  problems: LayoutProblem[];
+  /** Number of problems that are not listed. */
+  more: number;
+}
+
+/** An element at a point. */
+export interface PointedElement {
+  selector: string;
+  preview: string;
+  /** Where its document starts, when it is an iframe. */
+  origin?: Point;
 }
 
 /** What came of styles that are tried out. */
@@ -185,7 +214,14 @@ export interface EngineOps {
   previewReset: { selector: string; owner: string; id?: string };
   /** Id and CSS of the previews of an owner. */
   previewList: { selector: string; owner: string };
-  /** Describe the element at a viewport point as a reusable selector. */
+  /** Look for problems in the layout, as `LayoutReport`. */
+  problems: { selector: string; strict?: boolean };
+  /**
+   * Bring animations to their end and hide the text cursor, or let them go on, so that two images of
+   * the page can be compared.
+   */
+  still: { on: boolean };
+  /** Describe the element at a viewport point as a reusable selector, as `PointedElement`. */
   describe: Point;
   /**
    * Check that a selector is an iframe and return the token of the element, by which its document

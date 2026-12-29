@@ -639,6 +639,7 @@ class Page {
   readonly trace: Record<string, Function>;
   readonly gif: Record<string, Function>;
   readonly css: Record<string, Function>;
+  readonly visual: Record<string, Function>;
 
   constructor(info: PageInfo) {
     this._id = info.id;
@@ -695,6 +696,10 @@ class Page {
           ? this._call('css.reset', undefined, id)
           : this._call('css.reset', id, options),
       export: (options?: Options) => this._call('css.export', options),
+    };
+    this.visual = {
+      mark: (name = 'before', o?: Options) => this._call('visual.mark', name, o),
+      diff: (name = 'before', o?: Options) => this._call('visual.diff', name, o),
     };
     this.gif = {
       start: (o?: Options) => this._call('gif.start', o),
@@ -1138,6 +1143,10 @@ class Page {
   }
   inspect(selector: string, options?: Options) {
     return this.locator(selector).inspect(options);
+  }
+  /** Look for what is wrong with the layout: overflow, covered controls, cut texts, distorted images. */
+  layout(options?: Options) {
+    return this._call('layout', options);
   }
   $$eval(selector: string, fn: Function | string, arg?: unknown) {
     return this.locator(selector).evaluateAll(fn, arg);

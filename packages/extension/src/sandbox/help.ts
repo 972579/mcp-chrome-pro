@@ -19,6 +19,12 @@ A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .c
   inspect:
     'await page.inspect("#save", {props: ["margin", "color"]}) or locator.inspect() tells why an element looks as it does: size, flex or grid context, and for each property the rule that decides, its file and line, and the rules it overrides. Without props: all that the page sets. `file` is the component in development builds of Vue and React up to 18.',
   css: 'await page.css.preview(".card", {marginTop: 8, color: "teal"}) or page.css.preview("css text") tries styles out without touching the page\'s own; also where addStyleTag is blocked. It returns an id, what changed, and withoutEffect: declarations that a stronger rule overrides, so they would not work in the source either. Then page.screenshot(). page.css.reset(id) ends one, reset() all, export() returns the CSS. Previews last until reset, a reload, or the end of the session. Last argument {frame: "iframe#x"} for an iframe.',
+  layout:
+    'await page.layout({selector}) measures what is wrong with a page: overflow (what makes it wider than the window), controls in the window that something covers, texts that are cut without an ellipsis, distorted images. For other sizes call it after setViewportSize in the same run.',
+  visual:
+    'await page.visual.mark("before") keeps how the page looks; after a change, also in a later run or after a reload, await page.visual.diff("before", {ignore: [".clock"], threshold: 0.1}) returns the share of changed pixels, the regions with their elements, and an image with both next to each other. mark takes {selector} or {fullPage: true}. Animations are held at their end.',
+  setViewportSize:
+    'await page.setViewportSize({width: 390, height: 844, mobile: true, scale: 3}) until the script ends or setViewportSize(null). So take screenshots of several sizes in one run: for (const width of [390, 768, 1440]) { await page.setViewportSize({width, height: 900}); await page.screenshot(); }. mobile lays out like a phone, which means 980px wide for pages without a viewport meta tag, and has touch; the user agent stays.',
   console:
     'page.console({level:"error|warning|log", search, limit, clear}) returns console messages and uncaught errors, including those logged before the call.',
   network:
@@ -50,7 +56,7 @@ A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .c
     'await page.trace.start({reload}); …; await page.trace.stop() returns a performance summary and the trace file path. page.trace.analyze(path, insight) gives details on one insight.',
   gif: 'await page.gif.start({fps, maxWidth}); …; await page.gif.stop({path}) saves a recording as a new file and returns its path.',
   pickElement:
-    'page.pickElement("Click the save button") asks the user to click an element and returns its selector. Raise timeoutMs of the run.',
+    'page.pickElement("Click the save button") asks the user to click an element, also in an iframe, and returns its selector, size, layout and, if known, the file of its component. Raise timeoutMs of the run.',
   tabs: 'tabs.list(); tabs.open(url,{newTab}) reuses an open tab with that URL; tabs.use(id | "active" | "part of url or title").',
   frameLocator:
     'page.frameLocator("iframe#pay").getByRole("button") works inside iframes, also cross-origin ones, and so does locator.evaluate(fn).',
@@ -73,6 +79,7 @@ export function help(name?: string): string {
     waitForEvent: 'on',
     frame: 'frames',
     preview: 'css',
+    viewport: 'setViewportSize',
   };
   return (
     TOPICS[topic] ??

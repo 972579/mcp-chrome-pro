@@ -206,9 +206,38 @@ test('a tab in the background has its size back after a look at others', async (
     await page.layout({ widths: [390, 1000], mobile: false }); return [before.slice(0, 2), await size()]`;
   const [before, [width, height, drawn]] = await b.mcp.run(code, { tab });
   assert.deepEqual([width, height], before);
-  assert.deepEqual(drawn.slice(0, 2), [390, 1000], 'the page arranges itself for each size');
+  // Its own size may come first, late from the test before, and 390 once more at the end.
+  const others = drawn.filter((drawnWidth) => drawnWidth !== width);
+  assert.deepEqual(others.slice(0, 2), [390, 1000], 'the page arranges itself for each size');
   const later = 'return await page.evaluate(() => [innerWidth, innerHeight])';
   assert.deepEqual(await b.mcp.run(later, { tab }), before);
+});
+
+test('a size that is changed while a picture is taken stays, and the window has its own back', async () => {
+  // Chrome gives the page its size from before the picture again when the picture is done.
+  const tab = await b.open('/look');
+  const width = 'page.evaluate(() => innerWidth)';
+  const before = await b.mcp.run(`return await ${width}`, { tab });
+  const code = `await page.setViewportSize({ width: 500, height: 600 });
+    const pictures = [page.screenshot(), page.screenshot({ selector: '.box' })];
+    await page.setViewportSize({ width: 800, height: 600 }); await Promise.all(pictures);
+    const changed = await ${width}; page.screenshot().catch(() => undefined); await page.setViewportSize(null);
+    await page.waitForTimeout(300); return [changed, await ${width}]`;
+  assert.deepEqual(await b.mcp.run(code, { tab }), [800, before]);
+  // The same when nobody waits for the picture any more.
+  for (const pause of [0, 5, 10, 20]) {
+    const id = `picture-${pause}`;
+    const shot = `await page.setViewportSize({ width: 500, height: 600 }); await page.screenshot()`;
+    const calling = b.mcp.post({
+      id,
+      method: 'tools/call',
+      params: { name: 'run', arguments: { tab, code: shot } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15 + pause));
+    await b.mcp.post({ method: 'notifications/cancelled', params: { requestId: id } });
+    await calling.catch(() => undefined);
+    assert.equal(await b.mcp.run(`return await ${width}`, { tab }), before, `after ${pause} ms`);
+  }
 });
 
 test('layout looks into components, and at what is put into them', async () => {

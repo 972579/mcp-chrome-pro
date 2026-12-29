@@ -37,7 +37,7 @@ import { compareStyles, measure } from './measure';
 import { pickElement } from './picker';
 import { refusePrivateUrl } from './private-pages';
 import { addRoute, fetchRoute, removeRoutes } from './routes';
-import { pretendScale, takeScreenshot, type ScreenshotOptions } from './screenshot';
+import { pictureTaken, pretendScale, takeScreenshot, type ScreenshotOptions } from './screenshot';
 import type { ScriptEvents } from './script-events';
 import { waiting, type Step } from './steps';
 import { limitText, takeSnapshot, type SnapshotOptions } from './snapshot';
@@ -236,51 +236,48 @@ export interface Resized extends ViewportSize {
   own?: number;
 }
 
-/**
- * Change the size of the window and wait until the page has noticed, which it does a moment after
- * the command has returned. The size is changed whatever the page is doing.
- * @param tabId Target tab.
- * @param change Changes the size. Receives the size before, see `windowSize`.
- * @param width Width to wait for. A page that gets its window back can have the first size of the
- *   script again for some milliseconds, so a change alone does not say that it is over. The height
- *   does not count, because the debugging bar changes it.
- * @returns Resolves after 250ms at the latest, because the size may have been the same before. With
- *   a width it takes up to a second: a tab that was opened a moment ago needs about 250ms, and the
- *   user may have changed the window meanwhile.
- */
-async function resizeWindow(
-  tabId: number,
-  change: (before?: string) => Promise<unknown>,
-  width?: number,
-): Promise<void> {
-  const before = await windowSize(tabId);
-  await change(before);
-  if (before === undefined) return;
-  const deadline = Date.now() + (width === undefined ? 250 : 1000);
-  while (Date.now() < deadline) {
-    const now = await windowSize(tabId);
-    if (now !== before && (width === undefined || parseInt(now ?? '') === width)) return;
-    await sleep(10);
-  }
-}
+/** The script that has given each tab the size it has now. A later one may take over. */
+const resizedBy = new Map<number, Run>();
+/** Time for a page to notice another size, which it does a moment after the command has returned. */
+const NOTICE_MS = 250;
+/** The same when it is known what to wait for. A tab opened a moment ago needs `NOTICE_MS` alone. */
+const RESTORE_MS = 1000;
 
 /**
- * Give the page the size of its window back. Chrome tells the page of a background tab only when it
- * is shown, so until then it would stay as narrow as a phone; an activated tab counts as shown.
+ * Give a page the size of its window back, unless another script has given it a size since then.
+ * Chrome tells the page of a background tab only when it is shown, so until then it would stay as
+ * narrow as a phone; an activated tab counts as shown.
+ * @param run Script that has changed the size, or was about to.
  * @param tabId Target tab.
- * @param own Width of the window itself, if it is known.
- * @returns Resolves when the page has noticed. Never rejects: the tab may be gone.
+ * @param resized Size that the page has now, and the width to wait for. A page that gets its window
+ *   back can have the first size of the script again for some milliseconds, so a change alone does
+ *   not say that it is over. The height does not count, because the debugging bar changes it.
+ * @returns Resolves when the page has noticed, or does not say what it sees. Never rejects: the tab
+ *   may be gone.
  */
-async function restoreViewport(tabId: number, own?: number): Promise<void> {
-  pretendScale(tabId);
-  const change = async () => {
+async function restoreViewport(run: Run, tabId: number, resized: Resized): Promise<void> {
+  const { width, height, own } = resized;
+  try {
     await activate(tabId);
+    await pictureTaken(tabId);
+    if (resizedBy.get(tabId) !== run) return;
+    resizedBy.delete(tabId);
+    pretendScale(tabId);
     await Promise.all([
       send(tabId, 'Emulation.clearDeviceMetricsOverride'),
       emulateTouch(tabId, false),
     ]);
-  };
-  await resizeWindow(tabId, change, own).catch(() => undefined);
+  } catch {
+    // Without a connection there is no other size, either.
+    return;
+  }
+  const deadline = Date.now() + (own === undefined ? NOTICE_MS : RESTORE_MS);
+  while (Date.now() < deadline) {
+    const now = await windowSize(tabId);
+    if (now === undefined) return;
+    if (now !== `${width}x${height}` && (own === undefined || parseInt(now) === own)) return;
+    await sleep(10);
+  }
 }
 
 /** Most window sizes that `layout` looks at. */
@@ -942,33 +939,38 @@ export const pageMethods: Record<
    */
   async setViewportSize(run, tabId, size: ViewportSize | null) {
     const before = run.resized.get(tabId);
-    // Only once: a page that has its window already would be waited for in vain.
     const giveBack = () => {
       const now = run.resized.get(tabId);
       run.resized.delete(tabId);
-      return now && restoreViewport(tabId, now.own);
+      return now && restoreViewport(run, tabId, now);
     };
     if (!size) return giveBack();
     const { width, height, scale = 0, mobile = false } = size;
     if (before === undefined) run.defer(giveBack);
     const resized: Resized = { ...size, own: before?.own };
     run.resized.set(tabId, resized);
+    const seen = await windowSize(tabId);
+    if (!before) resized.own = parseInt(seen ?? '') || undefined;
+    // A page in the background does not draw, and what it arranges when it draws, such as charts,
+    // would keep the old size.
+    await activate(tabId);
+    await pictureTaken(tabId);
+    // From here to the command nothing can come between: a script that is stopped after that gives
+    // the window its size back, and one that was stopped before has done so already.
+    if (run.ended || run.signal.aborted) throw new ToolError('The script has already ended');
+    resizedBy.set(tabId, run);
     pretendScale(tabId, scale);
     const metrics = { width, height, deviceScaleFactor: scale, mobile };
-    const change = async (windowBefore?: string) => {
-      if (!before) resized.own = parseInt(windowBefore ?? '') || undefined;
-      // A page in the background does not draw, and what it arranges when it draws, such as charts,
-      // would keep the old size.
-      await activate(tabId);
-      await send(tabId, 'Emulation.setDeviceMetricsOverride', metrics);
-      await emulateTouch(tabId, mobile);
-    };
-    // There is nothing to wait for when the page has this size already.
+    await Promise.all([
+      send(tabId, 'Emulation.setDeviceMetricsOverride', metrics),
+      emulateTouch(tabId, mobile),
+    ]);
+    // There is nothing to wait for when the page has this size already, or does not say its size.
     const isSame =
       before?.width === width && before.height === height && (before.mobile ?? false) === mobile;
-    await (isSame ? change() : resizeWindow(tabId, change));
-    // A script that was stopped meanwhile has given the window its size back before this.
-    if (run.ended || run.signal.aborted) await restoreViewport(tabId, resized.own);
+    if (isSame || seen === undefined) return;
+    const deadline = Date.now() + NOTICE_MS;
+    while (Date.now() < deadline && (await windowSize(tabId)) === seen) await sleep(10);
   },
 
   // Tabs

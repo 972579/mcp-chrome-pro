@@ -2,7 +2,7 @@
 import type { Point } from '@mcp-chrome-pro/engine';
 import type { ImageContent } from '@mcp-chrome-pro/protocol';
 import { read, STANDSTILL } from './actions';
-import { answerOf, sleep } from './clock';
+import { answerOf, sleep, within } from './clock';
 import { hold, listen, release, send, steady } from './debugger';
 import { runEngine, toPagePoint, type OperationContext } from './engine-client';
 import { messageOf, ToolError } from './errors';
@@ -57,16 +57,58 @@ const SIZE_LIMIT_MS = 10_000;
 const IMAGE_LIMIT_MS = 30_000;
 
 /**
- * Capture a tab, also one in the background. Chrome sends the image once a frame of the tab was
- * shown, but the frame of a background tab only counts as shown when the window draws, too. A
- * window without anything new to draw does not do that in headless Chrome on Linux, and the image
- * never comes. A screencast makes the window draw, and neither the page nor its size notices.
- * Asking for a second image would also help, but two that overlap leave the tab with a wrong size.
+ * The last picture of each tab that is being taken or waits for those before it. Resolves when it
+ * is over, never rejects.
+ */
+const underWay = new Map<number, Promise<void>>();
+/** Longest time to wait for them. Only the picture of a page that hangs takes longer. */
+const PICTURE_MS = 5000;
+
+/**
+ * Wait until no picture of a tab is being taken. Chrome gives the page another size for a picture
+ * and afterwards the one that it had before. When the size is changed meanwhile, or taken back,
+ * the page gets the old one again after that, and keeps it whatever is sent then.
+ * @param tabId Target tab.
+ * @returns Resolves after some seconds at the latest; never rejects.
+ */
+export async function pictureTaken(tabId: number): Promise<void> {
+  const deadline = Date.now() + PICTURE_MS;
+  for (let last; (last = underWay.get(tabId)) && Date.now() < deadline;)
+    await within(last, deadline - Date.now(), undefined);
+}
+
+/**
+ * Capture a tab when the pictures before this one are taken, because two that overlap leave the tab
+ * with a wrong size. One that nobody waits for any more counts as well.
  * @param tabId Tab whose connection the caller holds.
  * @param params Parameters of `Page.captureScreenshot`.
  * @returns The image in base64; rejects when Chrome refuses.
  */
-export async function captureImage(tabId: number, params: object): Promise<string> {
+export function captureImage(tabId: number, params: object): Promise<string> {
+  const earlier = underWay.get(tabId) ?? Promise.resolve();
+  const image = within(earlier, PICTURE_MS, undefined).then(() => captureNow(tabId, params));
+  const over = image.then(
+    () => undefined,
+    () => undefined,
+  );
+  underWay.set(tabId, over);
+  void over.then(() => {
+    if (underWay.get(tabId) === over) underWay.delete(tabId);
+  });
+  return image;
+}
+
+/**
+ * Capture a tab, also one in the background. Chrome sends the image once a frame of the tab was
+ * shown, but the frame of a background tab only counts as shown when the window draws, too. A
+ * window without anything new to draw does not do that in headless Chrome on Linux, and the image
+ * never comes. A screencast makes the window draw, and neither the page nor its size notices.
+ * Asking for a second image would also help, but two must not overlap, see `captureImage`.
+ * @param tabId Tab whose connection the caller holds.
+ * @param params Parameters of `Page.captureScreenshot`.
+ * @returns The image in base64; rejects when Chrome refuses.
+ */
+async function captureNow(tabId: number, params: object): Promise<string> {
   let onReplaced!: (error: Error) => void;
   const replaced = new Promise<never>((_, reject) => (onReplaced = reject));
   replaced.catch(() => undefined);

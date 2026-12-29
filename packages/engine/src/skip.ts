@@ -17,6 +17,42 @@ const MARKED = '[aria-selected=true],[aria-checked=true],:checked';
 /** Elements that count as items although they are laid out like text. */
 const INLINE_ITEMS = 'a,button,[role],[onclick]';
 
+/** What a page is operated by, or divided with. */
+const NOTABLE = new Set(
+  'a button input select textarea summary iframe frame form table h1 h2 h3 h4 h5 h6'.split(' '),
+);
+
+/** Items that are shown for each kind of notable element that the first items do not have. */
+const NEW_KIND_SAMPLE = 5;
+
+/**
+ * Items at the start and at the end of a list among which others than the first are looked for.
+ * Lists that are longer hold data, whose rows are alike, and looking at thousands takes long.
+ */
+const LOOK_AT_START = 200;
+const LOOK_AT_END = 100;
+
+/**
+ * What kind of element something is, as far as that shows without working out its role.
+ * @param element Element.
+ * @returns Its role attribute or its name; for inputs what they are used for, because a list of
+ *   text fields may end with a button that is an input, too.
+ */
+function kindOf(element: Element): string {
+  const role = element.getAttribute('role');
+  if (role) return role;
+  if (!(element instanceof HTMLInputElement)) return element.localName;
+  if (/^(?:button|submit|reset|image)$/.test(element.type)) return 'button';
+  return /^(?:checkbox|radio|range|file|color)$/.test(element.type) ? element.type : 'textbox';
+}
+
+/** Whether an element is worth being seen even late in a list. Components may be anything. */
+const isNotable = (element: Element) =>
+  NOTABLE.has(element.localName) ||
+  element.localName.includes('-') ||
+  element.hasAttribute('role') ||
+  element.hasAttribute('contenteditable');
+
 /** Whether an element takes part in the layout. What is inside one that does not is never shown. */
 const isRendered = (element: Element) => getComputedStyle(element).display !== 'none';
 
@@ -40,7 +76,7 @@ function longRuns(parent: ParentNode & Node): Element[][] {
     const { display } = getComputedStyle(node);
     if (display === 'none') continue;
     const isItem = node.nodeName !== 'BR' && (display !== 'inline' || node.matches(INLINE_ITEMS));
-    const own = `${node.nodeName} ${node.getAttribute('role') ?? ''}`;
+    const own = `${node.nodeName} ${kindOf(node)}`;
     if (!isItem || own !== kind) end();
     kind = own;
     if (isItem) run.push(node);
@@ -71,16 +107,53 @@ function skipItems(plan: (run: Element[]) => Map<Node, string>): Skip {
   };
 }
 
-/** Skip all but the first and the marked items of long lists, and say how many there were. */
+/**
+ * Find items that are not like the first ones: the row with the button that sends a long form, or
+ * a heading between many paragraphs.
+ * @param run Items of a long list.
+ * @returns For each kind of notable element that is not in the first items, the first few with it.
+ */
+function unlikeFirst(run: Element[]): Element[] {
+  /** How often each kind has been seen. */
+  const seen = new Map<string, number>();
+  /** Kinds in the present item that have not been seen often. */
+  const scarce = new Set<string>();
+  const look = (element: Element) => {
+    const kind = kindOf(element);
+    if ((seen.get(kind) ?? 0) < NEW_KIND_SAMPLE) scarce.add(kind);
+  };
+  const lookInside = (element: Element) => {
+    for (let child = element.firstElementChild; child; child = child.nextElementSibling) {
+      if (isNotable(child)) look(child);
+      lookInside(child);
+    }
+  };
+  return run.filter((item, i) => {
+    if (i >= LOOK_AT_START && i < run.length - LOOK_AT_END) return false;
+    scarce.clear();
+    look(item);
+    lookInside(item);
+    const isFirst = i < RUN_SAMPLE;
+    for (const kind of scarce)
+      seen.set(kind, isFirst ? NEW_KIND_SAMPLE : (seen.get(kind) ?? 0) + 1);
+    return !isFirst && scarce.size > 0;
+  });
+}
+
+/**
+ * Skip all but the first items of long lists, and say how many there were. Marked ones stay, and
+ * those that are not like the first ones.
+ */
 export function skipRepeated(): Skip {
   return skipItems((run) => {
     const rest = run.slice(RUN_SAMPLE);
-    const marked = new Set(
-      rest
+    const shown = new Set([
+      ...rest
         .filter((item) => item.matches(MARKED) || item === document.activeElement)
         .slice(0, RUN_SAMPLE),
-    );
-    const skipped = rest.filter((item) => !marked.has(item));
+      ...unlikeFirst(run),
+    ]);
+    const skipped = rest.filter((item) => !shown.has(item));
     const plan = new Map<Node, string>(skipped.map((item) => [item, '']));
     if (skipped.length) plan.set(skipped.at(-1)!, skippedText(skipped.length));
     return plan;

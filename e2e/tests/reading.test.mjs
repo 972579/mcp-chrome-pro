@@ -23,6 +23,19 @@ const b = useBrowser(12434, {
     part.attachShadow({ mode: 'open' }).append(root)</script>`,
   '/shows-parts': '<title>Shows parts</title><iframe src="/parts"></iframe>',
   '/inner': '<button onclick="this.textContent=\'inner hit\'">Inside</button>',
+  // Forms of 50 fields, each with a row of its own around it or not, and the button at the end.
+  '/fields': (url, _q, response) => {
+    const tag = url.searchParams.get('row');
+    const row = (content) => (tag ? `<${tag}>${content}</${tag}>` : content);
+    const fields = Array.from({ length: 50 }, (_, i) =>
+      row(tag ? `<label>field ${i} <input></label>` : `<input aria-label="field ${i}">`),
+    );
+    const end = [
+      '<input type=checkbox aria-label="I agree">',
+      '<input type=submit value="Send it">',
+    ];
+    response.end(`<title>Fields</title><form>${fields.join('')}${end.map(row).join('')}</form>`);
+  },
   // A page that uses its elements again for other things, as frameworks do.
   '/reused': `<title>Reused</title><button id=one onclick="document.title='hit '+this.textContent">View</button><div id=list>${Array.from({ length: 60 }, (_, i) => `<button onclick="document.title='hit '+this.textContent">Delete order ${i}</button>`).join('')}</div>`,
   '/article': `<title>Article</title><nav><a href=/x>Menu entry</a></nav><div class=layout><aside>Advert</aside><div class=content>
@@ -162,6 +175,18 @@ test('long lists are shortened in the page, and a search still finds everything 
     await b.mcp.run(`return await page.locator('${ref}').textContent()`, { tab }),
     'Edit 850',
   );
+});
+
+test('the end of a long form is shown, whatever its rows are made of', async () => {
+  for (const row of ['', 'div', 'li', 'div&component']) {
+    const tab = await b.open(`/fields?row=${row}`);
+    const { text } = await b.mcp.call('snapshot', { tab, full: true });
+    assert.match(text, /button "Send it" \[ref=/, row);
+    assert.match(text, /checkbox "I agree" \[ref=/, row);
+    assert.match(text, /textbox "field 14"/, row);
+    assert.match(text, /… 35 more \w+ items; use search to find one/, row);
+    assert.doesNotMatch(text, /field 15/, row);
+  }
 });
 
 test('labels name the visible controls, also in iframes, without touching the page', async () => {

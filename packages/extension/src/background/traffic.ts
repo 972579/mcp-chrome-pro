@@ -14,10 +14,15 @@ const DATA_TYPES = new Set(['XHR', 'Fetch', 'Document']);
 /** Requests open for longer are long polls, which would keep a page "busy" forever. */
 const LONG_POLL_MS = 10_000;
 const MAX_POST_DATA = 100_000;
+/** Requests that are open for a shorter time say nothing; their answer is probably on its way. */
+const SLOW_MS = 1000;
+/** Most requests that are named when a script fails. */
+const MAX_SLOW = 5;
 
 /** A request that has not finished. */
 interface OpenRequest {
   url: string;
+  method: string;
   startedAt: number;
   /** Whether the page asked for data, as opposed to an asset. */
   data: boolean;
@@ -70,6 +75,7 @@ export async function watchTraffic(tabId: number, holder: string): Promise<() =>
         const { requestId, loaderId, request } = params;
         created.inFlight.set(requestId, {
           url: request.url,
+          method: request.method,
           startedAt: Date.now(),
           data,
           loaderId,
@@ -132,6 +138,24 @@ export function quietTime(tabId: number): number {
 function pendingRequests(entry: Traffic): OpenRequest[] {
   const now = Date.now();
   return [...entry.inFlight.values()].filter(({ startedAt }) => now - startedAt <= LONG_POLL_MS);
+}
+
+/**
+ * Tell what a page has been waiting for, for whoever has to decide whether to wait longer. Includes
+ * what counts as a long poll elsewhere, because a slow query cannot be told from one.
+ * @param tabId Tab that a script works on.
+ * @returns One line for each request for data that has been open for some time, the oldest first, with
+ *   its address and time; empty when there is none, or the tab is not being watched.
+ */
+export function slowRequests(tabId: number): string[] {
+  const now = Date.now();
+  return [...(traffic.get(tabId)?.inFlight.values() ?? [])]
+    .filter(({ data, startedAt, url }) => data && now - startedAt >= SLOW_MS && !isPrivateUrl(url))
+    .slice(0, MAX_SLOW)
+    .map(
+      ({ method, url, startedAt }) =>
+        `${method} ${redactUrl(url).slice(0, 200)} (${((now - startedAt) / 1000).toFixed(1)}s)`,
+    );
 }
 
 /** How long the network must be silent to count as idle; the same as in Playwright. */

@@ -26,7 +26,7 @@ import {
   type FoundTab,
   type PageInfo,
 } from './tabs';
-import { watchTraffic } from './traffic';
+import { slowRequests, watchTraffic } from './traffic';
 import { takeTurn } from './turns';
 import {
   anyTabMethods,
@@ -99,6 +99,35 @@ export function noteRepeats(session: string, code: string): number | undefined {
  */
 const repeatHint = (length: number) =>
   `Note: the first ${length} characters of this script are those of an earlier one. \`state\` keeps functions, too: state.read = async function (page) { … }, then await state.read(page) in later runs.`;
+
+/**
+ * What the client has not been told about the last script that it gave up, by session. It cannot know
+ * what the script had done, because nothing can be sent to it once it has closed the connection.
+ */
+const cutOffs = new Map<string, string>();
+
+/**
+ * Say what the pages of a script go on with after its end, so that the model can decide whether to
+ * wait longer, to stop it in the page or to do something else.
+ * @param tabIds Tabs of the script.
+ * @param mainTab The one it started on, which needs no name.
+ * @param verb Whether this is read now or later.
+ * @returns Text without an end of line, to be put after a sentence; empty when they wait for nothing.
+ */
+function describeWaiting(
+  tabIds: Iterable<number>,
+  mainTab: number,
+  verb: 'waits' | 'waited' = 'waits',
+): string {
+  return [...tabIds]
+    .map((tabId) => ({ tabId, open: slowRequests(tabId) }))
+    .filter(({ open }) => open.length)
+    .map(({ tabId, open }) => {
+      const page = tabId === mainTab ? 'The page' : `Tab ${tabId}`;
+      return ` ${page} still ${verb} for the answer to:${open.map((line) => `\n  ${line}`).join('')}`;
+    })
+    .join('\n');
+}
 
 /** Messages to the sandbox. */
 export type ToSandbox =
@@ -649,7 +678,22 @@ async function execute(
       `The script did not stop within its time limit of ${timeoutMs}ms and was terminated; \`state\` was reset.${step ? ` It was in ${step}.` : ''}`,
     );
   };
-  const onCancel = () => halt(CANCELLED, CANCELLED);
+  const onCancel = () => {
+    // One that has not started has done nothing.
+    if (run.endsBy) {
+      const time = ((Date.now() - run.endsBy + timeoutMs) / 1000).toFixed(1);
+      const step = run.steps.describe();
+      const done = run.steps.describeFinished('that');
+      const lost = `Note: an earlier call got no answer, because the client gave it up after ${time}s. Its script was stopped${step ? ` during ${step}` : ''}.`;
+      cutOffs.set(
+        session,
+        `${lost}${describeWaiting(ready, mainTab, 'waited')}${done ? `\n${done}` : ''}`,
+      );
+    }
+    halt(CANCELLED, CANCELLED);
+  };
+  /** The tab that the script starts on. */
+  let mainTab = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let started = false;
   const aborted = new Promise<never>((_, reject) => {
@@ -670,6 +714,10 @@ async function execute(
     abort.signal.throwIfAborted();
     timer = setTimeout(onTimeout, timeoutMs);
     run.endsBy = Date.now() + timeoutMs;
+    mainTab = tab.id;
+    const cutOff = cutOffs.get(session);
+    if (cutOff) run.notes.push(cutOff);
+    cutOffs.delete(session);
     started = true;
     connection.postMessage({
       type: 'run',
@@ -684,6 +732,8 @@ async function execute(
     events.close();
     const left = await endSteps(run, abort, result.error !== undefined);
     if (left) run.notes.push(left);
+    const waiting = result.error !== undefined && describeWaiting(ready, tab.id);
+    if (waiting) run.notes.push(`Note: only the script has ended.${waiting}`);
     return await format(run, tab.id, result);
   } finally {
     clearTimeout(timer);
@@ -714,6 +764,9 @@ async function format(
   const head = [
     tab ? `[tab ${tabId}] ${tab.title} ${tab.url}` : `[tab ${tabId}] closed`,
     ...run.notes,
+    ...(error !== undefined && tab?.status === 'loading'
+      ? ['Note: the page is still loading.']
+      : []),
     ...(run.repeats ? [repeatHint(run.repeats)] : []),
     ...(run.slept >= SLEEP_HINT_MS
       ? [
@@ -734,6 +787,7 @@ async function format(
 export async function closeSandbox(session: string): Promise<void> {
   sessionEnds.get(session)?.abort(new ToolError(CLIENT_GONE));
   sessionEnds.delete(session);
+  cutOffs.delete(session);
   scripts.delete(session);
   activeRuns.get(session)?.stop(CLIENT_GONE);
   if (port) (await port).postMessage({ type: 'kill', session } satisfies ToSandbox);

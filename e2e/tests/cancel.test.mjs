@@ -103,6 +103,42 @@ test('a script stops when its client is gone', async () => {
   assert.equal(await client.run('return state.kept', { tab }), 1);
 });
 
+test('the next script tells what became of one whose client gave it up', async () => {
+  const client = await new McpClient(b.port).connect();
+  const tab = await openFor(client);
+  const code =
+    "await page.click('#x'); await page.evaluate(() => void fetch('/hangs')); await page.waitForSelector('#never', { timeout: 9000 })";
+  const args = { tab, code };
+  const call = client.post({
+    id: 8,
+    method: 'tools/call',
+    params: { name: 'run', arguments: args },
+  });
+  await sleep(1800);
+  await cancel(client, 8);
+  await call;
+  const { text } = await client.call('run', { tab, code: 'return 1' });
+  assert.match(
+    text,
+    /\nNote: an earlier call got no answer, because the client gave it up after 1\.\ds\. Its script was stopped during waitFor "#never.*", which had run for 1\.\ds.*\. The page still waited for the answer to:\n {2}GET http:\S+\/hangs \(1\.\ds\)\nDone before that, so do not simply repeat it: click "#x"\n=> 1$/,
+  );
+  const again = await client.call('run', { tab, code: 'return 2' });
+  assert.doesNotMatch(again.text, /earlier call/, 'said once');
+  // One that is waiting for its turn has done nothing, so there is nothing to tell.
+  const other = await new McpClient(b.port).connect();
+  const busy = other.run('await page.waitForTimeout(900)', { tab });
+  await sleep(200);
+  const queued = client.post({
+    id: 9,
+    method: 'tools/call',
+    params: { name: 'run', arguments: { tab, code: 'return 3' } },
+  });
+  await sleep(200);
+  await cancel(client, 9);
+  await Promise.all([busy, queued]);
+  assert.doesNotMatch((await client.call('run', { tab, code: 'return 4' })).text, /earlier call/);
+});
+
 test('nothing is left of a session that ends in the middle of a step', async () => {
   const count = async () => {
     const { targetInfos } = await b.chrome.cdp('Target.getTargets');

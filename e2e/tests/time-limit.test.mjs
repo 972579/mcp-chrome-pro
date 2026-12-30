@@ -12,6 +12,9 @@ const b = useBrowser(12440, {
     response.flushHeaders();
     setTimeout(() => response.end(), 6000);
   },
+  '/query':
+    '<title>Query</title><button id=go onclick="fetch(\'/slow?token=s3cret\').then((r) => r.text()).then((t) => (s.textContent = t))">Go</button><p id=s>Loading</p>',
+  '/slow': (_url, _request, response) => void setTimeout(() => response.end('7 rows'), 4000),
 });
 
 /**
@@ -65,4 +68,31 @@ test('scripts that run at the same time name their own step', async () => {
     assert.match(texts[i], new RegExp(`during count "#${name}", which had run for`));
     for (const other of names.filter((n) => n !== name)) assert.ok(!texts[i].includes(`#${other}`));
   });
+});
+
+test('a script that fails says what the page still waits for', async () => {
+  const run = async (code, timeoutMs) => {
+    const client = await new McpClient(b.port).connect();
+    const url = `${b.site.origin}/query`;
+    const { text: opened } = await client.call('tabs', { action: 'open', url, newTab: true });
+    const tab = Number(/\[tab (\d+)\]/.exec(opened)[1]);
+    return (await client.call('run', { tab, code, timeoutMs })).text;
+  };
+  const go = "await page.click('#go');";
+  const [limit, step, quick, fine] = await Promise.all([
+    // The time of the whole script is up, or that of one step.
+    run(`${go} await page.waitForFunction(() => s.textContent !== 'Loading')`, 2000),
+    run(`${go} await page.locator('text=rows').waitFor({ timeout: 1500 })`),
+    // Whoever fails at once learns nothing from a request that has just been sent.
+    run(`${go} throw new Error('mine')`),
+    run(`${go} await page.waitForTimeout(1300); return 1`),
+  ]);
+  const waiting =
+    /\nNote: only the script has ended\. The page still waits for the answer to:\n {2}GET http:\S+\/slow\?token=\S+ \([12]\.\ds\)\n/;
+  for (const text of [limit, step]) {
+    assert.match(text, waiting);
+    assert.ok(!text.includes('s3cret'), text);
+  }
+  assert.match(limit, /\nError: The script reached its time limit of 2000ms/);
+  for (const text of [quick, fine]) assert.doesNotMatch(text, /still waits/);
 });

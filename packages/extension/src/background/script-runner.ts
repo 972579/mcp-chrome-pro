@@ -705,7 +705,7 @@ async function format(
     ...(run.repeats ? [repeatHint(run.repeats)] : []),
     ...(run.slept >= SLEEP_HINT_MS
       ? [
-          `Note: ${run.slept / 1000}s went into waitForTimeout. page.waitForResponse() and locator.waitFor() return as soon as the result is there.`,
+          `Note: ${run.slept / 1000}s went into waitForTimeout. page.waitForResponse() and locator.waitFor() return as soon as the result is there. So does page.waitForFunction(fn, arg, {timeout: ms}), for example instead of a loop with pauses: it repeats fn in the page until that returns a truthy value (an empty array is one), and returns it.`,
         ]
       : []),
   ];

@@ -203,12 +203,24 @@ test('fixed waits are pointed out, short ones are not', async () => {
   const tab = await b.open('/search');
   assert.match(
     (await b.mcp.call('run', { tab, code: 'await page.waitForTimeout(1200); return 1' })).text,
-    /1\.2s went into waitForTimeout\. page\.waitForResponse/,
+    /1\.2s went into waitForTimeout\. page\.waitForResponse.*page\.waitForFunction\(fn, arg, \{timeout: ms\}\)/,
   );
   assert.doesNotMatch(
     (await b.mcp.call('run', { tab, code: 'await page.waitForTimeout(100); return 1' })).text,
     /Note/,
   );
+});
+
+test('waitForFunction does what the note about fixed waits says', async () => {
+  const wait = (timeout) =>
+    `await page.fill('#q', 'x'); await page.click('#go');
+     return await page.waitForFunction((n) => t.rows.length > n && [...t.rows].map((r) => r.innerText), 0, {timeout: ${timeout}})`;
+  const tab = await b.open('/search?ms=1200');
+  const { text, isError } = await b.mcp.call('run', { tab, code: wait(8000) });
+  assert.equal(isError, false, text);
+  assert.match(text, /=> \["x-0","x-1",/);
+  assert.doesNotMatch(text, /Note/);
+  assert.match((await fail(wait(300), '/search?ms=3000')).text, /did not become true in time/);
 });
 
 test('stopping the recorder early marks unfinished requests', async () => {

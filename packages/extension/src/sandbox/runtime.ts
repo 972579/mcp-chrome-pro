@@ -840,7 +840,8 @@ class Page {
   /**
    * Wait for a response whose address contains a text, matches a glob or regular expression, or
    * satisfies a predicate. Watching starts when this is called, before any later step, and ends
-   * with the first match or error; an action can also be passed in.
+   * with the first match or error; an action can also be passed in. With a predicate only the failure
+   * of a request that it accepts is an error: others on the page may fail at any time.
    * @param match Part of the address, glob, regular expression or predicate.
    * @param actionOrOptions Step that causes the request, or the options.
    * @param maybeOptions Options when an action is given; `timeout` in milliseconds.
@@ -861,17 +862,22 @@ class Page {
         await action?.();
         // One limit for all responses, however many the predicate turns down.
         const timeout = options?.timeout ?? RESPONSE_TIMEOUT_MS;
-        const limits = { timeout, until: Date.now() + timeout };
+        const isJudged = typeof match === 'function';
+        const limits = { timeout, until: Date.now() + timeout, isJudged };
         for (let index = 0; ; index += 1) {
           const data = await this._call<ResponseData>('response.wait', id, index, limits);
           const response = new PageResponse(data);
           if (typeof match !== 'function') return response;
           const late = pause(Math.max(limits.until - Date.now(), 0)).then(() => 'late' as const);
-          const isMatch = await Promise.race([match(response), late]);
+          // There is no data in what has failed, so a predicate that looks at it may throw.
+          const judge = async () => match(response);
+          const verdict = data.failure ? judge().catch(() => false) : match(response);
+          const isMatch = await Promise.race([verdict, late]);
           if (isMatch === 'late')
             throw new Error(
               `waitForResponse: the predicate did not decide about ${response.url()} within ${timeout}ms`,
             );
+          if (isMatch && data.failure) throw new Error(`waitForResponse: ${data.failure}`);
           if (isMatch) return response;
         }
       } finally {

@@ -147,6 +147,42 @@ test('a predicate gets a redirect also when what it leads to is slow or fails', 
   assert.match(cut, /GET http:\S+\/api\/cut failed: net::/);
 });
 
+test('a wait is not over because some other request has failed', async () => {
+  /** Wait for a response while the page runs some code. */
+  const wait = (match, code, timeout = 2000) =>
+    `const r = await page.waitForResponse(${match}, () => page.evaluate(() => { ${code} }), { timeout: ${timeout} }); return r.json().n`;
+  const fails = "fetch('/api/cut').catch(() => 0);";
+  const answers = "setTimeout(() => fetch('/api/search?n=1'), 100);";
+  assert.equal(await go(wait("(r) => r.url().includes('/search')", fails + answers)), 1);
+  // One that looks into the data finds none in what has failed.
+  assert.equal(await go(wait("(r) => r.json().n === '1'", fails + answers)), 1);
+  // The one that is waited for ends the wait at once.
+  const { text, ms } = await fail(wait("(r) => r.url().endsWith('/api/cut')", fails), '/search');
+  assert.match(text, /waitForResponse: GET http:\S+\/api\/cut failed: net::/);
+  assert.ok(ms < 1500, `${ms} ms`);
+  const { text: late } = await fail(
+    wait("(r) => r.url().includes('/nothing')", fails, 400),
+    '/search',
+  );
+  assert.match(late, /matching response within 400ms\. Failed:\n {2}GET http:\S+\/api\/cut: net::/);
+});
+
+test('a request that the page has cancelled makes room for the next one', async () => {
+  // Like a search box that asks again with every key and gives the earlier request up.
+  const typing = `const one = new AbortController();
+    fetch('/api/search?n=1&ms=1000', { signal: one.signal }).catch(() => 0);
+    setTimeout(() => { one.abort(); fetch('/api/search?n=2'); }, 100);`;
+  for (const match of ["'/api/search'", "(r) => r.url().includes('/api/search')"]) {
+    const code = `const r = await page.waitForResponse(${match}, () => page.evaluate(() => { ${typing} })); return r.json().n`;
+    assert.equal(await go(code), 2, match);
+  }
+  const { text } = await fail(
+    `await page.waitForResponse('n=1', () => page.evaluate(() => { ${typing} }), { timeout: 400 })`,
+    '/search',
+  );
+  assert.match(text, /Cancelled by the page:\n {2}GET http:\S+\/api\/search\?n=1/);
+});
+
 test('a recording has every step of a redirect', async () => {
   const record = (options) =>
     go(`await page.network.start(${options}); await page.evaluate(() => fetch('/api/save', { method: 'POST', body: 'x' }).then((r) => r.text()));

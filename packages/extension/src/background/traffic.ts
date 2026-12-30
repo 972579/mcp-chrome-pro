@@ -215,6 +215,8 @@ export interface ResponseData {
   /** Credential headers are hidden; the body is what the script asked for and stays complete. */
   headers: Record<string, string>;
   body: string;
+  /** Why there was no response after all; the status is 0 then, unless it came before that. */
+  failure?: string;
 }
 
 /** A body as the protocol delivers it. */
@@ -267,11 +269,14 @@ export async function responseBody(
 }
 
 interface Expectation {
-  /** Matching responses, or why there is none, and when each came. */
-  found: { item: ResponseData | { error: string }; at: number }[];
+  /** Matching responses, those that failed included, and when each came. */
+  found: { item: ResponseData; at: number }[];
   /** Requests that matched and have not been answered in full, by the browser's id. */
   open: Map<string, Awaited>;
-  /** Addresses of data requests that did not match, for the timeout message. */
+  /** Requests that matched and came to nothing, for the timeout message. */
+  failed: string[];
+  cancelled: string[];
+  /** Addresses of data requests that did not match, for the same. */
   others: string[];
   wake: () => void;
   stop: () => void;
@@ -295,6 +300,10 @@ interface Awaited extends Omit<ResponseData, 'body'> {
  * waits for an address wants the data, not the way there. A predicate can tell them apart, so it is
  * asked about the data first and about the redirects after that, or when there will be no data: when
  * the last request fails, or takes longer than the script waits.
+ *
+ * A request that the page itself has cancelled is no answer and no failure: search boxes give up the
+ * earlier request with every key, and the next one brings what the script waits for. Documents are
+ * different, because what becomes a download is reported as cancelled, and nothing comes after it.
  * @param tabId Target tab.
  * @param pattern Which responses to report.
  * @returns Token for `nextResponse` and `forgetResponses`.
@@ -307,11 +316,13 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
   const expectation: Expectation = {
     found: [],
     open,
+    failed: [],
+    cancelled: [],
     others: [],
     wake: () => {},
     stop: () => {},
   };
-  const report = (item: ResponseData | { error: string }) => {
+  const report = (item: ResponseData) => {
     expectation.found.push({ item, at: Date.now() });
     expectation.wake();
   };
@@ -347,10 +358,16 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
       response.headers = redactHeaders(params.response.headers);
     } else if (method === 'Network.loadingFailed') {
       open.delete(params.requestId);
+      const { earlier, ...answer } = response;
+      const { method: verb, url, type } = answer.request;
+      earlier.forEach(report);
+      if (params.canceled && type !== 'document') {
+        expectation.cancelled.push(`${verb} ${redactUrl(url)}`);
+        return;
+      }
       const reason = params.blockedReason ?? params.errorText;
-      const { method: verb, url } = response.request;
-      response.earlier.forEach(report);
-      report({ error: `${verb} ${url} failed: ${reason}` });
+      expectation.failed.push(`${verb} ${redactUrl(url)}: ${reason}`);
+      report({ ...answer, body: '', failure: `${verb} ${url} failed: ${reason}` });
     } else if (method === 'Network.loadingFinished') {
       open.delete(params.requestId);
       const { earlier, ...answer } = response;
@@ -377,7 +394,10 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
  * @param until When the time is over, if it began before this call, because earlier responses did
  *   not satisfy the script.
  * @param signal Abort signal of the current run.
- * @returns The response; rejects when the request failed or nothing matched in time.
+ * @param isJudged Whether a predicate decides about it. It gets requests that failed as well, because
+ *   only it knows whether they are what the script waits for.
+ * @returns The response; rejects when nothing matched in time, and without a predicate when the
+ *   request failed.
  */
 export async function nextResponse(
   token: string,
@@ -385,6 +405,7 @@ export async function nextResponse(
   timeoutMs: number,
   until: number | undefined,
   signal?: AbortSignal,
+  isJudged = false,
 ): Promise<ResponseData> {
   const expectation = expectations.get(token);
   if (!expectation) throw new ToolError('waitForResponse: this wait has already ended');
@@ -413,7 +434,7 @@ export async function nextResponse(
   const { item: response, at } = expectation.found[index];
   // The script may have asked for it late, because it took long to decide about the one before.
   if (at > deadline) throw new ToolError(noResponse(expectation, timeoutMs));
-  if ('error' in response) throw new ToolError(`waitForResponse: ${response.error}`);
+  if (response.failure && !isJudged) throw new ToolError(`waitForResponse: ${response.failure}`);
   return response;
 }
 
@@ -422,7 +443,8 @@ export async function nextResponse(
  * @param expectation The wait.
  * @param timeoutMs Its time limit.
  */
-function noResponse({ found, open, others }: Expectation, timeoutMs: number): string {
+function noResponse(expectation: Expectation, timeoutMs: number): string {
+  const { found, open, failed, cancelled, others } = expectation;
   const head = `waitForResponse: no ${found.length ? 'further ' : ''}matching response within ${timeoutMs}ms.`;
   const list = (title: string, lines: string[]) =>
     lines.length
@@ -434,7 +456,12 @@ function noResponse({ found, open, others }: Expectation, timeoutMs: number): st
   const waiting = [...open.values()].map(
     ({ request }) => `${request.method} ${redactUrl(request.url)}`,
   );
-  const seen = list('Not answered yet', waiting) + list('Other requests meanwhile', others);
+  const seen = [
+    list('Not answered yet', waiting),
+    list('Failed', failed),
+    list('Cancelled by the page', cancelled),
+    list('Other requests meanwhile', others),
+  ].join('');
   return (
     head + (seen || (found.length ? '' : ' The page sent no data requests; did the action work?'))
   );

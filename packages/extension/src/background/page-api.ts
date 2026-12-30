@@ -514,7 +514,7 @@ export const pageMethods: Record<
   },
   'response.wait': (run, tabId, token: string, index: number, options?: Options) => {
     const { timeoutMs } = context(run, tabId, options, DEFAULT_NAVIGATION_TIMEOUT_MS);
-    return nextResponse(token, index, timeoutMs, options?.until, run.signal);
+    return nextResponse(token, index, timeoutMs, options?.until, run.signal, options?.isJudged);
   },
   /** End a wait early. Otherwise it reads every further match, although nobody asks for them. */
   'response.forget': async (_run, _tabId, token: string) => forgetResponses(token),

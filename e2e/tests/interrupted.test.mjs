@@ -6,7 +6,18 @@ import { useBrowser } from '../lib/setup.mjs';
 import { workerOf } from '../lib/worker.mjs';
 
 const page = (title, body = '') => `<!doctype html><title>${title}</title>${body}`;
+/** Queries that the page with a draft was loaded with. */
+const drafts = [];
 const b = useBrowser(12451, {
+  '/draft': (url, _request, response) => {
+    drafts.push(url.search);
+    response.end(page('Draft', '<input id=text>'));
+  },
+  '/queue': page(
+    'Queue',
+    '<button id=go onclick="n.textContent=Number(n.textContent)+1">Go</button><p id=n>0</p>',
+  ),
+  '/elsewhere': page('Elsewhere'),
   '/plain': page('Plain', '<h1>Plain</h1><input id=text>'),
   '/dialog': page('Dialog', '<h1>Dialog</h1>'),
   '/wide': page('Wide'),
@@ -51,6 +62,67 @@ describe('while a page is lost', { concurrency: true }, () => {
     // The next call may connect, because somebody has decided to go on.
     assert.equal(await mcp.run("return await page.textContent('h1')", { tab }), 'Plain');
     assert.ok((await inWorker(attached)).includes(tab));
+  });
+
+  test('"Cancel" also counts for scripts that were waiting for the tab then', async () => {
+    const inWorker = await workerOf(b.chrome);
+    const tab = await b.open('/queue');
+    const [one, two] = [await client(), await client()];
+    const holds = one.call('run', { tab, code: 'await page.waitForTimeout(9000)' });
+    await wait(300);
+    const click = "await page.click('#go'); return page.textContent('#n')";
+    // One of another client, and one of the same, which waits for its turn in the session.
+    const queued = [two, one].map((mcp) => mcp.call('run', { tab, code: click }));
+    // This one is at work elsewhere, and comes to the tab only afterwards.
+    const elsewhere = await b.open('/elsewhere');
+    const later = (await client()).call('run', {
+      tab: elsewhere,
+      code: `await page.waitForTimeout(1500); const other = await tabs.use(${tab}); await other.click('#go')`,
+    });
+    await wait(500);
+    await inWorker(cancel(tab));
+    assert.match((await holds).text, /pressed "Cancel"/);
+    for (const { text, isError } of await Promise.all([...queued, later])) {
+      assert.ok(isError, text);
+      assert.match(text, /pressed "Cancel" on Chrome's debugging bar/);
+    }
+    // Whoever decides after that to go on may do so, and finds that nothing was clicked.
+    assert.equal(await two.run(click, { tab }), 1);
+  });
+
+  test('after "Cancel" no script that was waiting brings the tab to another address', async () => {
+    const inWorker = await workerOf(b.chrome);
+    const mcp = await client();
+    const url = `${b.site.origin}/draft?x=`;
+    // Opened by the same client, because one leaves the tabs of others alone anyway.
+    const open = async (path) => {
+      const { text } = await mcp.call('tabs', { action: 'open', url: b.site.origin + path });
+      return Number(/\[tab (\d+)\]/.exec(text)[1]);
+    };
+    const [tab, elsewhere] = [await open('/draft?x=1'), await open('/elsewhere?draft')];
+    const holds = mcp.call('run', {
+      tab,
+      code: "await page.fill('#text', 'not saved'); await page.waitForTimeout(9000)",
+    });
+    await wait(300);
+    // Both would use the tab again, because it shows the same page with another query.
+    const queued = [
+      mcp.call('run', { url: `${url}2`, code: 'return 1' }),
+      mcp.call('run', { tab: elsewhere, code: `await tabs.open('${url}3')` }),
+    ];
+    await wait(400);
+    await inWorker(cancel(tab));
+    assert.match((await holds).text, /pressed "Cancel"/);
+    for (const { text, isError } of await Promise.all(queued)) {
+      assert.ok(isError, text);
+      assert.match(text, /pressed "Cancel" on Chrome's debugging bar/);
+    }
+    assert.deepEqual(drafts, ['?x=1']);
+    const read = "return page.inputValue('#text')";
+    assert.equal(await mcp.run(read, { tab }), 'not saved');
+    // A script that was sent after that may do it.
+    assert.equal(await mcp.run('return 2', { url: `${url}2` }), 2);
+    assert.deepEqual(drafts, ['?x=1', '?x=2']);
   });
 
   test('a recording says that it was cut off', async () => {

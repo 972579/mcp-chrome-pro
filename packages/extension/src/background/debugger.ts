@@ -91,6 +91,8 @@ const connections = new Map<number, Connection>();
  * screenshot may connect to them again; what is left of the old one must not bring the bar back.
  */
 const cancelled = new Set<number>();
+/** When the user did so last, by tab. */
+const cancelTimes = new Map<number, number>();
 /** Holders that stand for a new decision to work on a tab. */
 const STARTERS = new Set(['run', 'screenshot']);
 /** Told about tabs whose connection the user has ended. */
@@ -103,6 +105,20 @@ const cancelHandlers = new Set<(tabId: number) => void>();
  */
 export function onUserCancel(handler: (tabId: number) => void): void {
   cancelHandlers.add(handler);
+}
+
+/**
+ * Refuse a tab that the user has taken back with "Cancel" after a script was sent. The script must not
+ * go on with it then, also when it had not come to it yet. Has to be asked before anything is done to
+ * the tab, and bringing it to another address is the first thing.
+ * @param tabId Tab that the script wants to use; throws when it may not.
+ * @param sentAt When the script was sent, as from `Date.now()`.
+ */
+export function refuseCancelled(tabId: number, sentAt: number): void {
+  if ((cancelTimes.get(tabId) ?? 0) < sentAt) return;
+  throw new ToolError(
+    'The user pressed "Cancel" on Chrome\'s debugging bar while this script was waiting, so it has done nothing in the tab. Ask them before you go on with this tab.',
+  );
 }
 
 /**
@@ -461,9 +477,11 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   connections.delete(tabId);
   if (reason !== 'canceled_by_user') return;
   cancelled.add(tabId);
+  cancelTimes.set(tabId, Date.now());
   cancelHandlers.forEach((handler) => handler(tabId));
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   cancelled.delete(tabId);
+  cancelTimes.delete(tabId);
   styling.delete(tabId);
 });

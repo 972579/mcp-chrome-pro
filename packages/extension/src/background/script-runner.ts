@@ -10,7 +10,7 @@
  */
 import { RUN_LIMITS, type ToolResult } from '@mcp-chrome-pro/protocol';
 import { untilAborted, within } from './clock';
-import { activate, hold, onUserCancel, release } from './debugger';
+import { activate, hold, onUserCancel, refuseCancelled, release } from './debugger';
 import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
 import { fitOutput } from './output';
@@ -216,8 +216,11 @@ interface ActiveRun extends Run {
   halt: (reason: string) => void;
 }
 
-/** Finds the tab a script starts on, when it is its turn. The signal ends the search. */
-export type PickTab = (signal: AbortSignal) => Promise<FoundTab>;
+/**
+ * Finds the tab a script starts on, when it is its turn. The signal ends the search; the time is when
+ * the client sent the script, see `refuseCancelled`.
+ */
+export type PickTab = (signal: AbortSignal, sentAt: number) => Promise<FoundTab>;
 
 /** A tab that a run has to itself, or waits for. */
 interface TabTurn {
@@ -408,7 +411,7 @@ export async function runScript(
   control: ScriptControl,
   timings: Timings,
 ): Promise<ToolResult> {
-  const startBy = Date.now() + RUN_LIMITS.queueMs;
+  const sentAt = Date.now();
   let ended = sessionEnds.get(session);
   if (!ended) sessionEnds.set(session, (ended = new AbortController()));
   const givenUp = AbortSignal.any([control.signal, ended.signal]);
@@ -419,7 +422,7 @@ export async function runScript(
     // Nothing is awaited between this and the moment when the run listens to the signal itself.
     givenUp.throwIfAborted();
     const own = { ...control, signal: givenUp };
-    return await execute(connection, session, code, pick, timeoutMs, startBy, own, timings);
+    return await execute(connection, session, code, pick, timeoutMs, sentAt, own, timings);
   } finally {
     turn.end();
   }
@@ -489,7 +492,7 @@ async function finishLeftovers(
  * @param code Async function body.
  * @param pick Finds the tab that `page` starts on.
  * @param timeoutMs Time limit, counted from when the script starts.
- * @param startBy Until when the script may wait for its first tab.
+ * @param sentAt When the client sent the script. It may wait for its first tab for `queueMs` from then.
  * @param control Its signal is aborted when the script has to stop; not yet when this is called.
  * @param timings Adds up what the call waits for.
  */
@@ -499,7 +502,7 @@ async function execute(
   code: string,
   pick: PickTab,
   timeoutMs: number,
-  startBy: number,
+  sentAt: number,
   { signal: givenUp, notes, onProgress, id: scriptId }: ScriptControl,
   timings: Timings,
 ): Promise<ToolResult> {
@@ -526,7 +529,9 @@ async function execute(
    */
   const reserve = async (tabId: number, turn: TabTurn): Promise<boolean> => {
     // Once the script runs, its own time limit ends the waiting in any case.
-    const patienceMs = run.endsBy ? RUN_LIMITS.queueMs : Math.max(startBy - Date.now(), 0);
+    const patienceMs = run.endsBy
+      ? RUN_LIMITS.queueMs
+      : Math.max(sentAt + RUN_LIMITS.queueMs - Date.now(), 0);
     const busy = () => busyMessage(session, tabId, patienceMs);
     const taking = takeTurn(`tab ${tabId}`, busy, abort.signal, patienceMs);
     const { waited, end } = await timings.measure('its turn', taking);
@@ -623,6 +628,7 @@ async function execute(
     session,
     signal: abort.signal,
     timeoutMs,
+    sentAt,
     events,
     dialogListeners: new Map(),
     handedOver: false,
@@ -682,6 +688,7 @@ async function execute(
     },
     async useTab(tabId) {
       await waitForTurn(tabId);
+      refuseCancelled(tabId, sentAt);
       let preparing = prepared.get(tabId);
       if (!preparing) {
         preparing = prepare(tabId);
@@ -747,7 +754,8 @@ async function execute(
   givenUp.addEventListener('abort', onCancel, { once: true });
   try {
     // A slow page must not keep a cancelled call, and with it the session's next one, waiting.
-    const find = () => timings.measure('the tab', Promise.race([pick(abort.signal), aborted]));
+    const find = () =>
+      timings.measure('the tab', Promise.race([pick(abort.signal, sentAt), aborted]));
     const { tab: picked, note } = await Promise.race([run.useFound(find), aborted]);
     if (note) run.notes.push(note);
     // The script that was there before may have navigated or closed the tab.

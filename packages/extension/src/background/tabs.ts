@@ -1,5 +1,6 @@
 /** Choosing which tab a call works on. */
 import { untilAborted } from './clock';
+import { refuseCancelled } from './debugger';
 import { ToolError } from './errors';
 import { mark, waitForNavigation } from './navigation';
 import { refusePrivateUrl } from './private-pages';
@@ -221,6 +222,11 @@ export interface OpenOptions {
   claims?: Claims;
   /** Leaves tabs alone on which a script is running. For calls that do not wait for its end. */
   avoidRunning?: boolean;
+  /**
+   * When the script that asks was sent. A tab that the user has taken back since then is not brought
+   * to another address, which would lose what they have entered there: the opening fails.
+   */
+  sentAt?: number;
 }
 
 /** Result of `openUrl`. */
@@ -291,6 +297,7 @@ export async function openUrl(
     const match = matchTab(free, url);
     if (match) {
       const tabId = match.tab.id!;
+      if (options.sentAt !== undefined) refuseCancelled(tabId, options.sentAt);
       noteUse(session, tabId);
       claims?.add(tabId);
       const since = mark();

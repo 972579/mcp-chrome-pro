@@ -87,6 +87,8 @@ export interface Run {
   dialogPolicies: Map<number, DialogPolicy>;
   /** Time limit of the whole script. */
   timeoutMs: number;
+  /** When its client sent it, which can be long before it started. */
+  sentAt: number;
   /** Delivers what the script listens to. */
   events: ScriptEvents;
   /** Listeners that decide about dialogs, by tab. */
@@ -997,6 +999,7 @@ export const pageMethods: Record<
         timeoutMs: options?.timeout,
         signal: run.signal,
         claims,
+        sentAt: run.sentAt,
       });
       return { tab: { id: opened.tabId }, note: opened.note, foundAt: opened.url, choice };
     });

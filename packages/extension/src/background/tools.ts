@@ -5,7 +5,7 @@ import { messageOf, ToolError } from './errors';
 import { refusePrivateUrl } from './private-pages';
 import { takeScreenshot } from './screenshot';
 import { CANCELLED, resumeScript, startScript, stopScript } from './running-scripts';
-import { runScript } from './script-runner';
+import { runScript, type PickTab } from './script-runner';
 import { noteSession } from './sessions';
 import { assertSelector, takeSnapshot } from './snapshot';
 import { shortenRepeated } from './snapshot-diff';
@@ -56,8 +56,12 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     const call = { session, signal, until };
     if (resume !== undefined) return resumeScript(call, resume);
     if (stop !== undefined) return stopScript(call, stop);
-    const pick = (ended: AbortSignal) =>
-      resolveTab(session, args.tab as TabSpec, args.url, { signal: ended, isTentative: true });
+    const pick: PickTab = (ended, sentAt) =>
+      resolveTab(session, args.tab as TabSpec, args.url, {
+        signal: ended,
+        isTentative: true,
+        sentAt,
+      });
     const timeoutMs = runTimeout(args.timeoutMs);
     return startScript(call, (control) =>
       runScript(session, code, pick, timeoutMs, control, timings),

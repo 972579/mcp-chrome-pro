@@ -1,6 +1,6 @@
 {
   "name": "mcp-chrome-pro",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "MCP server that works in the Chrome tabs you already have open",
   "license": "MIT",
   "type": "module",

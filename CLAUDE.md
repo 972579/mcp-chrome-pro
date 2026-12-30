@@ -2,7 +2,7 @@
 
 An MCP server that lets AI clients work in the Chrome tabs the user already has open, with their sign-ins. It offers four tools: `run`, `snapshot`, `screenshot` and `tabs`.
 
-This file is for everyone who works on the project, people and coding agents alike. `README.md` describes the product; this describes how it is built, tested and released.
+This file is for everyone who works on the project, people and coding agents alike. `README.md` and `docs/guide.md` describe the product; this describes how it is built, tested and released.
 
 The repository is public. Keep personal data, accounts, tokens, internal addresses and absolute paths of your computer out of code, commits and release notes.
 
@@ -25,6 +25,7 @@ A pnpm monorepo, built in the order engine → protocol → extension → bridge
 | `packages/bridge`    | The npm package, with the built extension inside. Its `README.md`, `LICENSE` and `THIRD_PARTY_NOTICES.md` are made by the build; change the ones in the root |
 | `tests`              | Unit tests (vitest); `chrome-stub.ts` stands in for the extension APIs                                                                                       |
 | `e2e`                | End-to-end tests (`node --test`) in a real Chrome with a temporary profile; helpers are in `e2e/lib`                                                         |
+| `docs`               | The guide for users, in English and Chinese                                                                                                                  |
 | `release`            | Files for a release, not in git                                                                                                                              |
 
 Most source files begin with a comment that says what they are for. Read it first.
@@ -57,7 +58,7 @@ pnpm test:soak      # does things at random and looks for what is left behind
 - A bug fix comes with a regression test that fails before the change and passes after it.
 - Change only what the task is about. Report other problems that you find, and fix them separately.
 - Do not edit `packages/engine/vendor/`. Update it with `pnpm vendor:playwright [tag]` or `pnpm vendor:devtools`; patches belong in `packages/engine/scripts/plugin.mjs`.
-- Keep `README.md` and `README_zh.md` in step. The popup's texts are in `popup/texts.ts`, in English and Chinese.
+- `README.md` has only what the product is, what makes it special and how to start. How it behaves in detail and its settings are in `docs/guide.md`. Keep both in step with their Chinese versions. The popup's texts are in `popup/texts.ts`, in English and Chinese.
 
 Rules that are easy to miss:
 

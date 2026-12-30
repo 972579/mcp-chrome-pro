@@ -92,11 +92,13 @@ export function noteRepeats(session: string, code: string): number | undefined {
 }
 
 /**
- * Hint at a way to shorter scripts.
+ * Hint at a way to shorter scripts. The example is no arrow function: programs that call the tool find
+ * the value of a script by the first `=> ` of the result, and notes come before it.
  * @param length Number of repeated characters.
+ * @returns The note for the result.
  */
 const repeatHint = (length: number) =>
-  `Note: the first ${length} characters of this script are those of an earlier one. \`state\` keeps functions, too: state.read = async (page) => …, then await state.read(page) in later runs.`;
+  `Note: the first ${length} characters of this script are those of an earlier one. \`state\` keeps functions, too: state.read = async function (page) { … }, then await state.read(page) in later runs.`;
 
 /** Messages to the sandbox. */
 export type ToSandbox =

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countCalls } from '../lib/counters.mjs';
+import { McpClient } from '../lib/mcp.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
 const search = `<title>Search</title><input id=q placeholder="Order number"><button id=go>Search orders</button><button id=bad>Fail</button><button id=cut>Cut</button><button id=pair>Pair</button><table id=t></table>
@@ -281,6 +282,26 @@ test('fixed waits are pointed out, short ones are not', async () => {
     (await b.mcp.call('run', { tab, code: 'await page.waitForTimeout(100); return 1' })).text,
     /Note/,
   );
+});
+
+test('the note about repeated scripts leaves the value readable for programs', async () => {
+  const tab = await b.open('/search');
+  // A session of its own, because each one gets the note only once.
+  const mcp = await new McpClient(b.port).connect();
+  const helper = `const read = async () => [await page.title(), ${'1, '.repeat(200)}2];`;
+  await mcp.call('run', { tab, code: `${helper} return 1` });
+  const { text } = await mcp.call('run', { tab, code: `${helper} return {rows: [1, 2]}` });
+  assert.match(text, /^Note: the first \d+ characters of this script/m);
+  // Programs that call the tool take what follows the first "=> ".
+  assert.deepEqual(JSON.parse(text.slice(text.indexOf('=> ') + 3)), { rows: [1, 2] });
+
+  // The way that the note shows works.
+  const [, example] = /`state` keeps functions, too: (.*), then await/.exec(text);
+  const kept = example.replace('…', 'return page.title();');
+  assert.notEqual(kept, example);
+  await mcp.run(kept, { tab });
+  assert.equal(await mcp.run('return await state.read(page)', { tab }), 'Search');
+  await mcp.close();
 });
 
 test('waitForFunction does what the note about fixed waits says', async () => {

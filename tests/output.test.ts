@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { fitOutput, MAX_OUTPUT_CHARS } from '../packages/extension/src/background/output';
 import { fileText } from '../packages/extension/src/sandbox/file-text';
@@ -34,6 +35,17 @@ describe('fitOutput', () => {
     expect(text).toContain('last');
     const [, missing] = /… (\d+) more characters; .*page\.save\('data\.json', value\)/.exec(text)!;
     expect(Number(missing) + text.split('=> ')[1].indexOf('\n')).toBe(90_000);
+  });
+});
+
+describe('notes', () => {
+  it('never contain what marks the value, as programs look for that', () => {
+    const folder = new URL('../packages/extension/src/background/', import.meta.url);
+    const notes = readdirSync(folder)
+      .flatMap((name) => readFileSync(new URL(name, folder), 'utf8').split('\n'))
+      .filter((line) => /['"`]Note: /.test(line));
+    expect(notes.length).toBeGreaterThan(10);
+    expect(notes.filter((line) => line.includes('=> '))).toEqual([]);
   });
 });
 

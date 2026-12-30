@@ -13,7 +13,10 @@ const SAVE_HINT =
 
 /** Parts of a result, in the order in which they are shown. */
 export interface ScriptOutput {
-  /** The tab and what the reader has to know. Never cut, and short. */
+  /**
+   * The tab and what the reader has to know. Never cut, and short. Notes do not contain `=> `, by
+   * which programs that call the tool find the value.
+   */
   head: string[];
   /** Console output of the script. */
   logs: string[];

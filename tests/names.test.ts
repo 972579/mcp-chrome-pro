@@ -9,6 +9,10 @@ describe('isSameName', () => {
     ['Delete (2)', 'Delete (13)'],
     ['重新发送 59s', '重新发送 41s'],
     ['购物车（3）', '购物车（4）'],
+    ['Items (1,234)', 'Items (1,235)'],
+    ['Items (1.234)', 'Items (1.235)'],
+    ['Likes (1.2k)', 'Likes (1.3 k)'],
+    ['Done (99.5%)', 'Done (100%)'],
     ['Buy', 'Buy'],
     ['Book 10:30', 'Book 10:30'],
   ])('takes %s and %s for the same, because only a count differs', (before, now) =>
@@ -24,6 +28,9 @@ describe('isSameName', () => {
     ['Book 10:30', 'Book'],
     ['From 10:30 to 11:30', 'From 10:30 to 12:30'],
     ['Book (10:30)', 'Book (14:45)'],
+    ['支付（99.00）', '支付（129.00）'],
+    ['Pay (1,299.00)', 'Pay (999.00)'],
+    ['Pay (9.9)', 'Pay (19.9)'],
     ['上午场（10:30）', '上午场（10:45）'],
     ['Live [01:23:45]', 'Live [04:23:45]'],
   ])('does not take %s and %s for the same', (before, now) =>

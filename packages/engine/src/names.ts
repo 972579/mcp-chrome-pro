@@ -3,9 +3,13 @@
  * for another row of a list, and numbers in a name may be a count or say what it is about.
  */
 
-/** Numbers that only count: durations such as `59s`, and what is alone in brackets but no time. */
+/**
+ * Numbers that only count: durations such as `59s`, and what is alone in brackets, such as `(12)`,
+ * `(1,234)` and `(1.2k)`. Times are none, and neither are amounts: whoever wants to pay `(99.00)` does
+ * not want to pay `(129.00)`.
+ */
 const COUNTS =
-  /[([（]\s*\d[\d.,\s]*[kKmMsS+%]?\s*[)\]）]|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|秒钟?|分钟?)(?![\p{L}\p{N}])/giu;
+  /[([（]\s*\d[\d,\s]*(?:(?:\.\d{3})+|\.\d+(?=\s*[kKmMsS%]))?\s*[kKmMsS+%]?\s*[)\]）]|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|秒钟?|分钟?)(?![\p{L}\p{N}])/giu;
 
 /** A time of day, or what is left of a countdown: `10:30` can be both, `01:10:30` as well. */
 const CLOCK = /\d{1,2}(?::\d{2}){1,2}/g;

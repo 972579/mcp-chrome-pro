@@ -23,6 +23,9 @@ describe('isSameName', () => {
     ['Book 10:30', 'Book 11:30'],
     ['Book 10:30', 'Book'],
     ['From 10:30 to 11:30', 'From 10:30 to 12:30'],
+    ['Book (10:30)', 'Book (14:45)'],
+    ['上午场（10:30）', '上午场（10:45）'],
+    ['Live [01:23:45]', 'Live [04:23:45]'],
   ])('does not take %s and %s for the same', (before, now) =>
     expect(same(before, now)).toBe(false),
   );
@@ -31,6 +34,13 @@ describe('isSameName', () => {
     expect(same('Resend 1:02', 'Resend 0:57', 5)).toBe(true);
     expect(same('Stop 0:58', 'Stop 1:28', 30)).toBe(true);
     expect(same('Resend 1:02', 'Resend 0:57', 60)).toBe(false);
+    expect(same('重新发送（0:59）', '重新发送（0:54）', 5)).toBe(true);
+  });
+
+  it('knows one with hours, also when it gets below one', () => {
+    expect(same('Sale (01:23:45)', 'Sale (01:23:40)', 5)).toBe(true);
+    expect(same('Sale 1:00:02', 'Sale 59:57', 5)).toBe(true);
+    expect(same('Sale 1:00:02', 'Sale 0:59:57', 60)).toBe(false);
   });
 
   it('knows a clock by the minutes that have passed', () => {

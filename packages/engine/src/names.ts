@@ -3,21 +3,22 @@
  * for another row of a list, and numbers in a name may be a count or say what it is about.
  */
 
-/** Numbers that only count: those alone in brackets, and durations such as `59s`. */
+/** Numbers that only count: durations such as `59s`, and what is alone in brackets but no time. */
 const COUNTS =
-  /[([（]\s*\d[\d.,:\s]*[kKmMsS+%]?\s*[)\]）]|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|秒钟?|分钟?)(?![\p{L}\p{N}])/giu;
+  /[([（]\s*\d[\d.,\s]*[kKmMsS+%]?\s*[)\]）]|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|秒钟?|分钟?)(?![\p{L}\p{N}])/giu;
 
-/** A time of day, or what is left of a countdown: `10:30` can be both. */
-const CLOCK = /\d{1,2}:\d{2}/g;
+/** A time of day, or what is left of a countdown: `10:30` can be both, `01:10:30` as well. */
+const CLOCK = /\d{1,2}(?::\d{2}){1,2}/g;
 
 /** How far a countdown may be off. Timers of pages are late, and they show whole seconds. */
 const DRIFT_S = 2;
 
-/** The first part of a clock in units of the second one, which are 60 to one of the first. */
-function unitsOf(clock: string): number {
-  const [large, small] = clock.split(':').map(Number);
-  return large * 60 + small;
-}
+/** A clock in units of its last part, which are 60 to one of the part before. */
+const unitsOf = (clock: string): number =>
+  clock.split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
+
+/** Whether the last part of a clock can only be seconds. */
+const hasSeconds = (clock: string) => clock.split(':').length > 2;
 
 /**
  * Whether a clock has gone from one time to another by itself. "Resend 0:59" is the same button some
@@ -32,6 +33,7 @@ function hasRun(before: string, now: string, elapsedS: number): boolean {
   if (before === now) return true;
   const moved = unitsOf(now) - unitsOf(before);
   if (Math.abs(Math.abs(moved) - elapsedS) <= DRIFT_S) return true;
+  if (hasSeconds(before) || hasSeconds(now)) return false;
   return moved > 0 && Math.abs(moved * 60 - elapsedS) < 60;
 }
 

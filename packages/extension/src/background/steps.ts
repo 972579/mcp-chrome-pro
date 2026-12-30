@@ -247,15 +247,17 @@ export class Steps {
 
   /**
    * Tell what a script did before it failed. Whoever corrects it must not do that again unseen.
-   * @param end What ended the script.
+   * @param intro Beginning of the line.
    * @returns One line; undefined when it changed nothing.
    */
-  describeFinished(end = 'the error'): string | undefined {
+  describeFinished(
+    intro = 'Done before the error, so do not simply repeat it',
+  ): string | undefined {
     const { length } = this.finished;
     if (!length) return undefined;
     const named = this.finished.slice(-MAX_NAMED_STEPS).join(', ');
     const count = length > MAX_NAMED_STEPS ? `${length} steps, the last ones: ` : '';
-    return `Done before ${end}, so do not simply repeat it: ${count}${named}`;
+    return `${intro}: ${count}${named}`;
   }
 
   /** Forget everything, because the script has ended. Calls that are stuck would stay for ever. */

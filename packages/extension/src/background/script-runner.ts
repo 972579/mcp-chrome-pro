@@ -15,6 +15,7 @@ import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
 import { fitOutput } from './output';
 import { refusePrivateUrl } from './private-pages';
+import { CANCELLED, STOPPED, type Progress, type ScriptControl } from './running-scripts';
 import { ScriptEvents } from './script-events';
 import { Steps, type Step, type Timings } from './steps';
 import { busyMessage, startUse } from './tab-use';
@@ -50,14 +51,17 @@ const STUCK_MS = 1000;
 
 /** Error of scripts whose client is no longer there to read it. */
 const CLIENT_GONE = 'The client disconnected.';
-/** Error of scripts whose client does not want the result any more. */
-const CANCELLED = 'The call was cancelled.';
 
 /**
  * A script that works on several tabs at the same time may go on with one that it has used this
  * short time ago: between two calls it is not known what the next one will be.
  */
 const IDLE_MS = 100;
+
+/** Console output that a client sees at most while the script runs. The result will have all of it. */
+const MAX_PROGRESS_LOG_CHARS = 1000;
+/** Said about steps of a script that did not end by itself. */
+const DONE_BEFORE = 'Done before that, so do not simply repeat it';
 
 /** Fixed waiting above which the result suggests a faster way. */
 const SLEEP_HINT_MS = 1000;
@@ -129,6 +133,33 @@ function describeWaiting(
     .join('\n');
 }
 
+/**
+ * Tell what a script is doing, for a client whose call ends before the script does.
+ * @param run The script's run.
+ * @param tabIds Its tabs.
+ * @param mainTab The one it started on.
+ * @returns The tab; the step it is in, what the pages wait for and what it has done; and its latest
+ *   console output.
+ */
+async function describeProgress(
+  run: ActiveRun,
+  tabIds: Iterable<number>,
+  mainTab: number,
+): Promise<Progress> {
+  const tab = await chrome.tabs.get(mainTab).catch(() => undefined);
+  const step = run.steps.describe();
+  const status = [
+    `It has ${Math.max(Math.round((run.endsBy! - Date.now()) / 1000), 0)}s left.${step ? ` It was in ${step}.` : ''}`,
+    describeWaiting(tabIds, mainTab).trimStart(),
+    run.steps.describeFinished('Done so far'),
+  ];
+  return {
+    heading: tab ? `[tab ${mainTab}] ${tab.title} ${tab.url}` : `[tab ${mainTab}] closed`,
+    status: status.filter(Boolean).join('\n'),
+    log: run.logs.join('\n').slice(-MAX_PROGRESS_LOG_CHARS),
+  };
+}
+
 /** Messages to the sandbox. */
 export type ToSandbox =
   | { type: 'run'; session: string; runId: number; code: string; page: PageInfo }
@@ -172,6 +203,8 @@ interface ActiveRun extends Run {
   usedAt: Map<number, number>;
   /** What the script is busy with, for the error about its time limit. */
   steps: Steps;
+  /** Id its client can wait for it with; undefined while the first call does. */
+  scriptId: () => string | undefined;
   /** When the script reaches its time limit; undefined until it starts. */
   endsBy?: number;
   /** Number of characters at the start that an earlier script had as well, if that is worth a hint. */
@@ -346,7 +379,11 @@ function sessionBusyMessage(session: string): string {
   const endsBy = activeRuns.get(session)?.endsBy;
   const seconds = endsBy ? Math.ceil((endsBy - Date.now()) / 1000) : 0;
   const end = seconds > 0 ? ` It ends within ${seconds}s at the latest.` : '';
-  return `An earlier script of this connection is still running after ${RUN_LIMITS.queueMs / 1000}s, so this one was not started and nothing was done.${end} Scripts of one connection run one after another, so try again later.`;
+  const id = activeRuns.get(session)?.scriptId();
+  const advice = id
+    ? `call run with {"resume": "${id}"} to wait for it, or with {"stop": "${id}"} to end it`
+    : 'try again later';
+  return `An earlier script of this connection is still running after ${RUN_LIMITS.queueMs / 1000}s, so this one was not started and nothing was done.${end} Scripts of one connection run one after another, so ${advice}.`;
 }
 
 /**
@@ -358,7 +395,7 @@ function sessionBusyMessage(session: string): string {
  * @param pick Finds the tab that `page` starts on. Called when it is the script's turn, so that it
  *   does not navigate a tab that an earlier script of the session still works on.
  * @param timeoutMs Time limit; the worker is terminated when a script ignores it.
- * @param cancelled Aborted when the client gives up the call. The script then does nothing more,
+ * @param control Its signal is aborted when the script has to stop. It then does nothing more,
  *   whether it is running or still waiting for its turn.
  * @param timings Adds up what the call waits for.
  * @returns MCP result with logs, the returned value and attached screenshots.
@@ -368,20 +405,21 @@ export async function runScript(
   code: string,
   pick: PickTab,
   timeoutMs: number,
-  cancelled: AbortSignal,
+  control: ScriptControl,
   timings: Timings,
 ): Promise<ToolResult> {
   const startBy = Date.now() + RUN_LIMITS.queueMs;
   let ended = sessionEnds.get(session);
   if (!ended) sessionEnds.set(session, (ended = new AbortController()));
-  const givenUp = AbortSignal.any([cancelled, ended.signal]);
+  const givenUp = AbortSignal.any([control.signal, ended.signal]);
   const busy = () => sessionBusyMessage(session);
   const turn = await timings.measure('its turn', takeTurn(`session ${session}`, busy, givenUp));
   try {
     const connection = await connect();
     // Nothing is awaited between this and the moment when the run listens to the signal itself.
     givenUp.throwIfAborted();
-    return await execute(connection, session, code, pick, timeoutMs, startBy, givenUp, timings);
+    const own = { ...control, signal: givenUp };
+    return await execute(connection, session, code, pick, timeoutMs, startBy, own, timings);
   } finally {
     turn.end();
   }
@@ -452,7 +490,7 @@ async function finishLeftovers(
  * @param pick Finds the tab that `page` starts on.
  * @param timeoutMs Time limit, counted from when the script starts.
  * @param startBy Until when the script may wait for its first tab.
- * @param givenUp Aborted when nobody waits for the result any more; not yet when this is called.
+ * @param control Its signal is aborted when the script has to stop; not yet when this is called.
  * @param timings Adds up what the call waits for.
  */
 async function execute(
@@ -462,7 +500,7 @@ async function execute(
   pick: PickTab,
   timeoutMs: number,
   startBy: number,
-  givenUp: AbortSignal,
+  { signal: givenUp, notes, onProgress, id: scriptId }: ScriptControl,
   timings: Timings,
 ): Promise<ToolResult> {
   const abort = new AbortController();
@@ -589,7 +627,8 @@ async function execute(
     dialogListeners: new Map(),
     handedOver: false,
     images: [],
-    notes: [],
+    notes: [...notes],
+    scriptId,
     dialogs: new Map(),
     dialogPolicies: new Map(),
     logs: [],
@@ -679,18 +718,21 @@ async function execute(
     );
   };
   const onCancel = () => {
-    // One that has not started has done nothing.
-    if (run.endsBy) {
+    const reason = messageOf(givenUp.reason);
+    // Whoever has stopped it gets the result. One that has not started has done nothing.
+    if (run.endsBy && reason === CANCELLED) {
       const time = ((Date.now() - run.endsBy + timeoutMs) / 1000).toFixed(1);
       const step = run.steps.describe();
-      const done = run.steps.describeFinished('that');
+      const done = run.steps.describeFinished(DONE_BEFORE);
       const lost = `Note: an earlier call got no answer, because the client gave it up after ${time}s. Its script was stopped${step ? ` during ${step}` : ''}.`;
       cutOffs.set(
         session,
         `${lost}${describeWaiting(ready, mainTab, 'waited')}${done ? `\n${done}` : ''}`,
       );
     }
-    halt(CANCELLED, CANCELLED);
+    const step = run.steps.describe();
+    const text = step ? `${reason} It was in ${step}.` : reason;
+    halt(text, `${text} \`state\` was reset.`);
   };
   /** The tab that the script starts on. */
   let mainTab = 0;
@@ -718,6 +760,7 @@ async function execute(
     const cutOff = cutOffs.get(session);
     if (cutOff) run.notes.push(cutOff);
     cutOffs.delete(session);
+    onProgress(() => describeProgress(run, ready, mainTab));
     started = true;
     connection.postMessage({
       type: 'run',
@@ -734,7 +777,8 @@ async function execute(
     if (left) run.notes.push(left);
     const waiting = result.error !== undefined && describeWaiting(ready, tab.id);
     if (waiting) run.notes.push(`Note: only the script has ended.${waiting}`);
-    return await format(run, tab.id, result);
+    const isStopped = givenUp.aborted && messageOf(givenUp.reason) === STOPPED;
+    return await format(run, tab.id, result, isStopped);
   } finally {
     clearTimeout(timer);
     givenUp.removeEventListener('abort', onCancel);
@@ -750,16 +794,29 @@ async function execute(
 }
 
 /**
+ * Tell how a script ended that its client has stopped. It may have caught that.
+ * @param reason Error of the script, if it ended with one.
+ */
+function describeStop(reason: string | undefined): string {
+  if (reason === undefined) return `${STOPPED} It went on to its end after that.`;
+  return reason.startsWith(STOPPED) ? reason : `${STOPPED} It ended with another error: ${reason}`;
+}
+
+/**
  * Build the tool result: where the script ended up, its logs, and its value or error.
  * @param run Finished run.
  * @param tabId Tab the script started on.
  * @param outcome Output or error from the sandbox.
+ * @param isStopped Whether the client has ended the script, so that this is no error.
  */
 async function format(
   run: ActiveRun,
   tabId: number,
-  { output, outputLength, error }: Outcome,
+  { output, outputLength, error: reason }: Outcome,
+  isStopped: boolean,
 ): Promise<ToolResult> {
+  // The client wanted it to end, so nothing that comes of this is an error of the call.
+  const error = isStopped ? undefined : reason;
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   const head = [
     tab ? `[tab ${tabId}] ${tab.title} ${tab.url}` : `[tab ${tabId}] closed`,
@@ -774,7 +831,9 @@ async function format(
         ]
       : []),
   ];
-  const done = error !== undefined && run.steps.describeFinished();
+  if (isStopped) head.push(`Note: ${describeStop(reason)}`);
+  const done =
+    reason !== undefined && run.steps.describeFinished(isStopped ? DONE_BEFORE : undefined);
   if (done) head.push(done);
   const text = fitOutput({ head, logs: run.logs, error, output, outputLength });
   return { content: [{ type: 'text', text }, ...run.images], isError: error !== undefined };

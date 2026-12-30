@@ -17,6 +17,7 @@ import {
   syncExtension,
 } from '../packages/bridge/src/extension-folder';
 import { checkFile, checkTarget, safeName, saveFile } from '../packages/bridge/src/files';
+import { countScripts } from '../packages/bridge/src/host';
 import { hostManifest, knownBrowsers } from '../packages/bridge/src/install';
 import { readMessages, writeMessage } from '../packages/bridge/src/native-messaging';
 import {
@@ -94,6 +95,19 @@ describe('settings', () => {
     expect(readToken()).toBeUndefined();
     expect(loadConfig().port).toBe(12_400);
     expect(fs.readdirSync(dataDir)).toEqual(['config.json']);
+  });
+  it('limit how long a call takes, with sense', () => {
+    for (const [callSeconds, callMs] of [
+      [undefined, 45_000],
+      [20, 20_000],
+      [1, 5000],
+      [9999, 280_000],
+      ['20', 45_000],
+      [null, 45_000],
+    ]) {
+      saveSettings({ callSeconds });
+      expect(loadConfig().callMs, String(callSeconds)).toBe(callMs);
+    }
   });
   it('never count as "no token" when they are broken', () => {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -195,6 +209,36 @@ describe('authentication', () => {
     expect(createToken()).toMatch(/^[\w-]{43}$/);
     expect(createToken()).not.toBe(createToken());
     expect(isAuthorized(undefined, 'abc')).toBe(false);
+  });
+});
+
+describe('scripts that an update would cut off', () => {
+  it('are those of calls and those between two calls', async () => {
+    let calls = 1;
+    expect(
+      await countScripts(
+        () => calls,
+        async () => 2,
+      ),
+    ).toBe(3);
+    // A call that comes while the extension is asked counts, too.
+    calls = 0;
+    const count = countScripts(
+      () => calls,
+      async () => {
+        calls = 1;
+        return 0;
+      },
+    );
+    expect(await count).toBe(1);
+  });
+  it('are assumed when the extension does not say', async () => {
+    const calls = () => 0;
+    const silent = () => Promise.reject(new Error('unattended timed out after 3000ms'));
+    expect(await countScripts(calls, silent)).toBe(1);
+    // Older ones do not know the question, and have no such scripts.
+    const old = () => Promise.reject(new Error('Unknown method unattended'));
+    expect(await countScripts(calls, old)).toBe(0);
   });
 });
 

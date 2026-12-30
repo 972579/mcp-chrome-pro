@@ -7,8 +7,17 @@ export interface ToolDefinition {
   annotations?: Record<string, boolean | string>;
 }
 
-/** Time limits of scripts. `queueMs` is how long one may wait for another client's script first. */
-export const RUN_LIMITS = { defaultMs: 30_000, maxMs: 300_000, queueMs: 20_000 } as const;
+/**
+ * Time limits of scripts. `queueMs` is how long one may wait for another client's script first.
+ * `callMs` is how long one tool call takes at most, with all waiting. Many clients give up after 60
+ * seconds. A script that takes longer goes on, and another call waits for it.
+ */
+export const RUN_LIMITS = {
+  defaultMs: 30_000,
+  maxMs: 300_000,
+  queueMs: 20_000,
+  callMs: 45_000,
+} as const;
 
 const TAB = {
   type: ['number', 'string'],
@@ -49,10 +58,14 @@ export const TOOLS: ToolDefinition[] = [
         url: URL_PROPERTY,
         timeoutMs: {
           type: 'number',
-          description: `Time limit for the whole script (default ${RUN_LIMITS.defaultMs}, max ${RUN_LIMITS.maxMs}).`,
+          description: `Time limit for the whole script (default ${RUN_LIMITS.defaultMs}, max ${RUN_LIMITS.maxMs}); raise it for slow work. After about ${RUN_LIMITS.callMs / 1000}s a result says that it is still running, and its id.`,
         },
+        resume: {
+          type: 'string',
+          description: 'Instead of code: wait further for the running script with this id.',
+        },
+        stop: { type: 'string', description: 'Instead of code: end the script with this id.' },
       },
-      required: ['code'],
     },
     annotations: { title: 'Run a browser script', openWorldHint: true },
   },

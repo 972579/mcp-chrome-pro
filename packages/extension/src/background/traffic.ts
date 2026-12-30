@@ -302,6 +302,8 @@ interface Expectation {
   cancelled: string[];
   /** Addresses of data requests that did not match, for the same. */
   others: string[];
+  /** When a request has to be sent to count. Its answer may come later. */
+  sentBy: number;
   wake: () => void;
   stop: () => void;
 }
@@ -343,6 +345,7 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
     failed: [],
     cancelled: [],
     others: [],
+    sentBy: Infinity,
     wake: () => {},
     stop: () => {},
   };
@@ -354,6 +357,7 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
     if (method === 'Network.requestWillBeSent') {
       const { url, method: verb } = params.request;
       const before = open.get(params.requestId);
+      if (!before && Date.now() > expectation.sentBy) return;
       const earlier: ResponseData[] = [];
       if (before && params.redirectResponse) {
         const { status, headers } = params.redirectResponse;
@@ -387,15 +391,18 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
       earlier.forEach(report);
       if (params.canceled && type !== 'document') {
         expectation.cancelled.push(`${verb} ${redactUrl(url)}`);
+        // Perhaps nothing is left to wait for.
+        expectation.wake();
         return;
       }
       const reason = params.blockedReason ?? params.errorText;
       expectation.failed.push(`${verb} ${redactUrl(url)}: ${reason}`);
       report({ ...answer, body: '', failure: `${verb} ${url} failed: ${reason}` });
     } else if (method === 'Network.loadingFinished') {
-      open.delete(params.requestId);
-      const { earlier, ...answer } = response;
+      // It stays among the open ones until the script can have it.
       void responseBody(tabId, params.requestId, sessionId).then((body) => {
+        open.delete(params.requestId);
+        const { earlier, ...answer } = response;
         report({ ...answer, body });
         earlier.forEach(report);
       });
@@ -418,6 +425,8 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
  * @param until When the time is over, if it began before this call, because earlier responses did
  *   not satisfy the script.
  * @param signal Abort signal of the current run.
+ * @param isPatient Whether the time limit is only for the sending of requests. Whatever was sent by
+ *   then is waited for until the script ends: repeating a slow query would only make it slower.
  * @param isJudged Whether a predicate decides about it. It gets requests that failed as well, because
  *   only it knows whether they are what the script waits for.
  * @returns The response; rejects when nothing matched in time, and without a predicate when the
@@ -430,21 +439,26 @@ export async function nextResponse(
   until: number | undefined,
   signal?: AbortSignal,
   isJudged = false,
+  isPatient = false,
 ): Promise<ResponseData> {
   const expectation = expectations.get(token);
   if (!expectation) throw new ToolError('waitForResponse: this wait has already ended');
   const deadline = until ?? Date.now() + timeoutMs;
+  if (isPatient) expectation.sentBy = deadline;
   while (expectation.found.length <= index) {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) {
+    // Whatever is under way is waited for further, and what a redirect leads to is the better answer.
+    if (remaining <= 0 && !(isPatient && expectation.open.size)) {
       const redirects = [...expectation.open.values()].flatMap(({ earlier }) => earlier.splice(0));
-      if (!redirects.length) throw new ToolError(noResponse(expectation, timeoutMs));
       // They came in time, only what they lead to did not.
-      expectation.found.push(...redirects.map((item) => ({ item, at: deadline })));
-      break;
+      if (redirects.length) {
+        expectation.found.push(...redirects.map((item) => ({ item, at: deadline })));
+        break;
+      }
+      throw new ToolError(noResponse(expectation, timeoutMs));
     }
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, remaining);
+      const timer = remaining > 0 ? setTimeout(resolve, remaining) : undefined;
       const onAbort = () => reject(signal!.reason);
       signal?.addEventListener('abort', onAbort, { once: true });
       expectation.wake = () => {
@@ -457,7 +471,7 @@ export async function nextResponse(
   }
   const { item: response, at } = expectation.found[index];
   // The script may have asked for it late, because it took long to decide about the one before.
-  if (at > deadline) throw new ToolError(noResponse(expectation, timeoutMs));
+  if (at > deadline && !isPatient) throw new ToolError(noResponse(expectation, timeoutMs));
   if (response.failure && !isJudged) throw new ToolError(`waitForResponse: ${response.failure}`);
   return response;
 }

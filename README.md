@@ -123,9 +123,17 @@ While styles are being tried out, Chrome's debugging bar stays for a minute afte
 - `page.handoff('Sign in, then press Done')` brings the tab to the front, shows the message there and waits until you press **Done**. Passwords, codes and captchas stay with you.
 - `page.pickElement()` asks you to click an element, also in an iframe.
 
+### Scripts that take long
+
+Many assistants give up a tool call after 60 seconds, whatever happens meanwhile. So no call takes longer than 45 seconds here. A script that is not done by then goes on, and the assistant is told what it is doing: the step it is in, the requests that the page is waiting for, and what it has done so far. With the next call the assistant waits further (`resume`) or ends the script (`stop`). Nothing is sent or clicked a second time for that.
+
+When no call waits for a script for a minute, it is stopped, for example because you have ended the conversation. If your assistant gives up earlier than after 60 seconds, set a shorter `callSeconds`, see [Settings](#settings). That is about scripts; opening a page can take longer.
+
+How long a script may run in all is up to the assistant: 30 seconds unless it asks for more, and at most five minutes. A script can only be waited for in the same MCP session, so this does not work with a client that opens a new one for every call.
+
 ### Stopping a script
 
-When you cancel a call in your AI client, or close the client, its script stops at once. A script that was still waiting for its turn does not start.
+When you cancel a call in your AI client, or close the client, its script stops at once. A script that was still waiting for its turn does not start. If a long script goes on between two calls, **Cancel** on Chrome's debugging bar stops it at once.
 
 ### Which tab is used
 
@@ -208,6 +216,7 @@ The token is in `~/.mcp-chrome-pro/config.json`, which only your account can rea
 | Upload folders   | `mcp-chrome-pro install --upload-dir ~/work` adds one; the list is in `config.json`          |
 | Files folder     | `~/.mcp-chrome-pro/files` holds recordings, traces and saved data                            |
 | Timings          | `"timing": true` in `~/.mcp-chrome-pro/config.json` adds to every result where the time went |
+| Length of a call | `"callSeconds": 20` in `config.json`, from 5 to 280; the default is 45                       |
 | Several profiles | The first one with the extension serves the port; the next takes over when it closes         |
 
 ## Development

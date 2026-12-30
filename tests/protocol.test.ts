@@ -7,6 +7,7 @@ import {
   isNewer,
   isRelease,
   RpcPeer,
+  RUN_LIMITS,
   runTimeout,
   TOOLS,
   type WireMessage,
@@ -47,6 +48,17 @@ describe('tool definitions', () => {
     expect(description.slice(0, 600)).toMatch(
       /not run in the page.*`document`.*page\.evaluate\(fn\)/,
     );
+  });
+
+  it('end before clients give up, also when the bridge has to say that something hangs', () => {
+    // Many clients wait for 60 seconds, whatever they are sent meanwhile.
+    expect(RUN_LIMITS.callMs).toBeLessThanOrEqual(45_000);
+    const { inputSchema } = TOOLS.find(({ name }) => name === 'run')!;
+    expect(Object.keys(inputSchema.properties)).toEqual(
+      expect.arrayContaining(['code', 'resume', 'stop']),
+    );
+    // A schema that requires code would keep strict clients from sending the others alone.
+    expect(inputSchema.required).toBeUndefined();
   });
 
   it('are the four documented tools', () => {

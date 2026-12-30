@@ -31,10 +31,10 @@ export function findChrome() {
 
 /**
  * Launch Chrome in a temporary profile and load unpacked extensions through the debugging pipe.
- * @param {{port: number, extensions?: string[], headless?: boolean, packageRoot?: string, managed?: boolean, build?: string, args?: string[]}} options
+ * @param {{port: number, extensions?: string[], headless?: boolean, packageRoot?: string, managed?: boolean, build?: string, config?: object, args?: string[]}} options
  *   MCP port and additional extension folders. `packageRoot` is another copy of the npm package to
  *   take the bridge from. `build` is a folder with an older `bridge` and `extension` to compare with. With `managed` the extension is loaded from the folder that the bridge
- *   keeps up to date, as after a normal installation. `args` are more switches for Chrome. Set
+ *   keeps up to date, as after a normal installation. `config` is the content of the bridge's `config.json`. `args` are more switches for Chrome. Set
  *   HEADED=1 to see the browser.
  * @returns {Promise<object>} `cdp(method, params, sessionId)`, `profile`, `home`, `close()`. The
  *   bridge's process id is in `host.pid` in `home`.
@@ -46,11 +46,13 @@ export async function launch({
   packageRoot = path.join(repoRoot, 'packages/bridge'),
   managed = false,
   build,
+  config,
   args = [],
 }) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chrome-pro-e2e-'));
   const home = path.join(profile, 'bridge-home');
   fs.mkdirSync(home);
+  if (config) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(config));
   const launcher = path.join(home, 'host.sh');
   const cli = path.join(build ? path.join(build, 'bridge') : packageRoot, 'dist/cli.js');
   // The popup looks for updates; npm must not go online for that in a test.

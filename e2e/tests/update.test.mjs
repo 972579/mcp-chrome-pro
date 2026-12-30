@@ -144,3 +144,24 @@ test('iframes used before an update still answer after it, without a reload of t
   assert.deepEqual(await client.run(read, { tab }), ['kept near', 'kept far', 3]);
   await popup.close();
 });
+
+test('a script counts as running also between two calls', async () => {
+  npm.publish({ latest: '9.3.0' });
+  const config = path.join(b.chrome.home, 'config.json');
+  fs.writeFileSync(config, '{"callSeconds":5}');
+  try {
+    b.mcp = await new McpClient(b.port).connect();
+    const code = "await page.waitForTimeout(40000); return 'end'";
+    const { text } = await b.mcp.call('run', { code, tab: await b.open('/'), timeoutMs: 60_000 });
+    const id = /"resume": "(\w+)"/.exec(text)[1];
+    const popup = await openPopup(b.chrome);
+    await popup.press('Check for updates');
+    await popup.press('Update to 9.3.0');
+    await popup.shows('A script is running. The update would stop it.');
+    await popup.close();
+    assert.equal((await b.mcp.call('run', { stop: id })).isError, false);
+    assert.ok(!npm.calls().some((args) => args.includes('mcp-chrome-pro@9.3.0')));
+  } finally {
+    fs.rmSync(config, { force: true });
+  }
+});

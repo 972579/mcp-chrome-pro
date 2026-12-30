@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { useBrowser } from '../lib/setup.mjs';
 
@@ -82,4 +84,25 @@ test('Cancel is an error, and so is a run that gives the user no time', async ()
   const { text, isError } = await cancelled;
   assert.ok(isError);
   assert.match(text, /The user pressed Cancel/);
+});
+
+test('a user who takes longer than one call is waited for with the next ones', async () => {
+  const config = path.join(b.chrome.home, 'config.json');
+  fs.writeFileSync(config, '{"callSeconds":5}');
+  try {
+    const tab = await b.open('/home');
+    const code = "await page.handoff('Take your time'); return page.title()";
+    const { text, isError } = await b.mcp.call('run', { tab, code, timeoutMs: 300_000 });
+    assert.equal(isError, false);
+    assert.match(text, /It was in handoff/);
+    const id = /\{"resume": "(\w+)"\}/.exec(text)[1];
+    const person = await user('/home');
+    await person.sees('Home');
+    const result = b.mcp.run(undefined, { resume: id });
+    await sleep(300);
+    await person.clickCard('done');
+    assert.equal(await result, 'Home');
+  } finally {
+    fs.rmSync(config);
+  }
 });

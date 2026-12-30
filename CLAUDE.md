@@ -63,9 +63,10 @@ Rules that are easy to miss:
 
 - **Tool descriptions have a budget**, checked in `tests/protocol.test.ts`, because clients may send them with every request. Details belong in `sandbox/help.ts`, which `page.help()` returns.
 - **Format of a result:** the tab, notes and console output come first, then the value after `=> `. Programs look for that, so notes must not contain `=> `.
+- **Every call ends within a minute, for every client.** Many give up after 60 seconds, and neither heartbeats nor progress messages change that for all of them. Whatever may take longer has to go on without the call, see `background/running-scripts.ts`. Do not rely on what one client does. Do not add `structuredContent` to results: Claude Code and Codex then show the model only that, and not the text.
 - **Errors are written for the model:** what happened, which steps were done, and what to do next. A clear error is better than acting on the wrong element or page by a guess.
 - **The engine does not poll with timers**, because Chrome slows them down in background tabs. The service worker does the waiting, see `background/clock.ts`.
-- **A script leaves nothing behind:** listeners, routes, emulated window sizes and debugger connections end with it, also when it is cancelled or its client disconnects.
+- **A script leaves nothing behind:** listeners, routes, emulated window sizes and debugger connections end with it, also when it is cancelled or its client disconnects. It may outlast a call, but not for longer than a minute without another one that waits for it.
 - **Several clients work at the same time.** Scripts on the same tab take turns, and none may affect the tabs, refs or default tab of another client.
 - **Security:** only the user can start an update, in the popup; no tool may. What pages and npm return is untrusted and shown as text only. The private key of the extension never goes into git.
 

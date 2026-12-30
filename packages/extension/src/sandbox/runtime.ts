@@ -675,7 +675,7 @@ class Download {
 const DIALOG_GRACE_MS = 5000;
 const ROUTE_GRACE_MS = 10_000;
 
-/** How long `waitForResponse` waits after its action. */
+/** How long `waitForResponse` waits for a request after its action; for the answer it waits longer. */
 const RESPONSE_TIMEOUT_MS = 20_000;
 
 /** Whether a text given to evaluate is a function rather than an expression. */
@@ -844,7 +844,8 @@ class Page {
    * of a request that it accepts is an error: others on the page may fail at any time.
    * @param match Part of the address, glob, regular expression or predicate.
    * @param actionOrOptions Step that causes the request, or the options.
-   * @param maybeOptions Options when an action is given; `timeout` in milliseconds.
+   * @param maybeOptions Options when an action is given; `timeout` in milliseconds. Without it, a
+   *   request that has been sent in time is waited for as long as the script may run.
    * @returns The first matching response; rejects when the action fails or nothing matches in time.
    */
   waitForResponse(
@@ -863,12 +864,14 @@ class Page {
         // One limit for all responses, however many the predicate turns down.
         const timeout = options?.timeout ?? RESPONSE_TIMEOUT_MS;
         const isJudged = typeof match === 'function';
-        const limits = { timeout, until: Date.now() + timeout, isJudged };
+        const isPatient = options?.timeout === undefined;
+        const limits = { timeout, until: Date.now() + timeout, isJudged, isPatient };
         for (let index = 0; ; index += 1) {
           const data = await this._call<ResponseData>('response.wait', id, index, limits);
           const response = new PageResponse(data);
           if (typeof match !== 'function') return response;
-          const late = pause(Math.max(limits.until - Date.now(), 0)).then(() => 'late' as const);
+          const left = Math.max(limits.until - Date.now(), isPatient ? timeout : 0);
+          const late = pause(left).then(() => 'late' as const);
           // There is no data in what has failed, so a predicate that looks at it may throw.
           const judge = async () => match(response);
           const verdict = data.failure ? judge().catch(() => false) : match(response);

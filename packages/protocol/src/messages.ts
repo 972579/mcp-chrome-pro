@@ -26,6 +26,8 @@ export interface ToolCall {
   args: Record<string, unknown>;
   /** Whether the user wants to see where the time of each call goes. */
   timing?: boolean;
+  /** How long the call may take; `RUN_LIMITS.callMs` when the user has not set it. */
+  callMs?: number;
 }
 
 /** Requests the bridge sends to the extension. */
@@ -35,6 +37,8 @@ export interface ExtensionRequests {
   cancel: { params: { id: string }; result: null };
   /** An MCP session ended; its sandbox and state can be dropped. */
   sessionClosed: { params: { session: string }; result: null };
+  /** Number of scripts that go on between two calls, so that the bridge does not know of them. */
+  unattended: { params: null; result: number };
 }
 
 /** What is new in a version: a few short lines, in each language that the popup speaks. */

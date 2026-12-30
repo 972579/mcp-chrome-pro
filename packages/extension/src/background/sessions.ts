@@ -3,6 +3,7 @@
  * nothing goes on in the browser for a client that is gone.
  */
 import { Recordings } from './recordings';
+import { forgetScripts } from './running-scripts';
 import { closeSandbox } from './script-runner';
 import { endPreviews } from './styles';
 import { forgetShown } from './snapshot-diff';
@@ -32,6 +33,7 @@ export async function endSession(session: string): Promise<void> {
   forgetShown(session);
   // Stops the session's script first, so it cannot start another recording afterwards.
   const closed = closeSandbox(session);
+  forgetScripts(session);
   Recordings.end(session);
   endPreviews(session);
   forgetMarks(session);

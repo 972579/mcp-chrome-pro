@@ -1,7 +1,7 @@
 /** Bridge settings: environment variables first, then the settings file. */
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import { DEFAULT_PORT } from '@mcp-chrome-pro/protocol';
+import { DEFAULT_PORT, RUN_LIMITS } from '@mcp-chrome-pro/protocol';
 import { configPath, dataDir, downloadsDir } from './paths';
 
 export interface Config {
@@ -12,7 +12,12 @@ export interface Config {
   uploadDirs: string[];
   /** Whether results tell where the time went. For finding out why a page is slow. */
   timing: boolean;
+  /** How long one tool call takes at most. For clients that give up earlier than most. */
+  callMs: number;
 }
+
+/** Limits of `callSeconds`. A shorter call hardly gets anything done, a longer one helps no client. */
+const CALL_SECONDS = { min: 5, max: 280 };
 
 /** Content of the settings file. It may be edited by hand, so nothing about the values is certain. */
 interface Settings {
@@ -20,6 +25,7 @@ interface Settings {
   allowedOrigins?: unknown;
   uploadDirs?: unknown;
   timing?: unknown;
+  callSeconds?: unknown;
   /** Token that clients must send; authentication is off without it. */
   token?: unknown;
 }
@@ -94,6 +100,10 @@ export function loadConfig(): Config {
       ? file.uploadDirs.filter((folder): folder is string => typeof folder === 'string')
       : [downloadsDir],
     timing: file.timing === true,
+    callMs:
+      typeof file.callSeconds === 'number' && Number.isFinite(file.callSeconds)
+        ? Math.min(Math.max(file.callSeconds, CALL_SECONDS.min), CALL_SECONDS.max) * 1000
+        : RUN_LIMITS.callMs,
   };
 }
 

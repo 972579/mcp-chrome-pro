@@ -1,9 +1,10 @@
 /** The four MCP tools. */
-import { runTimeout, type ToolCall, type ToolResult } from '@mcp-chrome-pro/protocol';
+import { RUN_LIMITS, runTimeout, type ToolCall, type ToolResult } from '@mcp-chrome-pro/protocol';
 import { askBridge } from './bridge-link';
 import { messageOf, ToolError } from './errors';
 import { refusePrivateUrl } from './private-pages';
 import { takeScreenshot } from './screenshot';
+import { CANCELLED, resumeScript, startScript, stopScript } from './running-scripts';
 import { runScript } from './script-runner';
 import { noteSession } from './sessions';
 import { assertSelector, takeSnapshot } from './snapshot';
@@ -23,6 +24,8 @@ interface Caller {
   signal: AbortSignal;
   /** Adds up what the call waits for. */
   timings: Timings;
+  /** When the call has to end. Only scripts take so long that they look at it. */
+  until: number;
 }
 
 /**
@@ -43,12 +46,22 @@ function textResult(text: string): ToolResult {
 }
 
 const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>> = {
-  async run({ session, signal, timings }, args) {
-    if (typeof args.code !== 'string' || !args.code.trim())
-      throw new ToolError('code must be a non-empty string');
+  async run({ session, signal, timings, until }, args) {
+    const { code, resume, stop } = args;
+    const given = [code, resume, stop].filter((value) => value !== undefined);
+    if (given.length !== 1 || typeof given[0] !== 'string' || !given[0].trim())
+      throw new ToolError(
+        'run needs exactly one of these, as a text that is not empty: code, resume or stop',
+      );
+    const call = { session, signal, until };
+    if (resume !== undefined) return resumeScript(call, resume);
+    if (stop !== undefined) return stopScript(call, stop);
     const pick = (ended: AbortSignal) =>
       resolveTab(session, args.tab as TabSpec, args.url, { signal: ended, isTentative: true });
-    return runScript(session, args.code, pick, runTimeout(args.timeoutMs), signal, timings);
+    const timeoutMs = runTimeout(args.timeoutMs);
+    return startScript(call, (control) =>
+      runScript(session, code, pick, timeoutMs, control, timings),
+    );
   },
 
   async snapshot({ session, signal, timings }, args) {
@@ -133,10 +146,18 @@ const running = new Map<string, AbortController>();
 
 /**
  * Run a tool call. Failures become error results, never rejections.
- * @param call Tool name, arguments, MCP session, the id for `cancelCall`, and whether to add where
- *   the time went.
+ * @param call Tool name, arguments, MCP session, the id for `cancelCall`, whether to add where the
+ *   time went, and how long the call may take.
  */
-export async function callTool({ id, session, name, args, timing }: ToolCall): Promise<ToolResult> {
+export async function callTool({
+  id,
+  session,
+  name,
+  args,
+  timing,
+  callMs = RUN_LIMITS.callMs,
+}: ToolCall): Promise<ToolResult> {
+  const until = Date.now() + callMs;
   const abort = new AbortController();
   running.set(id, abort);
   noteSession(session);
@@ -144,9 +165,10 @@ export async function callTool({ id, session, name, args, timing }: ToolCall): P
   try {
     const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
     if (!tool) throw new ToolError(`Unknown tool "${name}"`);
-    const result = await tool({ session, signal: abort.signal, timings }, args ?? {});
-    if (timing) result.content.push(...textResult(timings.describe()).content);
-    return result;
+    const result = await tool({ session, signal: abort.signal, timings, until }, args ?? {});
+    if (!timing) return result;
+    // The result of a script may be asked for again, so nothing is added to it.
+    return { ...result, content: [...result.content, ...textResult(timings.describe()).content] };
   } catch (error) {
     return { ...textResult(`Error: ${messageOf(error)}`), isError: true };
   } finally {
@@ -161,5 +183,5 @@ export async function callTool({ id, session, name, args, timing }: ToolCall): P
  * @param id Id of the call; one that has ended is ignored.
  */
 export function cancelCall(id: string): void {
-  running.get(id)?.abort(new ToolError('The call was cancelled.'));
+  running.get(id)?.abort(new ToolError(CANCELLED));
 }

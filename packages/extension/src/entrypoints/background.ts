@@ -2,6 +2,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import type { ToolCall } from '@mcp-chrome-pro/protocol';
 import { connectBridge, linkState, reconnectBridge } from '../background/bridge-link';
 import { trackNavigations } from '../background/navigation';
+import { unattendedScripts } from '../background/running-scripts';
 import { warmUp } from '../background/script-runner';
 import { endAllSessions, endSession } from '../background/sessions';
 import { callTool, cancelCall } from '../background/tools';
@@ -21,6 +22,7 @@ export default defineBackground(() => {
       tool: (call: ToolCall) => callTool(call),
       cancel: async ({ id }: { id: string }) => cancelCall(id),
       sessionClosed: ({ session }: { session: string }) => endSession(session),
+      unattended: async () => unattendedScripts(),
     },
     () => void endAllSessions(),
     () => void onBridgeReady(),

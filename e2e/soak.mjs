@@ -72,6 +72,7 @@ const steps = [
   'return (await page.frames()).length',
   "await Promise.all([page.inspect('.btn >> nth=0'), page.inspect('.card >> nth=0'), page.click('#add')])",
   "await page.reload(); await page.css.preview('.btn', { padding: 9 })",
+  "for (let i = 0; i < 65; i++) { await page.click('#add').catch(() => 0); await page.waitForTimeout(80); }",
   "await page.goto(page.url().includes('one') ? '/two' : '/one')",
   ['snapshot', {}],
   ['screenshot', {}],
@@ -99,9 +100,10 @@ async function soak(seed, port) {
     '/two': page('Two', `<iframe id=f srcdoc="<b class=card>Doc</b>"></iframe>`),
     '/inner': `<style>${css}</style><b class=card>Inner</b><b class=card>Other</b>`,
   });
-  const chrome = await launch({ port });
+  // Short calls, so that some scripts outlast theirs.
+  const chrome = await launch({ port, config: { callSeconds: 5 } });
   const inWorker = await workerOf(chrome);
-  const counts = { calls: 0, errors: 0, faults: 0 };
+  const counts = { calls: 0, errors: 0, faults: 0, long: 0 };
   /** How often each error came. */
   const kinds = new Map();
   const isOver = Date.now() + DURATION_MS;
@@ -149,8 +151,24 @@ async function soak(seed, port) {
           counts.errors += 1;
           const kind = (text.split('Error: ')[1] ?? text).replace(/\d+/g, 'N').slice(0, 260);
           kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
-          if (!EXPECTED.some((known) => known.test(text)))
+          // The bridge says this when the extension has not answered at all, which is never right.
+          const isHung = /\btool timed out after/.test(text);
+          if (isHung || !EXPECTED.some((known) => known.test(text)))
             wrong.push(`${JSON.stringify(step)}: ${text.slice(0, 400)}`);
+        }
+        const running = /"resume": "(\w+)"/.exec(text)?.[1];
+        if (running) counts.long += 1;
+        // Some are waited for, some ended, and the others are in the way of the next step.
+        if (running && random(3)) {
+          const next = random(2) ? { resume: running } : { stop: running };
+          const started = Date.now();
+          const answer = await mcp.call('run', next).catch((error) => ({ text: String(error) }));
+          const isRight = !answer.isError || EXPECTED.some((known) => known.test(answer.text));
+          // It has to end like every other call, and the script that it is about must exist.
+          if (!isRight || Date.now() - started > 8000 || /There is no script/.test(answer.text))
+            wrong.push(`${JSON.stringify(next)}: ${answer.text.slice(0, 400)}`);
+          if (next.stop && /Still running/.test(answer.text))
+            wrong.push(`${running} was not stopped: ${answer.text.slice(0, 400)}`);
         }
         if (/is closed/.test(text)) tabs[number] = await openTab(mcp);
         // Sometimes a client goes away without a word, or says goodbye, and another one comes.

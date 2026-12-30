@@ -164,17 +164,21 @@ const read = ({ element, pseudo }: Target, names: string[]): string[] => {
   return names.map((name) => style.getPropertyValue(name));
 };
 
+/** Stylesheet that keeps transitions off, while there is one. */
+let still: CSSStyleSheet | undefined;
+
 /**
  * Do something while transitions are off. They would show the old value for a while, and play again
- * when styles are taken away.
+ * when styles are taken away. To read what is set for the transitions themselves, see `asOnPage`.
  * @param roots Documents and shadow roots with the elements that are looked at.
  * @param work Changes and reads styles.
  */
 function withoutTransitions<T>(roots: Iterable<StyleRoot>, work: () => T): T {
-  const still = new CSSStyleSheet();
-  still.replaceSync('*,*::before,*::after{transition:none!important}');
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('*,*::before,*::after{transition:none!important}');
   const all = [...roots];
-  all.forEach((root) => adopt(root, still));
+  all.forEach((root) => adopt(root, sheet));
+  still = sheet;
   try {
     const result = work();
     // The browser has to see the new styles before transitions are possible again.
@@ -182,7 +186,28 @@ function withoutTransitions<T>(roots: Iterable<StyleRoot>, work: () => T): T {
     document.getAnimations();
     return result;
   } finally {
-    all.forEach((root) => drop(root, still));
+    still = undefined;
+    all.forEach((root) => drop(root, sheet));
+  }
+}
+
+/**
+ * Read styles as the page has them, also when transitions are off and some of the styles are about
+ * them. Nothing begins to move because of that: all other values are what they are to be already.
+ * @param names Properties that are read.
+ * @param work Reads them, and changes nothing.
+ * @returns The result of `work`.
+ */
+function asOnPage<T>(names: string[], work: () => T): T {
+  if (!still || !names.some((name) => name.startsWith('transition'))) return work();
+  const sheet = still;
+  // Brings all styles up to date while transitions are still off.
+  document.getAnimations();
+  sheet.disabled = true;
+  try {
+    return work();
+  } finally {
+    sheet.disabled = false;
   }
 }
 
@@ -288,11 +313,13 @@ export function addPreview(owner: string, id: string, css: string): PreviewResul
   const trial = trials.get(owner) ?? { steps: [], sheet: new CSSStyleSheet(), roots: new Set() };
   roots.forEach((root) => trial.roots.add(root));
   const sized = [...new Set(cases.map(({ element }) => element))].slice(0, COMPARED);
-  const look = () => ({
-    values: cases.map((entry) => read(entry, [...entry.names, entry.declaration.name])),
-    boxes: sized.map(boxText),
-    excess: excess(),
-  });
+  const properties = cases.map(({ declaration }) => declaration.name);
+  const look = () =>
+    asOnPage(properties, () => ({
+      values: cases.map((entry) => read(entry, [...entry.names, entry.declaration.name])),
+      boxes: sized.map(boxText),
+      excess: excess(),
+    }));
   const { before, after } = withoutTransitions(trial.roots, () => {
     const before = look();
     trial.steps.push({ id, rules });
@@ -391,7 +418,9 @@ function wantedOf(rules: Leaf[], all: StyleRoot[]): WantedStyle[] {
       const found = isMet ? findSome(all, elements, REMEMBERED) : [];
       return declarations.map((declaration): WantedStyle => {
         const names = longhandsOf(declaration);
-        const values = found.map((element) => read({ element, pseudo }, names));
+        const values = asOnPage(names, () =>
+          found.map((element) => read({ element, pseudo }, names)),
+        );
         return {
           selector: elements,
           pseudo,
@@ -522,12 +551,14 @@ export function verifyStyles(owner: string, wanted: WantedStyle[]): VerifyResult
           ? found.length
           : all.reduce((sum, root) => sum + root.querySelectorAll(selector).length, 0);
       if (count > compared) partly.add(`${label}: only the first ${compared} of ${count} elements`);
-      const at = values.findIndex((value, i) => {
-        const now = found[i] && read({ element: found[i], pseudo }, names);
-        return now && !now.every((text, n) => isClose(text, value[n]));
-      });
+      const present = asOnPage(names, () =>
+        found.slice(0, values.length).map((element) => read({ element, pseudo }, names)),
+      );
+      const at = present.findIndex(
+        (now, i) => !now.every((text, n) => isClose(text, values[i][n])),
+      );
       if (at < 0) continue;
-      const now = read({ element: found[at], pseudo }, names);
+      const now = present[at];
       const text = names
         .flatMap((name, n) =>
           isClose(now[n], values[at][n]) ? [] : [`${name}: ${now[n]} instead of ${values[at][n]}`],

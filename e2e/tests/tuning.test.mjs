@@ -304,6 +304,46 @@ test('what another client tries out does not change what a step is compared with
   await other.close();
 });
 
+test('transitions are tried out and verified like all other styles', async () => {
+  const run = await start();
+  const reload = () => run("await page.reload({ waitUntil: 'load' })");
+  const verify = () => run('return await page.css.verify()');
+  const styles = { transition: 'color 0.3s ease', color: 'blue' };
+  const tried = await run(`return ${preview('.card', styles)}`);
+  assert.equal(tried.hadThisValueBefore, undefined);
+  assert.match(tried.changed.join('\n'), /^\.card transition: 3s → color 0\.3s$/m);
+  // The colour is that at the end, and not one on the way there.
+  assert.match(tried.changed.join('\n'), /color: rgb\(18, 52, 86\) → rgb\(0, 0, 255\)$/m);
+  const early = await verify();
+  assert.equal(early.ok, false);
+  assert.match(early.missing.join('\n'), /transition-duration: 3s instead of 0\.3s/);
+  assert.match(early.missing.join('\n'), /color: rgb\(18, 52, 86\) instead of rgb\(0, 0, 255\)/);
+  const moving = 'return await page.evaluate(() => document.getAnimations().length)';
+  assert.equal(await run(moving), 0, 'nothing on the page moves because of that');
+  css = original
+    .replace('transition: all 3s', 'transition: color 0.3s ease')
+    .replace('color: #123456', 'color: blue');
+  await reload();
+  const done = await verify();
+  assert.deepEqual([done.ok, done.checked], [true, 2], JSON.stringify(done));
+
+  // The same while another client tries out something.
+  css = original;
+  await reload();
+  const other = await new McpClient(b.port).connect();
+  const tab = await run('return page.id');
+  await other.run(preview('.row', { gap: 20 }), { tab });
+  await run(preview('.card', { transitionDuration: '2s' }));
+  await other.run('await page.css.reset()', { tab });
+  const wrong = await verify();
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.missing[0], /transition-duration: 3s instead of 2s/);
+  css = original.replace('transition: all 3s', 'transition: all 2s');
+  await reload();
+  assert.equal((await verify()).ok, true);
+  await other.close();
+});
+
 test('inspect follows variables, and looks at parts and states of elements', async () => {
   const run = await start();
   const card = await run("return await page.inspect('#card', { props: 'padding' })");

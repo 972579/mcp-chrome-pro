@@ -277,6 +277,33 @@ test('what another client tries out does not count as the source', async () => {
   await other.close();
 });
 
+test('what another client tries out does not change what a step is compared with', async () => {
+  const run = await start();
+  const other = await new McpClient(b.port).connect();
+  const tab = await run('return page.id');
+  await run(preview('.card', { color: 'blue' }));
+  await other.run(preview('.card', { color: 'green' }), { tab });
+  assert.equal(await run(`return ${valueOf('color')}`), 'rgb(0, 128, 0)', 'the last one wins');
+  // Notes again what the page should look like, while the other one still has its colour on it.
+  const { id } = await run(`return ${preview('.link', { color: 'teal' })}`);
+  await run(preview('.row', { gap: 12 }));
+  await run(`await page.css.reset('${id}')`);
+  assert.equal(await run(`return ${valueOf('color')}`), 'rgb(0, 128, 0)', 'and is still there');
+  await other.run('await page.css.reset()', { tab });
+  const source = (color) =>
+    original.replace('color: #123456', `color: ${color}`).replace('gap: 8px', 'gap: 12px');
+  const verify = () =>
+    run("await page.reload({ waitUntil: 'load' }); return await page.css.verify()");
+  css = source('green');
+  const green = await verify();
+  assert.equal(green.ok, false);
+  assert.match(green.missing[0], /^\.card color: rgb\(0, 128, 0\) instead of rgb\(0, 0, 255\)/);
+  css = source('blue');
+  const blue = await verify();
+  assert.equal(blue.ok, true, JSON.stringify(blue));
+  await other.close();
+});
+
 test('inspect follows variables, and looks at parts and states of elements', async () => {
   const run = await start();
   const card = await run("return await page.inspect('#card', { props: 'padding' })");

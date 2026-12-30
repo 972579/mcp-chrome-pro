@@ -362,7 +362,8 @@ const pseudoReason = (element: Element, pseudo: string): string | undefined =>
 
 /**
  * Note the values that the page has with all that an owner is trying out, so that somebody can check
- * later whether the page's own styles come to the same, see `verifyStyles`.
+ * later whether the page's own styles come to the same, see `verifyStyles`. What others try out is
+ * not part of that and taken away meanwhile.
  * @param owner Whose styles.
  * @param all The document and its shadow roots, if they are known.
  * @returns For each rule and declaration the values of the first elements. Rules that apply to
@@ -371,7 +372,19 @@ const pseudoReason = (element: Element, pseudo: string): string | undefined =>
 function wantedStyles(owner: string, all = styleRoots()): WantedStyle[] {
   const trial = trials.get(owner);
   if (!trial) return [];
-  return merged(trial.steps).flatMap(({ path, declarations, raw }) => {
+  const note = () => wantedOf(merged(trial.steps), all);
+  // Nearly always there are no others, and all styles would have to be worked out again.
+  return trials.size > 1 ? withoutTrials(note, owner) : note();
+}
+
+/**
+ * Note the values that rules lead to now.
+ * @param rules Rules that are on the page.
+ * @param all The document and its shadow roots.
+ * @returns See `wantedStyles`.
+ */
+function wantedOf(rules: Leaf[], all: StyleRoot[]): WantedStyle[] {
+  return rules.flatMap(({ path, declarations, raw }) => {
     if (raw !== undefined) return [];
     const isMet = !unmetConditions(path).length;
     return targetsOf(selectorOf(path)).flatMap(({ elements, pseudo }) => {
@@ -445,25 +458,29 @@ function isClose(a: string, b: string): boolean {
 
 /**
  * Do something while the page has only its own styles, without those that anybody tries out. They
- * come back after that.
- * @param work Reads styles. Returns the sheet that is not needed any more, if there is one.
+ * come back after that, except for those of a trial that `work` has ended.
+ * @param work Reads styles.
+ * @param kept Owner whose styles stay on the page.
+ * @returns The result of `work`.
  */
-function withoutTrials(work: () => CSSStyleSheet | undefined): void {
-  const sheets = new Set([...trials.values()].map(({ sheet }) => sheet));
+function withoutTrials<T>(work: () => T, kept?: string): T {
+  const sheetsOf = (without?: string) =>
+    new Set([...trials].flatMap(([owner, { sheet }]) => (owner === without ? [] : [sheet])));
+  const sheets = sheetsOf(kept);
   const roots = new Set<StyleRoot>([document]);
   for (const trial of trials.values()) trial.roots.forEach((root) => roots.add(root));
-  withoutTransitions(roots, () => {
+  return withoutTransitions(roots, () => {
     // Copies, because the lists themselves change with the page.
     const before = [...roots].map((root) => ({ root, all: [...root.adoptedStyleSheets] }));
     for (const { root, all } of before)
       root.adoptedStyleSheets = all.filter((sheet) => !sheets.has(sheet));
-    let ended: CSSStyleSheet | undefined;
     try {
-      ended = work();
+      return work();
     } finally {
+      const left = sheetsOf();
       // In the same order, because the last one wins.
       for (const { root, all } of before)
-        root.adoptedStyleSheets = all.filter((sheet) => sheet !== ended);
+        root.adoptedStyleSheets = all.filter((sheet) => !sheets.has(sheet) || left.has(sheet));
     }
   });
 }
@@ -520,9 +537,8 @@ export function verifyStyles(owner: string, wanted: WantedStyle[]): VerifyResult
       result.missing.push({ text: `${label} ${text}`, property, pseudo, mark: found[at] });
     }
     result.ended = result.checked > 0 && !result.missing.length;
-    return result.ended ? trials.get(owner)?.sheet : undefined;
+    if (result.ended) trials.delete(owner);
   });
-  if (result.ended) trials.delete(owner);
   result.partly = [...partly];
   return result;
 }

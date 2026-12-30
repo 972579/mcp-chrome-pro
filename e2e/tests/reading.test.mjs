@@ -14,6 +14,12 @@ function namedPage() {
     1: '<button>Print order</button>',
     2: '<button>Approved</button>',
     50: '<button class=late>x</button>',
+    3: '<button>打印订单 3</button>',
+    51: '<button><i aria-label="打印"></i>订单 51</button>',
+    52: '<button><i title="打印"></i>订单 52</button>',
+    53: '<button aria-label="more"><i aria-label="打印">x</i>订单 53</button>',
+    54: '<button>打印<i aria-hidden=true>x</i>订单 54</button>',
+    55: '<button>打印\ue001订单 55</button>',
     56: '<button><i aria-label=Print>*</i> <span>order</span></button>',
     57: '<button id=styled>firm</button>',
   };
@@ -343,6 +349,9 @@ test('a search finds names that are not written in the page as well', async () =
   assert.deepEqual(await find('Submit'), ['Submit all', 'Submit']);
   // A name from a label and a text, and one from a rule that a script has changed.
   assert.deepEqual(await find('Print order'), ['Print order', 'Print order']);
+  // Languages without spaces have nothing between the parts of such a name.
+  const orders = [3, 51, 52, 54, 55].map((i) => `打印订单 ${i}`);
+  assert.deepEqual(await find('打印订单'), orders);
   assert.deepEqual(await find('Approved'), ['Approved']);
   const change = 'sheet.sheet.cssRules[2].style.content = \'"Approved"\'';
   await b.mcp.run(`await page.evaluate(() => { ${change}; })`, { tab });

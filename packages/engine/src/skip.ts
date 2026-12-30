@@ -223,7 +223,8 @@ export function skipOutside(): Skip {
 const SNAPSHOT_WORDS =
   'alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox complementary contentinfo definition deletion directory document emphasis feed figure form generic gridcell group heading iframe img insertion link listbox listitem log main mark marquee math menubar menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radiogroup region rowgroup rowheader scrollbar searchbox separator slider spinbutton status strong subscript superscript switch table tablist tabpanel term text textbox time timer toolbar tooltip treegrid treeitem ref level checked mixed disabled expanded active invalid grammar spelling pressed required selected cursor pointer url placeholder hidden true false';
 
-const withoutSpaces = (text: string) => text.toLowerCase().replace(/\s+/g, '');
+/** Prepare texts for a comparison. Icons are characters without a meaning, and snapshots drop them. */
+const withoutSpaces = (text: string) => text.toLowerCase().replace(/[\s\uE000-\uF8FF]+/g, '');
 
 /**
  * Take a search apart when it asks only for texts of the page, such as `Order 42|Total`.
@@ -262,21 +263,52 @@ const DEFAULT_NAMES: Record<string, string> = {
   file: 'choose file',
 };
 
-/** The text of an element in the order in which it is shown, with what stylesheets add. */
-function shownText(node: Node, generated: Generated): string {
+/**
+ * Finds elements that make a name differ from the text in the page. Pictures are not among them:
+ * snapshots show them on their own.
+ */
+const RENAMING = '[aria-label],[title],[aria-hidden=true]';
+
+/**
+ * Put the texts of an element together in the order in which names are made of them: with what
+ * stylesheets add, with labels in the place of what they are for, and without what is hidden from
+ * names. `<i aria-label="Print"></i>order` is "Printorder", which is nowhere in the page.
+ * @param node Element or text.
+ * @param generated Reads what stylesheets add, if they do.
+ * @param add Gets the texts that are left out, because they can be shown on their own.
+ * @returns The text.
+ */
+function shownText(
+  node: Node,
+  generated: Generated | undefined,
+  add: (text: string) => void,
+): string {
   if (!(node instanceof Element)) return node instanceof Text ? node.data : '';
-  const { before, after } = generated(node) ?? { before: '', after: '' };
-  return before + [...node.childNodes].map((child) => shownText(child, generated)).join('') + after;
+  const { before, after } = generated?.(node) ?? { before: '', after: '' };
+  const inside = [...node.childNodes].map((child) => shownText(child, generated, add)).join('');
+  const content = before + inside + after;
+  const label = node.getAttribute('aria-label')?.trim();
+  const isHidden = node.getAttribute('aria-hidden') === 'true';
+  if (!label && !isHidden) return content.trim() ? content : (node.getAttribute('title') ?? '');
+  add(content);
+  return isHidden ? '' : label!;
 }
 
 /**
  * Whether a snapshot of an element can contain one of some texts. Errs on the side of yes: a name
- * can be put together from several places, so it is enough that the words are anywhere in there.
+ * can be put together from several places, so it is enough that the words are anywhere in there. In
+ * languages without spaces a word itself can be put together like that, see `shownText`.
  * @param item Element.
  * @param texts Words of each text, in lower case.
  * @param generated Reads what stylesheets add, if they do.
+ * @param isRenamed Whether there is anything in the list that `RENAMING` finds.
  */
-function mayContain(item: Element, texts: string[][], generated?: Generated): boolean {
+function mayContain(
+  item: Element,
+  texts: string[][],
+  generated: Generated | undefined,
+  isRenamed: boolean,
+): boolean {
   let all = withoutSpaces(item.textContent ?? '');
   const isIn = () => texts.some((words) => words.every((word) => all.includes(word)));
   if (isIn()) return true;
@@ -302,8 +334,10 @@ function mayContain(item: Element, texts: string[][], generated?: Generated): bo
     }
     if (generated?.(element)) isStyled = true;
   }
-  if (isStyled) add(shownText(item, generated!));
-  return all.length > length && isIn();
+  if (all.length > length && isIn()) return true;
+  if (!isStyled && !(isRenamed && item.querySelector(RENAMING))) return false;
+  add(shownText(item, generated, add));
+  return isIn();
 }
 
 /**
@@ -319,7 +353,9 @@ export function skipUnmatched(search: string, exact = false): Skip {
   return skipItems((run) => {
     if (!texts) return new Map();
     const generated = generatedText(run[0].getRootNode());
-    const unmatched = run.filter((item) => !mayContain(item, texts, generated));
+    // Asking each item takes a while in long tables, and many have nothing of the kind.
+    const isRenamed = !!run[0].parentNode!.querySelector(RENAMING);
+    const unmatched = run.filter((item) => !mayContain(item, texts, generated, isRenamed));
     return new Map(unmatched.map((item) => [item, NOTHING]));
   });
 }

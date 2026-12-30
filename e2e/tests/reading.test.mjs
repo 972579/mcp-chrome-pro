@@ -4,6 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { McpClient } from '../lib/mcp.mjs';
 import { useBrowser } from '../lib/setup.mjs';
+import { workerOf } from '../lib/worker.mjs';
 
 const words = (n) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
 /** Lists whose items have names from labels, stylesheets and the browser. */
@@ -84,6 +85,15 @@ const b = useBrowser(12434, {
   '/changing': `<title>Changing</title><button id=view onclick="document.title='hit '+this.textContent">View</button>
     <button id=play onclick="this.textContent=this.textContent==='Play'?'Pause':'Play'">Play</button>
     <button id=many onclick="document.title='many'">Delete (0)</button><button id=wait onclick="document.title='sent'">重新发送 59s</button><input id=field aria-label=Name><iframe src="/changing-inner"></iframe>`,
+  // A table with a hint or a label in every row, or nothing of the kind.
+  '/hints': (url, _q, response) => {
+    const extra = url.searchParams.get('extra') ?? '';
+    const row = (i) =>
+      `<tr><td><div ${extra}>Order ${i}</div>${'<td><div>x</div>'.repeat(9)}<td><button>Edit ${i}</button></tr>`;
+    response.end(
+      `<title>Hints</title><table>${Array.from({ length: 300 }, (_, i) => row(i)).join('')}</table>`,
+    );
+  },
   // A list that uses its buttons again when another day is chosen, and a countdown.
   '/slots': `<title>Slots</title><div id=list></div><button id=again onclick="document.title='sent'">重新发送 1:00</button><script>
     const show = (times) => times.forEach((time, i) => { const slot = list.children[i] ?? list.appendChild(document.createElement('button')); slot.textContent = 'Book ' + time; slot.onclick = () => { document.title = 'booked ' + time; }; });
@@ -360,6 +370,33 @@ test('a search finds names that are not written in the page as well', async () =
   const { text } = await b.mcp.call('snapshot', { tab, search: 'Rebate' });
   assert.equal(text.match(/- row /g).length, 1, text);
   assert.match(text, /Rebate58/);
+});
+
+test('a search puts names together only where a label changes them', async () => {
+  const inWorker = await workerOf(b.chrome);
+  /** How often a search goes through the children of an element to put its text together. */
+  const reads = async (extra) => {
+    const tab = await b.open(`/hints?extra=${encodeURIComponent(extra)}`);
+    const inPage = (func) =>
+      inWorker(
+        `chrome.scripting.executeScript({ target: { tabId: ${tab} }, func: ${func} }).then(([{ result }]) => result)`,
+      );
+    await inPage(`() => {
+      const { get } = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes');
+      globalThis.reads = 0;
+      Object.defineProperty(Node.prototype, 'childNodes', {
+        get() { globalThis.reads += 1; return get.call(this); },
+      });
+    }`);
+    const { text } = await b.mcp.call('snapshot', { tab, full: true, search: 'Edit 250' });
+    assert.match(text, /button "Edit 250"/);
+    return inPage('() => globalThis.reads');
+  };
+  const plain = await reads('');
+  assert.equal(await reads('title="A hint"'), plain, 'a hint on a text is not part of a name');
+  // The row and the cell with the label, and none of the other 20 elements in the row.
+  const labelled = await reads('aria-label="A label"');
+  assert.ok(labelled > plain && labelled <= plain + 3 * 300, `${labelled} instead of ${plain}`);
 });
 
 test('the end of a long form is shown, whatever its rows are made of', async () => {

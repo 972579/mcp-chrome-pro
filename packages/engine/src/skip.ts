@@ -270,6 +270,15 @@ const DEFAULT_NAMES: Record<string, string> = {
 const RENAMING = '[aria-label],[title],[aria-hidden=true]';
 
 /**
+ * Whether an element is one that `RENAMING` is about. A title is only a hint where there is a text,
+ * as in most tables that have them.
+ */
+const isRenaming = (element: Element): boolean =>
+  element.hasAttribute('aria-label') ||
+  element.getAttribute('aria-hidden') === 'true' ||
+  (element.hasAttribute('title') && (!!element.firstElementChild || !element.textContent?.trim()));
+
+/**
  * Put the texts of an element together in the order in which names are made of them: with what
  * stylesheets add, with labels in the place of what they are for, and without what is hidden from
  * names. `<i aria-label="Print"></i>order` is "Printorder", which is nowhere in the page.
@@ -284,6 +293,9 @@ function shownText(
   add: (text: string) => void,
 ): string {
   if (!(node instanceof Element)) return node instanceof Text ? node.data : '';
+  // Most of a long table is like this, and going through all of it takes a while.
+  const isPlain = !generated && !node.hasAttributes() && !node.querySelector(RENAMING);
+  if (isPlain) return node.textContent ?? '';
   const { before, after } = generated?.(node) ?? { before: '', after: '' };
   const inside = [...node.childNodes].map((child) => shownText(child, generated, add)).join('');
   const content = before + inside + after;
@@ -317,6 +329,7 @@ function mayContain(
     if (text) all += `\n${withoutSpaces(text)}`;
   };
   let isStyled = false;
+  let hasOtherNames = false;
   for (const element of [item, ...item.getElementsByTagName('*')]) {
     // These show texts from elsewhere.
     if (element.shadowRoot || element.nodeName === 'SLOT' || /^I?FRAME$/.test(element.nodeName))
@@ -324,6 +337,7 @@ function mayContain(
     // Most elements in long tables have none, which is a lot faster to find out.
     if (element.hasAttributes()) {
       if (element.hasAttribute('aria-labelledby') || element.hasAttribute('aria-owns')) return true;
+      if (isRenamed && !hasOtherNames && element !== item) hasOtherNames = isRenaming(element);
       for (const name of TEXT_ATTRIBUTES) add(element.getAttribute(name));
     }
     if ('labels' in element && 'value' in element) {
@@ -335,7 +349,7 @@ function mayContain(
     if (generated?.(element)) isStyled = true;
   }
   if (all.length > length && isIn()) return true;
-  if (!isStyled && !(isRenamed && item.querySelector(RENAMING))) return false;
+  if (!isStyled && !hasOtherNames) return false;
   add(shownText(item, generated, add));
   return isIn();
 }

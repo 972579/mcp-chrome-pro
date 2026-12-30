@@ -158,3 +158,42 @@ test('scripts may use the names of the parameters for their own variables', asyn
   assert.match(await text('/spa', "throw new Error('first')"), /first \(script line 1\)/);
   assert.match(await text('/spa', 'return 1 }'), /SyntaxError/);
 });
+
+test('what only exists in the page is an error that says where to use it', async () => {
+  const tab = await b.open('/keys');
+  const run = async (code) => (await b.mcp.call('run', { tab, code })).text.split('\n').at(-1);
+  for (const [name, code] of [
+    ['document', "return document.querySelector('h1').textContent"],
+    ['window', 'return 1 + window.innerWidth'],
+    ['localStorage', "localStorage.setItem('a', 'b')"],
+    ['getComputedStyle', "return getComputedStyle(await page.locator('body')).color"],
+  ])
+    assert.match(
+      await run(code),
+      new RegExp(
+        `^Error: ReferenceError: ${name} is not defined\\. .*not run in the page.*page\\.evaluate\\(fn\\).*\\(script line 1\\)$`,
+      ),
+    );
+  // The sandbox has an address of its own, which must not be taken for that of the page.
+  for (const code of [
+    'return location.href',
+    'return self.location.pathname',
+    "location = '/other'",
+    "location.href = '/other'",
+  ])
+    assert.match(
+      await run(code),
+      /^Error: ReferenceError: location is not defined\. .*page\.url\(\).*page\.goto\(url\).* \(script line 1\)$/,
+      code,
+    );
+  // In the page all of them work, and names of the script's own are left alone.
+  const code = `const location = 'Berlin'; const seen = []; for (const document of ['a']) seen.push(document);
+    return [location, ...seen, await page.evaluate(() => location.pathname + typeof document + typeof window)]`;
+  assert.deepEqual(await b.mcp.run(code, { tab }), ['Berlin', 'a', '/keysobjectobject']);
+  // A mistake in a name, and errors in the page, have nothing to do with it.
+  assert.equal(
+    await run('return orders'),
+    'Error: ReferenceError: orders is not defined (script line 1)',
+  );
+  assert.doesNotMatch(await run('return page.evaluate(() => $.ajax)'), /not run in the page/);
+});

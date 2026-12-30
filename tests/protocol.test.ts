@@ -42,6 +42,13 @@ describe('tool definitions', () => {
     for (const { annotations } of TOOLS) expect(annotations?.readOnlyHint).not.toBe(true);
   });
 
+  it('say that scripts do not run in the page, before anybody tries it', () => {
+    const { description } = TOOLS.find(({ name }) => name === 'run')!;
+    expect(description.slice(0, 600)).toMatch(
+      /not run in the page.*`document`.*page\.evaluate\(fn\)/,
+    );
+  });
+
   it('are the four documented tools', () => {
     expect(TOOLS.map((tool) => tool.name)).toEqual(['run', 'snapshot', 'screenshot', 'tabs']);
   });

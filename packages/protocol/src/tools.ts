@@ -22,7 +22,7 @@ const URL_PROPERTY = {
 
 const RUN_DESCRIPTION = `Run JavaScript that drives the user's Chrome tabs. Put all steps you can foresee in one call: locate, act, wait, read, loop, branch.
 
-The code is an async function body. \`return\` a JSON value; console.log is captured. \`state\` keeps values between calls. \`page\` is the target tab, with Playwright's API; actions wait for the element.
+The code is an async function body. It does not run in the page, so there is no \`document\` or \`window\`: use locators, or page.evaluate(fn). \`return\` a JSON value; console.log is captured. \`state\` keeps values between calls. \`page\` is the target tab, with Playwright's API; actions wait for the element.
 - Navigate: page.goto(url), reload(), goBack(), goForward(), url(), title(), waitForURL(glob|RegExp), waitForLoadState('load'|'networkidle'), waitForSelector(), waitForFunction(fn)
 - Results: const r = await page.waitForResponse('/api/part', () => page.click('#go')); r.json() is the data. Or locator.waitFor() for new elements. Do not guess with waitForTimeout: these return at once when the result is there.
 - Check: await expect(locator).toBeVisible(), .toHaveText(), .toHaveCount(), .not…; expect(page).toHaveURL(); these wait up to 5s

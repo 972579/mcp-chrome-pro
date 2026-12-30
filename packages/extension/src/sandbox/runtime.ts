@@ -853,7 +853,7 @@ class Page {
     maybeOptions?: Options,
   ): Promise<PageResponse> {
     const action = typeof actionOrOptions === 'function' ? actionOrOptions : undefined;
-    const options = action ? maybeOptions : (actionOrOptions as Options | undefined);
+    const options = action ? maybeOptions : ((actionOrOptions as Options) ?? maybeOptions);
     const token = this._call<string>('response.expect', toPattern(match));
     holdBackUntil(token);
     const result = (async () => {
@@ -1423,6 +1423,57 @@ function format(value: unknown): string {
   return text ?? String(value);
 }
 
+/** Names that exist in every page, or in many, and that scripts take for granted. */
+const PAGE_GLOBALS = new Set([
+  '$',
+  'alert',
+  'document',
+  'DOMParser',
+  'Element',
+  'getComputedStyle',
+  'getSelection',
+  'history',
+  'HTMLElement',
+  'innerHeight',
+  'innerWidth',
+  'jQuery',
+  'localStorage',
+  'MutationObserver',
+  'scrollBy',
+  'scrollTo',
+  'sessionStorage',
+  'window',
+]);
+
+/**
+ * Make `location` an error in scripts, like everything else that belongs to a page. The worker has one,
+ * too, and its address would be taken for that of the page. A script can still declare the name.
+ */
+function hideLocation(): void {
+  const refuse = () => {
+    throw new ReferenceError('location is not defined');
+  };
+  Object.defineProperty(self, 'location', { get: refuse, set: refuse });
+}
+
+/**
+ * Say what to do about an error whose message alone does not help.
+ * @param error Error of a script.
+ * @returns Text to put after the message; empty when there is nothing to add.
+ */
+function adviceFor({ name, message }: Error): string {
+  const missing = /\b(?:page|tabs|expect|locator|getBy\w+|frameLocator)\b.* is not a function/;
+  if (missing.test(message))
+    return '. Not every Playwright method exists here; page.help() lists what does';
+  // Errors of the page itself have another name here, so they do not get this.
+  const unknown = name === 'ReferenceError' && /^(\S+) is not defined$/.exec(message)?.[1];
+  if (unknown === 'location')
+    return '. Scripts do not run in the page; page.url() is its address, and page.goto(url) opens another one';
+  if (unknown && PAGE_GLOBALS.has(unknown))
+    return '. Scripts do not run in the page; use a locator, or page.evaluate(fn) for a function that has to';
+  return '';
+}
+
 /**
  * Describe a script error: message plus the script lines involved.
  * @param error Thrown value.
@@ -1434,11 +1485,7 @@ function describe(error: unknown): string {
     .map((m) => Number(m[1]) - 2)
     .filter((n) => n > 0);
   const name = error.name === 'Error' ? '' : `${error.name}: `;
-  const missing = /\b(?:page|tabs|expect|locator|getBy\w+|frameLocator)\b.* is not a function/;
-  const advice = missing.test(error.message)
-    ? '. Not every Playwright method exists here; page.help() lists what does'
-    : '';
-  return `${name}${error.message}${advice}${lines.length ? ` (script line ${lines[0]})` : ''}`;
+  return `${name}${error.message}${adviceFor(error)}${lines.length ? ` (script line ${lines[0]})` : ''}`;
 }
 
 const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
@@ -1501,6 +1548,7 @@ async function run(message: Extract<ToSandbox, { type: 'run' }>): Promise<void> 
 }
 
 boundTimers();
+hideLocation();
 self.addEventListener('message', (event: MessageEvent) => {
   const message = event.data as ToSandbox;
   if (message.type === 'run') void run(message);

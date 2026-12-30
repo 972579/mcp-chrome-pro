@@ -222,6 +222,10 @@ pnpm test:soak   # does things at random for a minute and looks for what is left
 
 `pnpm vendor:playwright [tag]` updates the page engine, `pnpm vendor:devtools` the rules that say why a style has no effect.
 
+## Community
+
+Questions, ideas and experiences are welcome on [LINUX DO](https://linux.do), and bugs in the [issues](https://github.com/972579/mcp-chrome-pro/issues).
+
 ## License
 
 [MIT](https://github.com/972579/mcp-chrome-pro/blob/master/LICENSE). Includes code from Playwright (Apache-2.0) and Chrome DevTools (BSD-3-Clause).

@@ -222,6 +222,10 @@ pnpm test:soak   # 随机操作约一分钟，检查有没有残留
 
 `pnpm vendor:playwright [标签]` 用于更新页面引擎，`pnpm vendor:devtools` 用于更新判断样式为何不生效的规则。
 
+## 社区
+
+使用交流、想法和反馈欢迎到 [LINUX DO](https://linux.do) 社区，问题也可以提交到 [Issues](https://github.com/972579/mcp-chrome-pro/issues)。
+
 ## 许可证
 
 [MIT](LICENSE)。包含 Playwright（Apache-2.0）和 Chrome DevTools（BSD-3-Clause）的代码。

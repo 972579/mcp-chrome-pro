@@ -234,6 +234,11 @@ async function describeVariables(
 interface Step {
   id: string;
   css: string;
+  /**
+   * What the page looked like with this step and those before it in the same list. Undefined when it
+   * was never seen like that, because one of those before was taken back later.
+   */
+  wanted?: WantedStyle[];
 }
 
 /** What a session is trying out in one document. */
@@ -245,8 +250,11 @@ interface Trial {
   /** Steps that are on the page, and what it looks like with them. */
   steps: Step[];
   wanted: WantedStyle[];
-  /** The same for steps from before the page was loaded again, which are only remembered here. */
-  lost: { steps: Step[]; wanted: WantedStyle[] };
+  /**
+   * The same for steps from before the page was loaded again, which are only remembered here. What
+   * the page should look like with them can be unknown, see `Step`.
+   */
+  lost: { steps: Step[]; wanted?: WantedStyle[] };
 }
 
 /** By session, then by tab and iframe. */
@@ -359,7 +367,7 @@ export async function previewStyles(
   own.set(key, trial);
   Object.assign(trial, { frameId, frame });
   if (value.isFirst) moveToLost(trial);
-  trial.steps.push({ id, css });
+  trial.steps.push({ id, css, wanted: value.wanted });
   trial.wanted = value.wanted;
   keepAttached(ctx.tabId, reasonOf(session), true);
 
@@ -401,10 +409,28 @@ export async function previewStyles(
 
 /** Note that the page does not have the steps any more, because it was loaded again. */
 function moveToLost(trial: Trial): void {
-  trial.lost.steps.push(...trial.steps);
-  trial.lost.wanted = combined(trial.lost.wanted, trial.wanted);
+  const { lost } = trial;
+  const before = lost.wanted;
+  const withLost = (wanted?: WantedStyle[]) => before && wanted && combined(before, wanted);
+  lost.steps.push(...trial.steps.map((step) => ({ ...step, wanted: withLost(step.wanted) })));
+  lost.wanted = withLost(trial.wanted);
   trial.steps = [];
   trial.wanted = [];
+}
+
+/**
+ * Take steps out of a list.
+ * @param steps Oldest first; not changed.
+ * @param isEnding Tells which ones go.
+ * @returns The others. The page was never seen with the later ones but without those that go, so what
+ *   it looks like with them is not known any more.
+ */
+function withoutSteps(steps: Step[], isEnding: (step: Step) => boolean): Step[] {
+  const first = steps.findIndex(isEnding);
+  return steps.flatMap((step, i) => {
+    if (isEnding(step)) return [];
+    return first >= 0 && i > first ? [{ ...step, wanted: undefined }] : [step];
+  });
 }
 
 /** Put what a page should look like together; the later one counts where both say something. */
@@ -438,13 +464,21 @@ export async function resetPreview(
       const frameId = await locate(ctx, trial);
       const asking = callEngine(ctx.tabId, frameId, 'previewReset', { owner: session, id });
       const reply = await waiting(ctx, 'the page to answer', asking);
-      if (reply.s === 'ok') trial.wanted = (reply.v as { wanted: WantedStyle[] }).wanted;
+      if (reply.s === 'ok') {
+        const { ended: known, wanted } = reply.v as { ended: string[]; wanted: WantedStyle[] };
+        // A document that does not know the steps is a new one: the page was loaded again.
+        if (known.length) trial.wanted = wanted;
+        else moveToLost(trial);
+      }
     }
     ended.push(...[...lost.steps, ...trial.steps].filter(isEnding).map((step) => step.id));
-    trial.steps = trial.steps.filter((step) => !isEnding(step));
-    lost.steps = lost.steps.filter((step) => !isEnding(step));
-    // What the page looked like with the others is not known any more.
-    if (!lost.steps.length) lost.wanted = [];
+    trial.steps = withoutSteps(trial.steps, isEnding);
+    // The page has just been looked at with those that are left.
+    const last = trial.steps.at(-1);
+    if (last) last.wanted = trial.wanted;
+    if (!lost.steps.some(isEnding)) continue;
+    lost.steps = withoutSteps(lost.steps, isEnding);
+    lost.wanted = lost.steps.length ? lost.steps.at(-1)!.wanted : [];
   }
   tidy(session, ctx.tabId);
   return ended;
@@ -486,7 +520,7 @@ export async function exportPreviews(
     const { lost } = trial;
     const frameId = await locate(ctx, trial);
     const token = crypto.randomUUID();
-    const steps = [...lost.steps, ...trial.steps];
+    const steps = [...lost.steps, ...trial.steps].map(({ id, css }) => ({ id, css }));
     const arg = { owner: session, steps, token };
     const asking = callEngine(ctx.tabId, frameId, 'previewCollect', arg);
     const reply = await waiting(ctx, 'the page to answer', asking);
@@ -558,11 +592,12 @@ async function withOrigins(
 
 /**
  * Check whether the page's own styles come to what a session has tried out. When they do, nothing is
- * tried out any more afterwards; otherwise it stays as it was.
+ * tried out any more afterwards; otherwise it stays as it was, also when there was nothing that could
+ * be compared: the previews may be all that is left of the work.
  * @param ctx Tab, timeout and abort signal.
  * @param session MCP session.
- * @returns `ok`, and what is missing with the rule that decides instead. Rejects when nothing was
- *   tried out.
+ * @returns `ok`, what is missing with the rule that decides instead, and what was not or only partly
+ *   compared. Rejects when nothing was tried out.
  */
 export async function verifyPreviews(ctx: OperationContext, session: string): Promise<object> {
   const all = trialsIn(session, ctx.tabId);
@@ -573,8 +608,19 @@ export async function verifyPreviews(ctx: OperationContext, session: string): Pr
   let checked = 0;
   const missing: string[] = [];
   const unchecked: string[] = [];
+  const partly: string[] = [];
+  /** Whether something was tried out of which nothing could be compared. */
+  let isUnproven = false;
   for (const trial of all) {
     const { lost } = trial;
+    if (!lost.wanted) {
+      isUnproven = true;
+      const ids = lost.steps.map(({ id }) => id).join(', ');
+      unchecked.push(
+        `${ids}: what the page should look like is not known, because it was loaded again and an earlier step was taken back. Reset it and try it out again`,
+      );
+      continue;
+    }
     const frameId = await locate(ctx, trial);
     const wanted = combined(lost.wanted, trial.wanted);
     const token = crypto.randomUUID();
@@ -590,21 +636,31 @@ export async function verifyPreviews(ctx: OperationContext, session: string): Pr
     const result = reply.v as VerifyResult;
     checked += result.checked;
     unchecked.push(...result.unchecked);
-    if (!result.missing.length) {
+    partly.push(...result.partly);
+    if (result.ended) {
       trial.steps = [];
       trial.lost = { steps: [], wanted: [] };
-      continue;
-    }
-    missing.push(...(await explainMissing(ctx, frameId, token, result.missing)));
+    } else if (result.missing.length)
+      missing.push(...(await explainMissing(ctx, frameId, token, result.missing)));
+    else isUnproven = true;
   }
   tidy(session, ctx.tabId);
-  const isOk = !missing.length;
+  const verdict = missing.length
+    ? { ok: false, checked, missing: limited(missing, ''), note: 'The previews are still there' }
+    : isUnproven
+      ? {
+          ok: false,
+          checked,
+          note: 'Nothing could be compared for what notChecked lists, so its previews are still there. Bring the page into the state or size it is for, try it out again and verify it there',
+        }
+      : {
+          ok: true,
+          checked,
+          note: `The page does this by itself now${unchecked.length ? ', as far as it could be compared' : ''}, and the previews are gone`,
+        };
   return {
-    ok: isOk,
-    checked,
-    ...(isOk
-      ? { note: 'The page does this by itself now, and the previews are gone' }
-      : { missing: limited(missing, ''), note: 'The previews are still there' }),
+    ...verdict,
+    ...(partly.length ? { partly } : {}),
     ...(unchecked.length ? { notChecked: [...new Set(unchecked)] } : {}),
   };
 }

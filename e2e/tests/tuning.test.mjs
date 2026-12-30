@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { transform } from 'esbuild';
+import { McpClient } from '../lib/mcp.mjs';
 import { useBrowser } from '../lib/setup.mjs';
 
 /** The page's stylesheet, which the tests change like somebody who edits the source. */
@@ -179,6 +180,101 @@ test('what was tried out outlives a reload, and verify compares the source with 
     await run('return await page.evaluate(() => document.adoptedStyleSheets.length)'),
     0,
   );
+});
+
+test('verify does not take what it could not compare for done', async () => {
+  const run = await start();
+  const verify = () => run('return await page.css.verify()');
+  const exported = () => run('return await page.css.export()');
+  // Nothing on the page is in this state, so there is nothing that could be compared.
+  await run(preview('.card:hover', { color: 'teal' }));
+  const hover = await verify();
+  assert.deepEqual([hover.ok, hover.checked, hover.notChecked], [false, 0, ['.card:hover color']]);
+  assert.match(hover.note, /Nothing could be compared.*previews are still there/);
+  assert.match(await exported(), /color: teal/);
+  // Together with something that can be, the rest is named.
+  await run(preview('.link', { color: 'teal' }));
+  css = original.replace('color: var(--brand)', 'color: teal');
+  await run("await page.reload({ waitUntil: 'load' })");
+  const both = await verify();
+  assert.deepEqual([both.ok, both.checked, both.notChecked], [true, 1, ['.card:hover color']]);
+});
+
+test('steps taken back after a reload leave the earlier ones to be verified', async () => {
+  const run = await start();
+  const reload = "await page.reload({ waitUntil: 'load' });";
+  const verify = () => run('return await page.css.verify()');
+  const tryTwo = () =>
+    run(`${preview('.card', { color: 'blue' })}; ${preview('.card', { color: 'green' })}`);
+  await tryTwo();
+  await run(`${reload} await page.css.undo()`);
+  const red = await verify();
+  assert.equal(red.ok, false);
+  assert.match(red.missing[0], /^\.card color: rgb\(18, 52, 86\) instead of rgb\(0, 0, 255\)/);
+  assert.match(await run('return await page.css.export()'), /color: blue/);
+  css = original.replace('color: #123456', 'color: blue');
+  await run(reload);
+  const blue = await verify();
+  assert.deepEqual([blue.ok, blue.checked], [true, 1]);
+
+  // Without the first of two steps the page has never been seen, so there is nothing to compare with.
+  css = original;
+  await run(reload);
+  await run(
+    `const { id } = ${preview('.card', { color: 'blue' })}; ${preview('.link', { color: 'teal' })}; ${reload} await page.css.reset(id)`,
+  );
+  const unknown = await verify();
+  assert.deepEqual([unknown.ok, unknown.checked], [false, 0]);
+  assert.match(unknown.notChecked[0], /^p\d+: .*try it out again/);
+  assert.match(await run('return await page.css.export()'), /color: teal/);
+});
+
+test('verify looks at many elements, and says when there are more', async () => {
+  const run = await start();
+  const verify = () => run('return await page.css.verify()');
+  const fill = (count) =>
+    run(
+      `await page.evaluate((count) => { document.body.insertAdjacentHTML('beforeend', '<style id=own>.item { color: red }</style>' + '<p class=item>x</p>'.repeat(count)); }, ${count})`,
+    );
+  const change = (selector) =>
+    run(
+      `await page.evaluate((selector) => { own.textContent += selector + ' { color: blue }'; }, '${selector}')`,
+    );
+  await fill(6);
+  await run(preview('.item', { color: 'blue' }));
+  await change('.item:nth-last-child(n + 2)');
+  const five = await verify();
+  assert.equal(five.ok, false, 'the last of six is still red');
+  assert.match(five.missing[0], /^\.item color: rgb\(255, 0, 0\) instead of rgb\(0, 0, 255\)/);
+  await change('.item');
+  const six = await verify();
+  assert.deepEqual([six.ok, six.checked, six.partly], [true, 1, undefined]);
+
+  await start();
+  await fill(80);
+  await run(preview('.item', { color: 'blue', margin: 0 }));
+  await change('.item');
+  await run("await page.evaluate(() => { own.textContent += '.item { margin: 0 }'; })");
+  const many = await verify();
+  assert.deepEqual([many.ok, many.checked], [true, 2]);
+  assert.deepEqual(many.partly, ['.item: only the first 50 of 80 elements']);
+});
+
+test('what another client tries out does not count as the source', async () => {
+  const run = await start();
+  const other = await new McpClient(b.port).connect();
+  const tab = await run('return page.id');
+  const color = () => run(`return ${valueOf('color')}`);
+  await run(preview('.card', { color: 'blue' }));
+  await other.run(preview('.card', { color: 'blue' }), { tab });
+  const early = await run('return await page.css.verify()');
+  assert.equal(early.ok, false);
+  assert.match(early.missing[0], /^\.card color: rgb\(18, 52, 86\) instead of/);
+  await run('await page.css.reset()');
+  assert.equal(await color(), 'rgb(0, 0, 255)', 'the preview of the other one is still there');
+  await other.run('await page.css.reset()', { tab });
+  assert.equal(await color(), 'rgb(18, 52, 86)');
+  await other.close();
 });
 
 test('inspect follows variables, and looks at parts and states of elements', async () => {

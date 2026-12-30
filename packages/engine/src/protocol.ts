@@ -229,7 +229,12 @@ export interface VerifyResult {
   missing: { text: string; property: string; pseudo?: string; mark?: unknown }[];
   /** Declarations that applied to nothing when they were tried out. */
   unchecked: string[];
-  /** Whether nothing is being tried out any more, because the page does the same by itself. */
+  /** Rules for more elements than were compared, with the numbers of both. */
+  partly: string[];
+  /**
+   * Whether nothing is being tried out any more, because the page does the same by itself. Never
+   * when nothing was compared.
+   */
   ended: boolean;
 }
 

@@ -19,8 +19,11 @@ import { adopt, drop, nameOf, styleRoots, type StyleRoot } from './styles';
 
 /** Elements whose styles are compared for each rule; the first ones stand for all. */
 const COMPARED = 20;
-/** Elements that are remembered for each rule, see `wantedStyles`. */
-const REMEMBERED = 5;
+/**
+ * Elements that are remembered for each rule, see `wantedStyles`. Rules in the source often reach only
+ * some of them, such as all but the last one, so these are more than a few. Tables can have very many.
+ */
+const REMEMBERED = 50;
 /** Most elements whose size is reported. */
 const MAX_SIZES = 5;
 /** Longest value of a shorthand that is shown as a whole. */
@@ -441,18 +444,49 @@ function isClose(a: string, b: string): boolean {
 }
 
 /**
- * Check whether the page's own styles come to what was tried out. What an owner still tries out is
- * taken away for that. It ends when nothing is missing, and comes back otherwise.
+ * Do something while the page has only its own styles, without those that anybody tries out. They
+ * come back after that.
+ * @param work Reads styles. Returns the sheet that is not needed any more, if there is one.
+ */
+function withoutTrials(work: () => CSSStyleSheet | undefined): void {
+  const sheets = new Set([...trials.values()].map(({ sheet }) => sheet));
+  const roots = new Set<StyleRoot>([document]);
+  for (const trial of trials.values()) trial.roots.forEach((root) => roots.add(root));
+  withoutTransitions(roots, () => {
+    // Copies, because the lists themselves change with the page.
+    const before = [...roots].map((root) => ({ root, all: [...root.adoptedStyleSheets] }));
+    for (const { root, all } of before)
+      root.adoptedStyleSheets = all.filter((sheet) => !sheets.has(sheet));
+    let ended: CSSStyleSheet | undefined;
+    try {
+      ended = work();
+    } finally {
+      // In the same order, because the last one wins.
+      for (const { root, all } of before)
+        root.adoptedStyleSheets = all.filter((sheet) => sheet !== ended);
+    }
+  });
+}
+
+/**
+ * Check whether the page's own styles come to what was tried out. What anybody still tries out is
+ * taken away for that and comes back. Only that of the owner ends when it was compared and nothing is
+ * missing.
  * @param owner Whose styles.
  * @param wanted Result of `wantedStyles` from before the page's own styles were changed.
- * @returns What is still different.
+ * @returns What is still different, and what could not be compared.
  */
 export function verifyStyles(owner: string, wanted: WantedStyle[]): VerifyResult {
-  const trial = trials.get(owner);
   const all = styleRoots();
-  const result: VerifyResult = { checked: 0, missing: [], unchecked: [], ended: false };
-  withoutTransitions(trial?.roots ?? [document], () => {
-    trial?.roots.forEach((root) => drop(root, trial.sheet));
+  const result: VerifyResult = {
+    checked: 0,
+    missing: [],
+    unchecked: [],
+    partly: [],
+    ended: false,
+  };
+  const partly = new Set<string>();
+  withoutTrials(() => {
     for (const { selector, pseudo, label, property, names, values } of wanted) {
       const what = `${label} ${property}`;
       if (!values.length) {
@@ -465,6 +499,12 @@ export function verifyStyles(owner: string, wanted: WantedStyle[]): VerifyResult
         result.missing.push({ text: `${what}: no element matches any more`, property });
         continue;
       }
+      const compared = Math.min(found.length, values.length);
+      const count =
+        found.length < REMEMBERED
+          ? found.length
+          : all.reduce((sum, root) => sum + root.querySelectorAll(selector).length, 0);
+      if (count > compared) partly.add(`${label}: only the first ${compared} of ${count} elements`);
       const at = values.findIndex((value, i) => {
         const now = found[i] && read({ element: found[i], pseudo }, names);
         return now && !now.every((text, n) => isClose(text, value[n]));
@@ -479,11 +519,10 @@ export function verifyStyles(owner: string, wanted: WantedStyle[]): VerifyResult
         .join(', ');
       result.missing.push({ text: `${label} ${text}`, property, pseudo, mark: found[at] });
     }
-    if (trial && result.missing.length) show(owner, trial);
+    result.ended = result.checked > 0 && !result.missing.length;
+    return result.ended ? trials.get(owner)?.sheet : undefined;
   });
-  if (trial && !result.missing.length) {
-    trials.delete(owner);
-    result.ended = true;
-  }
+  if (result.ended) trials.delete(owner);
+  result.partly = [...partly];
   return result;
 }

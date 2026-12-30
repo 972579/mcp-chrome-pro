@@ -85,6 +85,36 @@ function queryAll(selector: string): Element[] {
   return injected!.querySelectorAll(injected!.parseSelector(selector), document);
 }
 
+/** Lines of the error about several matches, with the number of the match. */
+const LISTED_MATCH = /^ {4}(\d+)\) .*$/gm;
+
+/**
+ * Describe that a selector matches several elements. Pages often keep what they do not show, such as
+ * the panels of other tabs, and snapshots leave that out, so the error says which matches are hidden.
+ * If a single one is visible, it also says how to get that.
+ * @param selector Playwright selector.
+ * @param matches The elements it matches, more than one.
+ * @returns Playwright's error with these additions. The page is not changed.
+ */
+function severalMatches(selector: string, matches: Element[]): Error {
+  const { isElementVisible } = injected!.utils;
+  const { message } = injected!.strictModeViolationError(
+    injected!.parseSelector(selector),
+    matches,
+  );
+  const listed = message.replace(LISTED_MATCH, (line, number) =>
+    isElementVisible(matches[Number(number) - 1]) ? line : `${line} (hidden)`,
+  );
+  // The list is limited, but the visible one can come after its end.
+  const first = matches.findIndex(isElementVisible);
+  const isOnlyOne = first !== -1 && !matches.slice(first + 1).some(isElementVisible);
+  return new Error(
+    isOnlyOne
+      ? `${listed}    Only one of them is visible: .filter({visible: true}) picks it.`
+      : listed,
+  );
+}
+
 /**
  * Find the single element an action refers to.
  * @param selector Playwright selector.
@@ -94,9 +124,7 @@ function queryAll(selector: string): Element[] {
 function queryOne(selector: string, strict = true): Element {
   const matches = queryAll(selector);
   if (!matches.length) throw new NoMatch('no element matches');
-  if (strict && matches.length > 1) {
-    throw injected!.strictModeViolationError(injected!.parseSelector(selector), matches);
-  }
+  if (strict && matches.length > 1) throw severalMatches(selector, matches);
   return matches[0];
 }
 

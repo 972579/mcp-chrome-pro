@@ -36,6 +36,10 @@ const b = useBrowser(12412, {
   // Pressing Submit takes the focus from the field; the message that then appears pushes Submit away.
   '/validate': `<title>Validate</title><style>#error:not(:empty){height:60px}</style><input id=mail onblur="error.textContent=this.value.includes('@')?'':'Invalid address'"><div id=error></div><button id=submit onclick="submits++">Submit</button><script>window.submits=0</script>`,
   '/menu': `<title>Menu</title><button id=menu>Menu</button><div id=layer hidden style="position:fixed;inset:0"></div><script>window.opened=0;menu.onpointerdown=()=>{opened++;layer.hidden=false}</script>`,
+  // Like an application that keeps the panels of its other tabs in the page.
+  '/panels': `<title>Panels</title><div hidden><button>Search</button><i>Old</i><i>Old</i></div><div style="visibility:hidden"><button>Search</button></div>
+    <div><button onclick="r.textContent='searched'">Search</button><b>Two</b><b>Two</b></div>
+    ${'<p style="display:none"><input value=hidden placeholder=DB></p>'.repeat(11)}<p><input value=shown placeholder=DB></p><p id=r></p>`,
   '/scroll': `<title>Scroll</title><div style="height:3000px"></div><button id=low onclick="r.textContent='low'">Low</button><p id=r></p>`,
 });
 
@@ -255,6 +259,40 @@ test('locators: strictness, filters, roles, refs and evaluate', async () => {
   const code = `const row = page.locator('section').filter({ hasText: /^Item 7D/ });
     return [await row.getByRole('button').innerText(), await page.getByRole('button',{name:'Buy 12',exact:true}).count(), await page.locator('h3').last().textContent(), await row.locator('a').evaluate((e, n) => e.href.split('#')[1] + n, '!'), await page.locator('h3').evaluateAll((all) => all.length)]`;
   assert.deepEqual(await b.mcp.run(code, { tab }), ['Buy 7', 1, 'Item 599', '7!', 600]);
+});
+
+test('several matches: the error says which are hidden, and how to get the visible one', async () => {
+  const tab = await b.open('/panels');
+  const fail = async (code) => {
+    const { text, isError } = await b.mcp.call('run', { code, tab });
+    assert.ok(isError, text);
+    return text;
+  };
+  const hint = /Only one of them is visible: \.filter\(\{visible: true\}\) picks it\./;
+
+  const search = await fail("await page.getByText('Search', {exact: true}).click()");
+  assert.match(search, /resolved to 3 elements/);
+  assert.match(search, /^ +1\) <button>Search<\/button> aka .* \(hidden\)$/m);
+  assert.match(search, /^ +2\) <button>Search<\/button> aka .* \(hidden\)$/m);
+  assert.match(search, /^ +3\) <button .*>Search<\/button> aka .*(?<!\(hidden\))$/m);
+  assert.match(search, hint);
+  // What the error advises works.
+  const code = `await page.getByText('Search', {exact: true}).filter({visible: true}).click();
+    return [await page.textContent('#r'), await page.getByPlaceholder('DB').filter({visible: true}).inputValue()]`;
+  assert.deepEqual(await b.mcp.run(code, { tab }), ['searched', 'shown']);
+
+  // The visible one counts also when it comes after those that are listed; reading says it, too.
+  const field = await fail("return await page.getByPlaceholder('DB').inputValue()");
+  assert.match(field, /resolved to 12 elements/);
+  assert.equal(field.match(/\(hidden\)$/gm).length, 10);
+  assert.match(field, hint);
+
+  // Without a single visible one there is nothing to advise.
+  const visible = await fail("await page.click('b')");
+  assert.doesNotMatch(visible, /hidden|visible/);
+  const hidden = await fail("await page.textContent('i')");
+  assert.equal(hidden.match(/\(hidden\)$/gm).length, 2);
+  assert.doesNotMatch(hidden, /visible/);
 });
 
 test('snapshot refs can be clicked, and stale ones explain themselves', async () => {

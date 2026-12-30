@@ -59,6 +59,29 @@ test('opening the popup again does not ask npm again', async () => {
   await popup.close();
 });
 
+test('the popup says in a few lines what is new, as text and not as markup', async () => {
+  const lines = `[...document.querySelectorAll('#update .notes li')].map((li) => li.textContent)`;
+  let popup = await openPopup(b.chrome);
+  // The version was published without notes so far.
+  await popup.press('Check for updates');
+  await popup.shows('Version 9.0.0 is available.');
+  assert.deepEqual(await popup.evaluate(lines), []);
+
+  const en = ['Waits <b>less</b>', 'Finds more', 'Third', 'Fourth', 'Fifth is too much'];
+  npm.publish({ latest: '9.0.0', notes: { version: '9.0.0', en, zh: ['更快'] } });
+  await popup.press('Check for updates');
+  await popup.shows('Finds more');
+  assert.deepEqual(await popup.evaluate(lines), en.slice(0, 4));
+  await popup.close();
+
+  // They are kept with the result of the check, and are there at once the next time.
+  const checks = npm.calls().length;
+  popup = await openPopup(b.chrome);
+  await popup.shows('Finds more');
+  assert.equal(npm.calls().length, checks);
+  await popup.close();
+});
+
 test('one click updates the bridge and the extension', async () => {
   npm.publish({ latest: '9.0.0' });
   const pid = hostPid();

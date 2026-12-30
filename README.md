@@ -34,7 +34,7 @@ Click the extension's icon to see whether it is connected and to copy these sett
 
 ### Updating
 
-Click the extension's icon. When there is a new version, press **Update**: this updates the bridge and the extension and reloads both. Leave Developer mode on, because Chrome disables the extension without it. Only you can start an update, an assistant cannot.
+Click the extension's icon. When there is a new version, the popup says in a few lines what is new. Press **Update**: this updates the bridge and the extension and reloads both. Leave Developer mode on, because Chrome disables the extension without it. Only you can start an update, an assistant cannot.
 
 - When you open the popup, it asks npm for the newest version, at most once a day. **Check for updates** asks again. It uses the registry your npm is set up for; nothing about you or your tabs is sent.
 - When the bridge cannot update itself, for example because npm needs administrator rights or you installed it with pnpm, the popup shows the commands to run instead.
@@ -219,6 +219,8 @@ pnpm test        # unit tests
 pnpm test:e2e    # real Chrome in a temporary profile; HEADED=1 shows it
 pnpm test:soak   # does things at random for a minute and looks for what is left behind
 ```
+
+For a release, `releaseNotes` in `packages/bridge/package.json` needs the new version and its main points in English and Chinese, up to four lines of 100 characters each. They are published with the package, and the popup of older versions shows them with the update.
 
 `pnpm vendor:playwright [tag]` updates the page engine, `pnpm vendor:devtools` the rules that say why a style has no effect.
 

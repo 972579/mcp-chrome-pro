@@ -8,7 +8,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'release');
 const run = (command, args, cwd = root) =>
   execFileSync(command, args, { cwd, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' });
-const version = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8')).version;
+const manifest = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+const version = (file) => manifest(file).version;
 
 const versions = [
   'package.json',
@@ -16,6 +17,12 @@ const versions = [
   'packages/extension/package.json',
 ].map(version);
 if (new Set(versions).size !== 1) throw new Error(`Versions differ: ${versions.join(', ')}`);
+// The popup shows these with the update, so those of the last version must not go out again.
+const notesFor = manifest('packages/bridge/package.json').releaseNotes?.version;
+if (notesFor !== versions[0])
+  throw new Error(
+    `releaseNotes in packages/bridge/package.json are about ${notesFor}, not ${versions[0]}`,
+  );
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out);

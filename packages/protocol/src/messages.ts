@@ -37,10 +37,18 @@ export interface ExtensionRequests {
   sessionClosed: { params: { session: string }; result: null };
 }
 
+/** What is new in a version: a few short lines, in each language that the popup speaks. */
+export interface ReleaseNotes {
+  en: string[];
+  zh: string[];
+}
+
 /** What the bridge found out about newer versions. */
 export interface UpdateInfo {
   /** Newest published version; may be the one that is installed. */
   latest: string;
+  /** What is new in it; missing when it was published without notes, or by an older bridge. */
+  notes?: ReleaseNotes;
   /** Whether the bridge can install it by itself. */
   automatic: boolean;
   /** Command that installs it, for the user when the bridge cannot or did not succeed. */

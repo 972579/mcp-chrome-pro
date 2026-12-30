@@ -224,6 +224,10 @@ function renderUpdate(
 ): void {
   const content: HTMLElement[] = [];
   if (view) content.push(create('p', { textContent: view.text }));
+  if (view?.notes?.length) {
+    const lines = view.notes.map((note) => create('li', { textContent: note }));
+    content.push(create('ul', { className: 'notes' }, ...lines));
+  }
   if (view?.detail) content.push(create('p', { className: 'detail', textContent: view.detail }));
   if (view?.steps) content.push(stepList(view.steps));
   if (view?.button && info) {

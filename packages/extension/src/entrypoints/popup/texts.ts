@@ -1,6 +1,9 @@
 /** Words of the popup in the languages it speaks. */
+import type { ReleaseNotes } from '@mcp-chrome-pro/protocol';
 
 export interface Texts {
+  /** Language of these texts, to choose the same for the notes about a version. */
+  language: keyof ReleaseNotes;
   ready: string;
   readyText: string;
   /** Instead of `readyText` when clients need the token. */
@@ -48,6 +51,7 @@ export interface Texts {
 }
 
 const en: Texts = {
+  language: 'en',
   ready: 'Ready',
   readyText: 'AI assistants can work in your tabs.',
   readyTokenText: 'AI assistants that have the token can work in your tabs.',
@@ -98,6 +102,7 @@ const en: Texts = {
 };
 
 const zh: Texts = {
+  language: 'zh',
   ready: '已就绪',
   readyText: 'AI 助手可以使用你的标签页。',
   readyTokenText: '持有令牌的 AI 助手可以使用你的标签页。',

@@ -46,6 +46,7 @@ p,
 h1,
 h2,
 ol,
+ul,
 pre {
   margin: 0;
   padding: 0;
@@ -254,6 +255,14 @@ h2 {
 }
 #update .detail {
   margin-top: 4px;
+}
+.notes {
+  margin-top: 4px;
+  padding-left: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
 }
 #update h2 {
   margin-top: 12px;

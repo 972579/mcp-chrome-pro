@@ -129,6 +129,8 @@ export function viewOf({ connected, status, error }: LinkState, texts: Texts): V
 /** What the popup shows about updates, below everything else. */
 export interface UpdateView {
   text: string;
+  /** Main points of the new version, while the user decides about it. */
+  notes?: string[];
   /** Installs the version; with `force` also while scripts are running. */
   button?: { label: string; force: boolean };
   /** What the user has to do when the button cannot do it. */
@@ -180,12 +182,13 @@ export function updateViewOf(
         };
   }
   if (info && isNewer(info.latest, status.version)) {
+    const offer = {
+      text: texts.updateAvailable(info.latest),
+      notes: info.notes?.[texts.language],
+    };
     return info.automatic
-      ? {
-          text: texts.updateAvailable(info.latest),
-          button: { label: texts.updateNow(info.latest), force: false },
-        }
-      : { text: texts.updateAvailable(info.latest), steps: byHand(info.command) };
+      ? { ...offer, button: { label: texts.updateNow(info.latest), force: false } }
+      : { ...offer, steps: byHand(info.command) };
   }
   if (asked && failed) return { text: texts.checkFailed, detail: failed.reason };
   return undefined;

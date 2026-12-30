@@ -85,6 +85,17 @@ describe('updateViewOf', () => {
   });
   it('offers a newer version', () =>
     expect(view({ info })?.button).toEqual({ label: 'Update to 1.1.0', force: false }));
+  it('says what is new in the language of the popup, for as long as the user can decide', () => {
+    const notes = { en: ['Faster'], zh: ['更快'] };
+    const news = { ...info, notes };
+    expect(view({ info: news })?.notes).toEqual(['Faster']);
+    expect(view({ info: { ...news, automatic: false } })?.notes).toEqual(['Faster']);
+    const state = { connected: true, status, update: { phase: 'idle' as const, info: news } };
+    expect(updateViewOf(state, '1.0.0', false, textsFor('zh-CN'))?.notes).toEqual(['更快']);
+    expect(view({ info })?.notes).toBeUndefined();
+    expect(view({ info: news, running: 1 })?.notes).toBeUndefined();
+    expect(view({ info: { ...news, latest: '1.0.0' } })).toBeUndefined();
+  });
   it('shows the commands when the bridge cannot install it', () => {
     const { button, steps } = view({ info: { ...info, automatic: false } })!;
     expect(button).toBeUndefined();

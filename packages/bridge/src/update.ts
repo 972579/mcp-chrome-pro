@@ -6,12 +6,22 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isNewer, isRelease, PACKAGE_NAME, type UpdateInfo } from '@mcp-chrome-pro/protocol';
+import {
+  isNewer,
+  isRelease,
+  PACKAGE_NAME,
+  type ReleaseNotes,
+  type UpdateInfo,
+} from '@mcp-chrome-pro/protocol';
 import { version as ownVersion } from '../package.json';
 import { packageRoot } from './paths';
 
 const CHECK_TIMEOUT_MS = 20_000;
 const INSTALL_TIMEOUT_MS = 120_000;
+
+/** The popup is small and shows only the main points: how many, and how long each may be. */
+const MAX_NOTES = 4;
+const MAX_NOTE_CHARS = 100;
 
 /** Where this package and Node.js are; tests use other places. */
 export interface Place {
@@ -145,15 +155,45 @@ function runNpm(args: string[], timeout: number, place: Place): Promise<string> 
 }
 
 /**
- * Ask npm for the newest version. Contacts the registry that npm is set up for.
+ * Read what a version says about itself. It is published as `releaseNotes` in the package.json of this
+ * package, so it comes from the same registry as the version and needs no other service.
+ * @param published The field as npm returned it, which can be anything.
+ * @returns The main points, shortened to what the popup has room for. A language without any gets
+ *   those of the other one; undefined when there are none at all.
+ */
+export function readNotes(published: unknown): ReleaseNotes | undefined {
+  const lines = (language: keyof ReleaseNotes): string[] => {
+    const list = (published as Partial<Record<string, unknown>> | null | undefined)?.[language];
+    return (Array.isArray(list) ? list : [])
+      .filter((line) => typeof line === 'string')
+      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .slice(0, MAX_NOTES)
+      .map((line) =>
+        line.length > MAX_NOTE_CHARS ? `${line.slice(0, MAX_NOTE_CHARS - 1).trimEnd()}…` : line,
+      );
+  };
+  const en = lines('en');
+  const zh = lines('zh');
+  if (!en.length && !zh.length) return undefined;
+  return { en: en.length ? en : zh, zh: zh.length ? zh : en };
+}
+
+/**
+ * Ask npm for the newest version and what is new in it. Contacts the registry that npm is set up for.
  * @param place Where the package and Node.js are.
- * @returns The version and how it can be installed; rejects when npm cannot tell.
+ * @returns The version, its notes if it has any, and how it can be installed; rejects when npm cannot
+ *   tell the version.
  */
 export async function checkUpdate(place: Place = here()): Promise<UpdateInfo> {
-  const args = ['view', `${PACKAGE_NAME}@latest`, 'version', '--json'];
-  const latest: unknown = JSON.parse(await runNpm(args, CHECK_TIMEOUT_MS, place));
+  const args = ['view', `${PACKAGE_NAME}@latest`, 'version', 'releaseNotes', '--json'];
+  const answer: unknown = JSON.parse(await runNpm(args, CHECK_TIMEOUT_MS, place));
+  // Of a version without notes npm prints only the number, not an object with one field.
+  const { version: latest, releaseNotes } = (
+    answer && typeof answer === 'object' ? answer : { version: answer }
+  ) as { version?: unknown; releaseNotes?: unknown };
   if (!isRelease(latest)) throw new Error('npm returned no version.');
-  return { latest, ...installation(latest, place) };
+  return { latest, notes: readNotes(releaseNotes), ...installation(latest, place) };
 }
 
 /**

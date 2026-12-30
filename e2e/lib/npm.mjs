@@ -11,8 +11,9 @@ const path = require('node:path');
 const modules = path.resolve(__dirname, '../..');
 const args = process.argv.slice(2);
 fs.appendFileSync(path.join(modules, 'npm.log'), JSON.stringify(args) + '\\n');
-const { latest, error, ms = 0 } = JSON.parse(fs.readFileSync(path.join(modules, 'npm.json'), 'utf8'));
-if (args[0] === 'view') console.log(JSON.stringify(latest));
+const { latest, notes, error, ms = 0 } = JSON.parse(fs.readFileSync(path.join(modules, 'npm.json'), 'utf8'));
+// Like npm: an object for several fields, but the bare value when only one of them exists.
+if (args[0] === 'view') console.log(JSON.stringify(notes && args.includes('releaseNotes') ? { version: latest, releaseNotes: notes } : latest));
 else setTimeout(install, ms);
 
 function install() {
@@ -33,8 +34,9 @@ function install() {
 
 /**
  * Create the installation with the built bridge and extension in it.
- * @returns {{packageRoot: string, publish: (release: {latest: string, error?: string, ms?: number}) => void, calls: () => string[][], remove: () => void}}
- *   `publish` sets the newest version, and optionally the error or the duration of installing it.
+ * @returns {{packageRoot: string, publish: (release: {latest: string, notes?: object, error?: string, ms?: number}) => void, calls: () => string[][], remove: () => void}}
+ *   `publish` sets the newest version, and optionally its notes and the error or the duration of
+ *   installing it.
  *   `calls` lists the arguments of every npm call.
  */
 export function fakeNpm() {

@@ -33,7 +33,9 @@ import {
   installUpdate,
   npmPrefix,
   npmReason,
+  readNotes,
 } from '../packages/bridge/src/update';
+import { releaseNotes } from '../packages/bridge/package.json';
 
 /** Runs before the imports, so that no test reads or changes the settings of this computer. */
 const home = vi.hoisted(() => {
@@ -535,6 +537,22 @@ describe('updates', () => {
   it('are refused for anything but a newer version', async () => {
     for (const version of ['0.0.1', 'latest', '99.0.0 --registry=http://evil.example', '--force'])
       await expect(installUpdate(version), version).rejects.toThrow('is not newer than');
+  });
+  it('bring a few short lines about the new version', () => {
+    const notes = { en: ['One', 'Two'], zh: ['一', '二'] };
+    expect(readNotes({ version: '1.1.0', ...notes })).toEqual(notes);
+    // A language that was left out gets the lines of the other one.
+    expect(readNotes({ zh: ['一'] })).toEqual({ en: ['一'], zh: ['一'] });
+    // Whatever was published, the popup only gets what it has room for.
+    const long = readNotes({ en: [' a\n b ', 5, '', null, 'x'.repeat(300), 'c', 'd', 'e'] })!.en;
+    expect(long).toEqual(['a b', `${'x'.repeat(99)}…`, 'c', 'd']);
+    for (const nothing of [undefined, null, 'text', 5, [], {}, { en: 'text' }, { en: [], zh: [] }])
+      expect(readNotes(nothing)).toBeUndefined();
+  });
+  it('have notes in the package that fit into the popup in both languages', () => {
+    const { en, zh } = releaseNotes;
+    expect(readNotes(releaseNotes)).toEqual({ en, zh });
+    expect(zh).toHaveLength(en.length);
   });
   it('report the reason that npm gave', () => {
     const output =

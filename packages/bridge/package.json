@@ -31,6 +31,19 @@
     "automation",
     "playwright"
   ],
+  "releaseNotes": {
+    "version": "0.3.1",
+    "en": [
+      "More reliable waiting for responses",
+      "No clicks on buttons or pages that have changed",
+      "More exact style previews, also for transitions"
+    ],
+    "zh": [
+      "等待接口响应更准确，不再受重定向和其他请求干扰",
+      "按钮或页面变化后，不会再误操作",
+      "样式试改和核对更可靠，也支持过渡动画"
+    ]
+  },
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"

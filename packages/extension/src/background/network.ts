@@ -38,7 +38,8 @@ interface RequestRecord {
 }
 
 interface Recorder {
-  requests: Map<string, RequestRecord>;
+  /** In the order they were sent. */
+  requests: Set<RequestRecord>;
   bodies: Set<Promise<unknown>>;
   stop: () => void;
 }
@@ -51,9 +52,21 @@ const BODY_TYPES = ['xhr', 'fetch', 'document'];
 const recorders = new Recordings<Recorder>((recorder) => recorder.stop());
 
 /**
+ * Note what the browser says about a response before its body arrives.
+ * @param record Request that was answered; gets status, type and headers.
+ * @param response Protocol response.
+ */
+function noteResponse(record: RequestRecord, response: any): void {
+  record.status = response.status;
+  record.mimeType = response.mimeType;
+  record.responseHeaders = redactHeaders(response.headers);
+}
+
+/**
  * Start recording. Recording goes on across script runs until `stopNetwork` or until the session
  * ends; a second start discards what was recorded so far. Credentials are hidden before anything
- * is kept.
+ * is kept. Every step of a redirect is a record of its own, with its own status, although the browser
+ * uses one id for all of them.
  * @param run Current run.
  * @param tabId Target tab; rejects while another client is recording it.
  * @param options Address and type filters.
@@ -69,18 +82,29 @@ export async function startNetwork(
     options.types === 'all'
       ? undefined
       : (options.types ?? DEFAULT_TYPES).map((type) => type.toLowerCase());
-  const requests: Recorder['requests'] = new Map();
+  const requests: Recorder['requests'] = new Set();
+  /** Those that have not ended, by the browser's id. */
+  const open = new Map<string, RequestRecord>();
   const bodies: Recorder['bodies'] = new Set();
   const stopWatching = await watchTraffic(tabId, 'network');
   const stopListening = listen(tabId, (method, params, sessionId) => {
+    /** Milliseconds from the start of a request to this event. */
+    const since = ({ startedAt }: RequestRecord) =>
+      Math.round((params.timestamp - startedAt) * 1000);
     if (method === 'Network.requestWillBeSent') {
+      const before = open.get(params.requestId);
+      if (before && params.redirectResponse) {
+        noteResponse(before, params.redirectResponse);
+        before.ms = since(before);
+      }
+      open.delete(params.requestId);
       const type = String(params.type ?? 'Other').toLowerCase();
       if ((types && !types.includes(type)) || (pattern && !pattern.test(params.request.url)))
         return;
       // The user may open a local file in the recorded tab.
       if (isPrivateUrl(params.request.url)) return;
-      if (requests.size >= MAX_REQUESTS) requests.delete(requests.keys().next().value!);
-      requests.set(params.requestId, {
+      if (requests.size >= MAX_REQUESTS) requests.delete(requests.values().next().value!);
+      const record: RequestRecord = {
         method: params.request.method,
         url: redactUrl(params.request.url),
         type,
@@ -88,20 +112,21 @@ export async function startNetwork(
         requestBody:
           params.request.postData && redactBody(params.request.postData.slice(0, MAX_BODY_CHARS)),
         startedAt: params.timestamp,
-      });
+      };
+      requests.add(record);
+      open.set(params.requestId, record);
       return;
     }
-    const record = requests.get(params?.requestId);
+    const record = open.get(params?.requestId);
     if (!record) return;
-    if (method === 'Network.responseReceived') {
-      record.status = params.response.status;
-      record.mimeType = params.response.mimeType;
-      record.responseHeaders = redactHeaders(params.response.headers);
-    } else if (method === 'Network.loadingFailed') {
+    if (method === 'Network.responseReceived') noteResponse(record, params.response);
+    else if (method === 'Network.loadingFailed') {
+      open.delete(params.requestId);
       record.error = params.blockedReason ?? params.errorText;
-      record.ms = Math.round((params.timestamp - record.startedAt) * 1000);
+      record.ms = since(record);
     } else if (method === 'Network.loadingFinished') {
-      record.ms = Math.round((params.timestamp - record.startedAt) * 1000);
+      open.delete(params.requestId);
+      record.ms = since(record);
       record.bytes = params.encodedDataLength;
       if (!BODY_TYPES.includes(record.type)) return;
       // Read at once: the browser drops bodies when the page navigates.
@@ -150,7 +175,7 @@ export async function stopNetwork(
   recorders.delete(tabId);
   recorder.stop();
   const search = options.search ? new RegExp(options.search, 'i') : undefined;
-  return [...recorder.requests.values()]
+  return [...recorder.requests]
     .filter((r) => !search || search.test(r.url) || (r.body !== undefined && search.test(r.body)))
     .slice(-(options.limit ?? 100))
     .map(({ startedAt: _startedAt, body, requestHeaders, responseHeaders, ...record }) => {

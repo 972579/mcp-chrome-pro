@@ -8,8 +8,25 @@ const search = `<title>Search</title><input id=q placeholder="Order number"><but
   const ms=new URLSearchParams(location.search).get('ms')??50;
   go.onclick=()=>{fetch('/api/log');load('/api/search?ms='+ms,{method:'POST',body:q.value})};bad.onclick=()=>fetch('/api/search?status=500');cut.onclick=()=>fetch('/api/cut').catch(()=>{});
   pair.onclick=()=>{load('/api/search?n=1&ms=0');load('/api/search?n=2&ms=30')}</script>`;
+/** Answer with a redirect, or with JSON. */
+const redirect = (status, location) => (_url, _request, response) =>
+  response.writeHead(status, { location }).end();
+const json = (data) => (_url, _request, response) => {
+  response.setHeader('content-type', 'application/json');
+  response.end(JSON.stringify(data));
+};
 const b = useBrowser(12415, {
   '/search': search,
+  // A form whose session has ended: what it sends is not saved, and the browser shows a login page.
+  '/form':
+    '<title>Form</title><form method=post action=/form-save><button id=save>Save</button></form>',
+  '/form-save': redirect(303, '/signin'),
+  '/signin': '<title>Sign in</title><p>Please sign in</p>',
+  '/api/save': redirect(303, '/api/review'),
+  '/api/review': json({ saved: false }),
+  // The address with a slash at the end is the same thing for whoever waits for it.
+  '/api/moved': redirect(307, '/api/moved/'),
+  '/api/moved/': json({ saved: true }),
   '/api/log': (_u, _q, res) => res.end('ok'),
   '/api/cut': (_u, req) => req.socket.destroy(),
   '/api/search': (url, request, response) => {
@@ -72,6 +89,37 @@ test('waits share the network events, and nobody reads a response twice or in va
   const two = await count(() => b.mcp.run(both, { tab }));
   assert.deepEqual(two.value, ['same', 'same']);
   assert.equal(two.counts['Network.getResponseBody'], 1);
+});
+
+test('a redirect answers its own request, and what it leads to is not taken for that', async () => {
+  const describe = '[r.method(), r.status(), r.ok(), new URL(r.url()).pathname, r.text()]';
+  const form = `const r = await page.waitForResponse('/form-save', () => page.click('#save')); await page.waitForURL('**/signin'); return ${describe}`;
+  assert.deepEqual(await go(form, '/form'), ['POST', 303, false, '/form-save', '']);
+  const post = (match, path) =>
+    go(
+      `const r = await page.waitForResponse(${match}, () => page.evaluate(() => fetch('${path}', { method: 'POST', body: 'x' }).then(() => 0)), { timeout: 2000 }); return ${describe}`,
+    );
+  const saved = ['POST', 303, false, '/api/save', ''];
+  const review = ['GET', 200, true, '/api/review', '{"saved":false}'];
+  assert.deepEqual(await post("'/api/save'", '/api/save'), saved);
+  assert.deepEqual(await post("'/api/review'", '/api/save'), review);
+  assert.deepEqual(await post("(r) => r.url().endsWith('/api/save')", '/api/save'), saved);
+  assert.deepEqual(await post("(r) => r.url().includes('/api/')", '/api/save'), review);
+  // Where both addresses match, the data is what a script waits for.
+  const moved = ['POST', 200, true, '/api/moved/', '{"saved":true}'];
+  assert.deepEqual(await post("'/api/moved'", '/api/moved'), moved);
+  assert.deepEqual(await post("(r) => r.url().includes('/moved')", '/api/moved'), moved);
+});
+
+test('a recording has every step of a redirect', async () => {
+  const record = (options) =>
+    go(`await page.network.start(${options}); await page.evaluate(() => fetch('/api/save', { method: 'POST', body: 'x' }).then((r) => r.text()));
+      return (await page.network.stop({ bodies: true })).map((r) => [r.method, r.status, new URL(r.url).pathname, r.body ?? null, r.pending ?? false, typeof r.ms])`);
+  const saved = ['POST', 303, '/api/save', null, false, 'number'];
+  const review = ['GET', 200, '/api/review', '{"saved":false}', false, 'number'];
+  assert.deepEqual(await record("{ url: '/api/' }"), [saved, review]);
+  assert.deepEqual(await record("{ url: '/api/save' }"), [saved]);
+  assert.deepEqual(await record("{ url: '/api/review' }"), [review]);
 });
 
 test('a predicate chooses among several responses', async () => {

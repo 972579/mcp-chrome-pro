@@ -277,8 +277,21 @@ interface Expectation {
 
 const expectations = new Map<string, Expectation>();
 
+/** A request that matched and has not been answered in full. */
+interface Awaited extends Omit<ResponseData, 'body'> {
+  /** Redirects that led to it and matched as well, see `expectResponses`. */
+  earlier: ResponseData[];
+}
+
 /**
  * Start watching for responses. Must finish before the action that causes them.
+ *
+ * The browser goes on with the same request id when a request is redirected, and what it reports
+ * then belongs to the next address. A form whose session has ended is redirected to a login page,
+ * for example, and the 200 of that page must not look like the answer to the form. So a redirect
+ * is an answer of its own, without a body, unless what it leads to matches as well: a script that
+ * waits for an address wants the data, not the way there. A predicate can tell them apart, so it is
+ * asked about the data first and about the redirects after that.
  * @param tabId Target tab.
  * @param pattern Which responses to report.
  * @returns Token for `nextResponse` and `forgetResponses`.
@@ -286,7 +299,7 @@ const expectations = new Map<string, Expectation>();
 export async function expectResponses(tabId: number, pattern?: UrlPattern): Promise<string> {
   const matches = urlMatcher(pattern);
   const anyData = !pattern?.text && pattern?.regex === undefined;
-  const open = new Map<string, Omit<ResponseData, 'body'>>();
+  const open = new Map<string, Awaited>();
   const release = await watchTraffic(tabId, 'response');
   const expectation: Expectation = { found: [], others: [], wake: () => {}, stop: () => {} };
   const report = (item: ResponseData | { error: string }) => {
@@ -296,12 +309,25 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
   const stopListening = listen(tabId, (method, params, sessionId) => {
     if (method === 'Network.requestWillBeSent') {
       const { url, method: verb } = params.request;
+      const before = open.get(params.requestId);
+      const earlier: ResponseData[] = [];
+      if (before && params.redirectResponse) {
+        const { status, headers } = params.redirectResponse;
+        const { request } = before;
+        const redirect = { request, status, headers: redactHeaders(headers), body: '' };
+        earlier.push(...before.earlier, redirect);
+      }
+      open.delete(params.requestId);
       // The user may open a local file in the tab meanwhile.
-      if (isPrivateUrl(url)) return;
-      if (matches(url) && (!anyData || DATA_TYPES.has(params.type))) {
+      const isPrivate = isPrivateUrl(url);
+      if (!isPrivate && matches(url) && (!anyData || DATA_TYPES.has(params.type))) {
         const request = requestData(params.request, params.type);
-        open.set(params.requestId, { request, status: 0, headers: {} });
-      } else if (DATA_TYPES.has(params.type)) expectation.others.push(`${verb} ${redactUrl(url)}`);
+        open.set(params.requestId, { request, status: 0, headers: {}, earlier });
+        return;
+      }
+      earlier.slice(-1).forEach(report);
+      if (!isPrivate && DATA_TYPES.has(params.type))
+        expectation.others.push(`${verb} ${redactUrl(url)}`);
       return;
     }
     const response = open.get(params?.requestId);
@@ -316,9 +342,11 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
       report({ error: `${verb} ${url} failed: ${reason}` });
     } else if (method === 'Network.loadingFinished') {
       open.delete(params.requestId);
-      void responseBody(tabId, params.requestId, sessionId).then((body) =>
-        report({ ...response, body }),
-      );
+      const { earlier, ...answer } = response;
+      void responseBody(tabId, params.requestId, sessionId).then((body) => {
+        report({ ...answer, body });
+        if (anyData) earlier.forEach(report);
+      });
     }
   });
   expectation.stop = () => {

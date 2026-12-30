@@ -11,11 +11,13 @@ import { InjectedScript, type ElementState } from '@playwright-injected';
 import { inactiveProperties } from './inactive';
 import { findContent, toMarkdown } from './markdown';
 import { markAttribute } from './marks';
+import { isSameName } from './names';
 import { findProblems } from './problems';
 import { skipOutside, skipRepeated, skipUnmatched, type Skip } from './skip';
 import { addPreview, collectPreviews, resetPreviews, verifyStyles } from './previews';
 import { holdStill, layoutOf, nameOf, whenLoaded } from './styles';
 import type {
+  ActedOn,
   ActionState,
   EngineOp,
   EngineOps,
@@ -659,42 +661,48 @@ function meaningOf(element: Element): { role: string; name: string } {
   };
 }
 
-/**
- * Numbers in a name that only count: those alone in brackets, times, and clocks. "Delete (3)" is the
- * same button as "Delete (2)", but "Delete order 3" is not the same as "Delete order 2".
- */
-const COUNTS =
-  /[([（]\s*\d[\d.,:\s]*[kKmMsS+%]?\s*[)\]）]|\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|秒钟?|分钟?)(?![\p{L}\p{N}])|\d{1,2}:\d{2}/giu;
-const withoutCounts = (name: string) => name.replace(COUNTS, '');
+/** When the latest snapshot was taken, by the clock of `performance.now()`. */
+let snapshotAt = 0;
+
+/** When the last snapshot that showed a ref was taken. */
+const seenAt = (ref: string): number =>
+  injected!._lastAriaSnapshotForQuery?.info.get(ref)?.seenAt ?? snapshotAt;
 
 /**
  * Whether a ref still stands for what the snapshot with it said. Pages use elements again, for
  * example for another row of a list, and a ref must not lead to a "Delete" that was a "View" then.
  * @param element Element that had the ref.
+ * @param seenAt When the last snapshot that showed it was taken.
  */
-function isSame(element: Element): boolean {
+function isSame(element: Element, seenAt: number): boolean {
   // Playwright gives iframes no name.
   if (/^I?FRAME$/.test(element.nodeName)) return true;
   const known = refOf(element)!;
   const { role, name } = meaningOf(element);
-  return role === known.role && withoutCounts(name) === withoutCounts(known.name);
+  return role === known.role && isSameName(known.name, name, performance.now() - seenAt);
 }
 
-/** Refs that a script has acted on since the last snapshot, which may change what they are called. */
-const acted = new Set<string>();
+/**
+ * Refs that a script has acted on since the latest snapshot, and which script that was. A step may
+ * change what an element is called, as "Play" becomes "Pause", and the script that did it can go on
+ * with the ref. Nobody else can: they know only the name that they have read.
+ */
+const acted = new Map<string, string>();
 
 /**
  * Do something to the element of a selector. A ref must still stand for what the script has read,
  * because the page may have changed since the snapshot without anybody looking.
- * @param selector Playwright selector.
- * @param strict When not false, more than one match is an error.
+ * @param target Playwright selector, whether more than one match is an error (it is unless `strict`
+ *   is false), and the script that acts.
  * @param act What to do; may throw NotReady to be called again later.
- * @returns The result of `act`. Throws when the element has become something else.
+ * @returns The result of `act`. Throws when the element has become something else, unless the same
+ *   script has acted on it before.
  */
-function actOn<T>(selector: string, strict: boolean | undefined, act: (element: Element) => T): T {
+function actOn<T>({ selector, strict, script }: ActedOn, act: (element: Element) => T): T {
   const element = queryOne(selector, strict);
   const ref = /^aria-ref=(\S+)$/.exec(selector)?.[1];
-  if (ref && !acted.has(ref) && !isSame(element)) {
+  const isOwn = !!ref && script !== undefined && acted.get(ref) === script;
+  if (ref && !isOwn && !isSame(element, seenAt(ref))) {
     const describe = ({ role, name }: { role: string; name: string }) =>
       `${role} ${JSON.stringify(name.length > 80 ? `${name.slice(0, 80)}…` : name)}`;
     const locator = injected!.utils.asLocator(
@@ -706,7 +714,7 @@ function actOn<T>(selector: string, strict: boolean | undefined, act: (element: 
     );
   }
   const result = act(element);
-  if (ref) acted.add(ref);
+  if (ref && script !== undefined) acted.set(ref, script);
   return result;
 }
 
@@ -718,13 +726,15 @@ const GONE = document.createElement('i');
  * out, so this looks whether the element is still the same only when the ref is used, and once for
  * each snapshot: a button may change its name when it is pressed.
  * @param kept Element that had the ref.
+ * @param seenAt When the last snapshot that showed it was taken.
  */
-function keepRef(kept: Element) {
+function keepRef(kept: Element, seenAt: number) {
   let same: boolean | undefined;
   return {
     kept,
+    seenAt,
     get element() {
-      return (same ??= isSame(kept)) ? kept : GONE;
+      return (same ??= isSame(kept, seenAt)) ? kept : GONE;
     },
   };
 }
@@ -740,13 +750,16 @@ function keepRef(kept: Element) {
 function takeAria(root: Element, skip: Skip, depth?: number): string {
   acted.clear();
   const earlier = injected!._lastAriaSnapshotForQuery?.info;
+  const earlierAt = snapshotAt;
   const text = injected!.ariaSnapshot(root, { mode: 'ai', depth, skip });
+  snapshotAt = performance.now();
   const info = injected!._lastAriaSnapshotForQuery!.info;
   for (const [ref, entry] of earlier ?? []) {
     if (info.has(ref)) continue;
     const element = entry.kept ?? entry.element;
     // An element with another ref has been seen to be something else.
-    if (element.isConnected && refOf(element)?.ref === ref) info.set(ref, keepRef(element));
+    if (element.isConnected && refOf(element)?.ref === ref)
+      info.set(ref, keepRef(element, entry.seenAt ?? earlierAt));
   }
   return text;
 }
@@ -830,8 +843,8 @@ function numberElements(token: string): (element: Element) => number {
 }
 
 const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
-  target({ selector, states, strict, position, force, watch }) {
-    return actOn(selector, strict, (element) => {
+  target({ states, position, force, watch, ...target }) {
+    return actOn(target, (element) => {
       if (!force) requireStates(element, states);
       reveal(element);
       const point = clickPoint(element, position);
@@ -855,16 +868,16 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     // Undefined in a document that replaced the clicked one, which means the click worked.
     return landed?.() ?? { at: 'target' };
   },
-  fill({ selector, value, strict, force }) {
-    return actOn(selector, strict, (element) => {
+  fill({ value, force, ...target }) {
+    return actOn(target, (element) => {
       if (!force) requireStates(element, ['visible', 'enabled', 'editable']);
       const control = injected!.retarget(element, 'follow-label') ?? element;
       filling = { control, before: contentOf(control) };
       return injected!.fill(element, value);
     });
   },
-  select({ selector, options, strict }) {
-    return actOn(selector, strict, (element) => {
+  select({ options, ...target }) {
+    return actOn(target, (element) => {
       requireStates(element, ['visible', 'enabled']);
       const result = injected!.selectOptions(element, options);
       if (result === 'error:optionsnotfound') throw new NotReady('the option does not exist yet');
@@ -890,8 +903,8 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     if (state === 'visible') requireStates(element, ['visible']);
     return null;
   },
-  focus({ selector, strict, watch }) {
-    return actOn(selector, strict, (element) => {
+  focus({ watch, ...target }) {
+    return actOn(target, (element) => {
       (element as HTMLElement).focus();
       if (watch) watchInput(element, 'key');
       return null;
@@ -901,19 +914,19 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     reveal(queryOne(selector, strict));
     return null;
   },
-  domClick({ selector, button = 0, count = 1, strict }) {
-    actOn(selector, strict, (element) => domClick(element, button, count));
+  domClick({ button = 0, count = 1, ...target }) {
+    actOn(target, (element) => domClick(element, button, count));
     return null;
   },
-  domFill({ selector, value, strict }) {
-    return actOn(selector, strict, (element) => {
+  domFill({ value, ...target }) {
+    return actOn(target, (element) => {
       requireStates(element, ['visible', 'enabled', 'editable']);
       domFill(element, value);
       return null;
     });
   },
-  dispatchEvent({ selector, type, init, strict }) {
-    actOn(selector, strict, (element) => injected!.dispatchEvent(element, type, init));
+  dispatchEvent({ type, init, ...target }) {
+    actOn(target, (element) => injected!.dispatchEvent(element, type, init));
     return null;
   },
   selectText({ selector, strict }) {

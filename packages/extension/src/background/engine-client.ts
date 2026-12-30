@@ -18,6 +18,8 @@ export interface OperationContext {
   eager?: boolean;
   /** Page call of a script that the operation belongs to, see `waiting`. */
   step?: Step;
+  /** The script itself, see `ActedOn`. */
+  script?: string;
 }
 
 /** How long a page must be at rest before a missing element counts as an error. */
@@ -583,6 +585,7 @@ export async function runEngine<T, K extends EngineOp = EngineOp>(
     const asking = callEngine(ctx.tabId, target.frameId, op, {
       ...arg,
       selector: target.selector,
+      script: ctx.script,
     });
     const reply = await waiting(ctx, 'the page to answer', asking);
     if (reply.s === 'wait' && reply.why === NO_ANSWER && CHANGING.has(op)) {

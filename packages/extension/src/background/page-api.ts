@@ -75,6 +75,8 @@ const MAX_IMAGES = 10;
 
 /** State of one script run that the methods share. */
 export interface Run {
+  /** Tells the script from all others, also from those before a restart of the extension. */
+  id: string;
   session: string;
   signal: AbortSignal;
   images: ImageContent[];
@@ -149,6 +151,7 @@ function context(
     timeoutMs: typeof timeout === 'number' && timeout >= 0 ? timeout : fallback,
     eager: timeout === undefined,
     step: run.starting,
+    script: run.id,
   };
 }
 

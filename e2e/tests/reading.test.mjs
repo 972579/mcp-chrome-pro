@@ -78,6 +78,11 @@ const b = useBrowser(12434, {
   '/changing': `<title>Changing</title><button id=view onclick="document.title='hit '+this.textContent">View</button>
     <button id=play onclick="this.textContent=this.textContent==='Play'?'Pause':'Play'">Play</button>
     <button id=many onclick="document.title='many'">Delete (0)</button><button id=wait onclick="document.title='sent'">重新发送 59s</button><input id=field aria-label=Name><iframe src="/changing-inner"></iframe>`,
+  // A list that uses its buttons again when another day is chosen, and a countdown.
+  '/slots': `<title>Slots</title><div id=list></div><button id=again onclick="document.title='sent'">重新发送 1:00</button><script>
+    const show = (times) => times.forEach((time, i) => { const slot = list.children[i] ?? list.appendChild(document.createElement('button')); slot.textContent = 'Book ' + time; slot.onclick = () => { document.title = 'booked ' + time; }; });
+    show(['10:30', '11:00']);
+    const start = () => { const from = Date.now(); setInterval(() => { again.textContent = '重新发送 0:' + String(60 - Math.floor((Date.now() - from) / 1000)).padStart(2, '0'); }, 100); }</script>`,
   '/changing-inner':
     '<button onclick="top.document.title=\'hit \'+this.textContent">Inner view</button>',
   // The first of many buttons has its name from its text, the others that match have it from elsewhere.
@@ -242,6 +247,11 @@ test('refs are not used for what an element has become since the snapshot', asyn
   // What changes because the script has pressed it can be pressed again.
   const twice = `await page.click('${play}'); await page.click('${play}'); await page.click('${play}'); return page.textContent('${play}')`;
   assert.equal(await b.mcp.run(twice, { tab }), 'Pause');
+  // That is for this script to know. Another one has read "Play" and would get the opposite.
+  await assert.rejects(
+    run(`await page.click('${play}')`),
+    /was button "Play" and is button "Pause" now, so nothing was done/,
+  );
 
   // Another page has other refs, whoever has read it, in the main document and in iframes.
   text = await snapshot();
@@ -258,6 +268,50 @@ test('refs are not used for what an element has become since the snapshot', asyn
     );
   }
   assert.equal(await run(`await page.click('${refOf(fresh, '"View"')}')`), 'hit View');
+});
+
+test('a script that has only touched an element does not vouch for it to others', async () => {
+  const tab = await b.open('/changing?touched');
+  const other = await new McpClient(b.port).connect();
+  const rename = (name) =>
+    b.mcp.run(`await page.evaluate(() => { view.textContent = '${name}'; })`, { tab });
+  for (const [client, touch] of [
+    [other, 'hover'],
+    [other, 'click'],
+    [b.mcp, 'hover'],
+    [b.mcp, 'focus'],
+  ]) {
+    await rename('View');
+    const { text } = await b.mcp.call('snapshot', { tab, full: true });
+    const [, ref] = /button "View".*? \[ref=(\w+)\]/.exec(text);
+    await client.run(`await page.locator('${ref}').${touch}()`, { tab });
+    await rename('Remove');
+    await b.mcp.run("await page.evaluate(() => { document.title = 'none'; })", { tab });
+    await assert.rejects(
+      b.mcp.run(`await page.click('${ref}')`, { tab }),
+      /was button "View" and is button "Remove" now, so nothing was done/,
+      touch,
+    );
+    assert.equal(await b.mcp.run('return page.title()', { tab }), 'none', touch);
+  }
+  await other.close();
+});
+
+test('a time on a button is what it is for, unless it runs', async () => {
+  const tab = await b.open('/slots');
+  const refs = async () => {
+    const { text } = await b.mcp.call('snapshot', { tab, full: true });
+    return [/"Book 10:30" \[ref=(\w+)\]/, /"重新发送 [\d:]+" \[ref=(\w+)\]/].map(
+      (line) => line.exec(text)?.[1],
+    );
+  };
+  const click = (ref) => b.mcp.run(`await page.click('${ref}'); return page.title()`, { tab });
+  const [slot, again] = await refs();
+  await b.mcp.run("await page.evaluate(() => { show(['17:45', '18:15']); start(); })", { tab });
+  await assert.rejects(click(slot), /was button "Book 10:30" and is button "Book 17:45" now/);
+  assert.equal(await b.mcp.run('return page.title()', { tab }), 'Slots');
+  await b.mcp.run('await page.waitForTimeout(1500)', { tab });
+  assert.equal(await click(again), 'sent');
 });
 
 test('long lists are shortened in the page, and a search still finds everything in them', async () => {

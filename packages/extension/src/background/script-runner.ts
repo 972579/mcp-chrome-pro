@@ -507,6 +507,7 @@ async function execute(
     ready.add(tabId);
   };
   const run: ActiveRun = {
+    id: crypto.randomUUID(),
     runId,
     session,
     signal: abort.signal,

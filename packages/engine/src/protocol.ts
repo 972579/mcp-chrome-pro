@@ -235,13 +235,22 @@ export interface VerifyResult {
 
 export type ActionState = 'visible' | 'enabled' | 'editable' | 'stable';
 
+/** The element of an operation that acts on it, as opposed to one that only reads. */
+export interface ActedOn {
+  selector: string;
+  strict?: boolean;
+  /**
+   * Which script acts. It may use a ref again whose element is called something else since its own
+   * last step; everyone else gets an error then. Without it nobody is known to have acted.
+   */
+  script?: string;
+}
+
 /** Arguments of every engine operation, by name. */
 export interface EngineOps {
   /** Resolve an element, wait for its states, scroll to it and return where to click. */
-  target: {
-    selector: string;
+  target: ActedOn & {
     states: ActionState[];
-    strict?: boolean;
     position?: Point;
     force?: boolean;
     /**
@@ -253,10 +262,10 @@ export interface EngineOps {
   /** Where the input after a watched `target` or `focus` went, as a `Landing`. */
   landed: Record<string, never>;
   /** Focus and select an editable element; `v` is `needsinput` when the worker must insert the text. */
-  fill: { selector: string; value: string; strict?: boolean; force?: boolean };
+  fill: ActedOn & { value: string; force?: boolean };
   /** Whether the last `fill` changed the element, so that lost input is noticed. */
   filled: { value: string };
-  select: { selector: string; options: Record<string, unknown>[]; strict?: boolean };
+  select: ActedOn & { options: Record<string, unknown>[] };
   read: { selector: string; kind: ReadKind; name?: string; strict?: boolean };
   waitFor: {
     selector: string;
@@ -264,13 +273,13 @@ export interface EngineOps {
     strict?: boolean;
   };
   /** Focus an element; with `watch`, record whether it receives the next key, see `landed`. */
-  focus: { selector: string; strict?: boolean; watch?: boolean };
+  focus: ActedOn & { watch?: boolean };
   scroll: { selector: string; strict?: boolean };
   /** Click with synthetic DOM events; used only when the debugger is unavailable. */
-  domClick: { selector: string; button?: number; count?: number; strict?: boolean };
+  domClick: ActedOn & { button?: number; count?: number };
   /** Set a value with DOM events; used only when the debugger is unavailable. */
-  domFill: { selector: string; value: string; strict?: boolean };
-  dispatchEvent: { selector: string; type: string; init?: object; strict?: boolean };
+  domFill: ActedOn & { value: string };
+  dispatchEvent: ActedOn & { type: string; init?: object };
   /** Select the text of an element, like a triple click. */
   selectText: { selector: string; strict?: boolean };
   /** Check an assertion; not ready until it holds. */

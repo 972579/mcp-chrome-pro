@@ -49,6 +49,7 @@ import {
   rememberTab,
   requireTab,
   resolveTab,
+  type Choice,
   type Claims,
   type PageInfo,
   type TabSpec,
@@ -118,6 +119,13 @@ export interface Run {
    * and answer dialogs.
    */
   useTab(tabId: number): Promise<void>;
+  /**
+   * Find a tab and prepare it like `useTab`. When another script had to finish first and has left the
+   * page that was found, the tab is let go and `find` is asked again.
+   * @param find Finds the tab; rejects when there is none.
+   * @returns What was found last. Its address and title may have changed since then.
+   */
+  useFound<T extends Choice>(find: () => Promise<T>): Promise<T>;
   /** Whether the script has a tab already. */
   hasTab(tabId: number): boolean;
   /**
@@ -982,21 +990,23 @@ export const pageMethods: Record<
   async 'tabs.open'(run, _tabId, url: string, options?: Options, isAlone = true) {
     const claims = run.claims(isAlone);
     const choice = beginChoice();
-    const { tabId, note } = await openUrl(run.session, url, {
-      newTab: options?.newTab,
-      timeoutMs: options?.timeout,
-      signal: run.signal,
-      claims,
+    const { tab, note } = await run.useFound(async () => {
+      const opened = await openUrl(run.session, url, {
+        newTab: options?.newTab,
+        timeoutMs: options?.timeout,
+        signal: run.signal,
+        claims,
+      });
+      return { tab: { id: opened.tabId }, note: opened.note, foundAt: opened.url };
     });
     if (note) run.notes.push(note);
-    await run.useTab(tabId);
-    claims.add(tabId);
-    rememberTab(run.session, tabId, choice);
-    return pageInfo(await requireTab(tabId));
+    claims.add(tab.id);
+    rememberTab(run.session, tab.id, choice);
+    return pageInfo(await requireTab(tab.id));
   },
   async 'tabs.use'(run, _tabId, spec: TabSpec) {
-    const { tab } = await resolveTab(run.session, spec ?? 'active');
-    await run.useTab(tab.id);
-    return pageInfo(tab);
+    const { tab } = await run.useFound(() => resolveTab(run.session, spec ?? 'active'));
+    // The script that was there before may have navigated a tab that is named by its number.
+    return pageInfo(await requireTab(tab.id));
   },
 };

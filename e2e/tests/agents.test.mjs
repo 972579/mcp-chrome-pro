@@ -15,6 +15,10 @@ const b = useBrowser(12424, {
       page,
     ]),
   ),
+  // Pages with a title of their own, one of which a script leaves for the other.
+  '/first': page.replace('Page', 'First'),
+  '/second': page.replace('Page', 'Second'),
+  '/aside': page.replace('Page', 'Aside'),
   '/export': '<title>Export</title><a id=get download>Export</a>',
   // The first client's file takes longer to start, so without turns it would get the other one.
   '/file': (url, _request, response) => {
@@ -78,6 +82,85 @@ test('scripts on a shared tab run one after another', async () => {
   assert.equal(log.length, 20);
   assert.deepEqual([...new Set(log)].sort(), ['one/one', 'two/two']);
   assert.equal(log.lastIndexOf(log[0]), 9, `interleaved: ${log.join(' ')}`);
+});
+
+test('a page that another script has left meanwhile is looked for again', async (t) => {
+  const { origin } = b.site;
+  const write = (page) =>
+    `const p = ${page}; await p.fill('#a', 'mine'); return [p.id, new URL(p.url()).pathname, await p.title()]`;
+  /** How a script can ask for the first page, given its address with a query of its own. */
+  const ways = {
+    url: (url) => [write('page'), { url }],
+    title: (_url, id) => [write('page'), { tab: `First ${id}` }],
+    'tabs.open': (url, _id, own) => [write(`await tabs.open('${url}')`), { tab: own }],
+    'tabs.use': (_url, id, own) => [write(`await tabs.use('First ${id}')`), { tab: own }],
+  };
+  for (const [name, way] of Object.entries(ways))
+    await t.test(name, async () => {
+      const [one, two] = [await agent(), await agent()];
+      const id = name.replace('.', '');
+      const url = `${origin}/first?${id}`;
+      const { tab } = await open(one, `/first?${id}`, { newTab: true });
+      const { tab: own } = await open(two, `/aside?${id}`, { newTab: true });
+      await one.run(`await page.evaluate((id) => { document.title += ' ' + id; }, '${id}')`, {
+        tab,
+      });
+      await two.run('return 1', { tab });
+      const leaving = one.run(
+        `await page.waitForTimeout(400); await page.goto('${origin}/second?${id}')`,
+        { tab },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const [code, args] = way(url, id, own);
+      const { text, isError } = await two.call('run', { code, ...args });
+      await leaving;
+      assert.equal(await one.run("return page.inputValue('#a')", { tab }), '', text);
+      // An address can be opened once more, a title cannot.
+      if (name === 'title' || name === 'tabs.use') {
+        assert.ok(isError, text);
+        assert.match(text, /No open tab matches "First/);
+      } else {
+        assert.match(text, /"\/first","First"/);
+        assert.doesNotMatch(text, new RegExp(`=> \\[${tab},`));
+      }
+      await Promise.all([one.close(), two.close()]);
+    });
+});
+
+test('a tab that is not used after all is free for others at once', async () => {
+  const { origin } = b.site;
+  const [one, two] = [await agent(), await agent()];
+  const { tab } = await open(one, '/first?free', { newTab: true });
+  await two.run('return 1', { tab });
+  const leaving = one.run(
+    `await page.waitForTimeout(400); await page.goto('${origin}/second?free')`,
+    { tab },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const long = two.run('await page.waitForTimeout(3000); return page.title()', {
+    url: `${origin}/first?free`,
+  });
+  await leaving;
+  const started = Date.now();
+  assert.equal(await one.run('return page.title()', { tab }), 'Second');
+  assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
+  assert.equal(await long, 'First');
+});
+
+test('a tab that is named by its number stays the one, and its address is the present one', async () => {
+  const { origin } = b.site;
+  const [one, two] = [await agent(), await agent()];
+  const { tab } = await open(one, '/first?number', { newTab: true });
+  const { tab: own } = await open(two, '/aside?number', { newTab: true });
+  await two.run('return 1', { tab });
+  const leaving = one.run(
+    `await page.waitForTimeout(400); await page.goto('${origin}/second?number')`,
+    { tab },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const code = `const p = await tabs.use(${tab}); return [p.id, p.url(), await p.title()]`;
+  assert.deepEqual(await two.run(code, { tab: own }), [tab, `${origin}/second?number`, 'Second']);
+  await leaving;
 });
 
 test('a page that a script keeps in state waits for its turn as well', async () => {

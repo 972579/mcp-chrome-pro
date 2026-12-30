@@ -18,7 +18,7 @@ import { refusePrivateUrl } from './private-pages';
 import { ScriptEvents } from './script-events';
 import { Steps, type Step, type Timings } from './steps';
 import { busyMessage, startUse } from './tab-use';
-import { pageInfo, requireTab, type PageInfo } from './tabs';
+import { isStillThere, pageInfo, requireTab, type FoundTab, type PageInfo } from './tabs';
 import { watchTraffic } from './traffic';
 import { takeTurn } from './turns';
 import {
@@ -146,9 +146,17 @@ interface ActiveRun extends Run {
 }
 
 /** Finds the tab a script starts on, when it is its turn. The signal ends the search. */
-export type PickTab = (
-  signal: AbortSignal,
-) => Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }>;
+export type PickTab = (signal: AbortSignal) => Promise<FoundTab>;
+
+/** A tab that a run has to itself, or waits for. */
+interface TabTurn {
+  /** Resolves when it is the run's turn, with whether another script had to finish first. */
+  granted: Promise<boolean>;
+  /** Number of calls of the run that wait for the tab or have it. */
+  users: number;
+  /** Let others have the tab. Calling it again does nothing. */
+  end: () => void;
+}
 
 const activeRuns = new Map<string, ActiveRun>();
 /** Error of scripts whose tab the user has taken back. */
@@ -430,27 +438,54 @@ async function execute(
   /** Whether the script has opened several addresses at the same time. */
   let isParallel = false;
   /** Tabs this run has to itself, or waits for. */
-  const turns = new Map<number, Promise<boolean>>();
+  const turns = new Map<number, TabTurn>();
   const endTurns: (() => void)[] = [];
   /** Say that the script does not use its tabs any more. Ending the turns takes a little longer. */
   const endUses: (() => void)[] = [];
   /**
    * Get a tab for this run alone, once.
    * @param tabId Tab id.
+   * @param turn Gets the function that gives the tab back.
    * @returns Whether another script had to finish first.
    */
-  const reserve = async (tabId: number): Promise<boolean> => {
+  const reserve = async (tabId: number, turn: TabTurn): Promise<boolean> => {
     // Once the script runs, its own time limit ends the waiting in any case.
     const patienceMs = run.endsBy ? RUN_LIMITS.queueMs : Math.max(startBy - Date.now(), 0);
     const busy = () => busyMessage(session, tabId, patienceMs);
-    const turn = takeTurn(`tab ${tabId}`, busy, abort.signal, patienceMs);
-    const { waited, end } = await timings.measure('its turn', turn);
-    const endUse = startUse(session, tabId, run.endsBy ?? Date.now() + timeoutMs);
+    const taking = takeTurn(`tab ${tabId}`, busy, abort.signal, patienceMs);
+    const { waited, end } = await timings.measure('its turn', taking);
+    const stopUse = startUse(session, tabId, run.endsBy ?? Date.now() + timeoutMs);
+    let isUsed = true;
+    const endUse = () => {
+      if (isUsed) stopUse();
+      isUsed = false;
+    };
+    turn.end = () => {
+      endUse();
+      end();
+    };
     endTurns.push(end);
     // A call that the script did not wait for may get here when it is over.
     if (isOver) endUse();
     else endUses.push(endUse);
     return waited;
+  };
+  /**
+   * Wait for the turn on a tab. Calls of the run that need the same tab share one.
+   * @param tabId Tab id.
+   * @returns The turn, with this call among its users.
+   */
+  const waitForTurn = async (tabId: number): Promise<TabTurn> => {
+    let turn = turns.get(tabId);
+    if (!turn) {
+      const created: TabTurn = { granted: Promise.resolve(false), users: 0, end: () => undefined };
+      created.granted = reserve(tabId, created);
+      created.granted.catch(() => turns.delete(tabId));
+      turns.set(tabId, (turn = created));
+    }
+    turn.users += 1;
+    await turn.granted;
+    return turn;
   };
   let finish!: ActiveRun['finish'];
   const finished = new Promise<Outcome>((resolve) => {
@@ -546,14 +581,27 @@ async function execute(
         add: (tabId) => run.usedAt.set(tabId, Date.now()),
       };
     },
-    async useTab(tabId) {
-      let turn = turns.get(tabId);
-      if (!turn) {
-        turn = reserve(tabId);
-        turns.set(tabId, turn);
-        turn.catch(() => turns.delete(tabId));
+    async useFound(find) {
+      for (;;) {
+        const found = await find();
+        const { id } = found.tab;
+        const isOwn = prepared.has(id);
+        const turn = await waitForTurn(id);
+        // Nobody else could move a tab that the script had already. One that did not have to be
+        // waited for may be moving by itself, as start pages do, and looking again would not help.
+        const isLost = !isOwn && (await turn.granted) && !(await isStillThere(found));
+        if (!isLost) {
+          await run.useTab(id);
+          return found;
+        }
+        turn.users -= 1;
+        if (turn.users) continue;
+        turns.delete(id);
+        turn.end();
       }
-      await turn;
+    },
+    async useTab(tabId) {
+      await waitForTurn(tabId);
       let preparing = prepared.get(tabId);
       if (!preparing) {
         preparing = prepare(tabId);
@@ -601,14 +649,12 @@ async function execute(
   givenUp.addEventListener('abort', onCancel, { once: true });
   try {
     // A slow page must not keep a cancelled call, and with it the session's next one, waiting.
-    const { tab: picked, note } = await timings.measure(
-      'the tab',
-      Promise.race([pick(abort.signal), aborted]),
-    );
+    const find = () => timings.measure('the tab', Promise.race([pick(abort.signal), aborted]));
+    const { tab: picked, note } = await Promise.race([run.useFound(find), aborted]);
     if (note) run.notes.push(note);
-    await Promise.race([run.useTab(picked.id), aborted]);
     // The script that was there before may have navigated or closed the tab.
-    const tab = (await turns.get(picked.id)) ? await requireTab(picked.id) : picked;
+    const waited = await turns.get(picked.id)?.granted;
+    const tab = waited ? await requireTab(picked.id) : picked;
     abort.signal.throwIfAborted();
     timer = setTimeout(onTimeout, timeoutMs);
     run.endsBy = Date.now() + timeoutMs;

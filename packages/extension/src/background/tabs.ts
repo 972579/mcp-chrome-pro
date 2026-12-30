@@ -226,6 +226,8 @@ export interface OpenOptions {
 /** Result of `openUrl`. */
 export interface OpenedTab {
   tabId: number;
+  /** Address that it was chosen for, or that it arrived at. */
+  url?: string;
   how: 'reused' | 'navigated' | 'opened';
   /** Tells the client that the page is open elsewhere, too, but in use by another client. */
   note?: string;
@@ -254,7 +256,7 @@ export async function openUrl(
   // Each call has its own time limit, also when several wait for the same tab.
   const arrival = async ({ tabId, since }: Trip) => {
     await waitForNavigation(tabId, since, 'domcontentloaded', timeoutMs, signal);
-    return tabId;
+    return { tabId, url: (await requireTab(tabId)).url };
   };
   if (!options.newTab) {
     const all = await chrome.tabs.query({});
@@ -263,7 +265,7 @@ export async function openUrl(
     if (pending) {
       const trip = await untilAborted(pending, signal);
       claims?.add(trip.tabId);
-      return { tabId: await arrival(trip), how: 'reused' };
+      return { ...(await arrival(trip)), how: 'reused' };
     }
     // Until it has arrived, a tab still has its old address.
     const tabs = all.map((tab) => ({ ...tab, url: navigating.get(tab.id!)?.href ?? tab.url }));
@@ -277,7 +279,8 @@ export async function openUrl(
       noteUse(session, tabId);
       claims?.add(tabId);
       const trip = navigating.get(tabId);
-      return { tabId: trip ? await arrival({ tabId, ...trip }) : tabId, how: 'reused' };
+      if (trip) return { ...(await arrival({ tabId, ...trip })), how: 'reused' };
+      return { tabId, url: same.tab.url, how: 'reused' };
     }
     const isShared = ({ id }: TabInfo) => whoUses(session, id!).others;
     const hasScript = ({ id }: TabInfo) => !!options.avoidRunning && isRunning(id!);
@@ -293,7 +296,7 @@ export async function openUrl(
       const since = mark();
       noteNavigation(tabId, url, since);
       await chrome.tabs.update(tabId, { url: url.href });
-      return { tabId: await arrival({ tabId, since }), how: 'navigated' };
+      return { ...(await arrival({ tabId, since })), how: 'navigated' };
     }
     const newTab = ({ tab }: { tab: TabInfo }, who: string) =>
       `Note: this is a new tab, because ${who} is using tab ${tab.id}, which shows the same page.`;
@@ -307,7 +310,7 @@ export async function openUrl(
   const forget = () => opening.delete(key);
   created.then(forget, forget);
   const trip = await untilAborted(created, signal);
-  return { tabId: await arrival(trip), how: 'opened', note };
+  return { ...(await arrival(trip)), how: 'opened', note };
 }
 
 /** Tab each MCP session worked on last, and the number of the choice that led to it. */
@@ -341,6 +344,36 @@ export function forgetSession(session: string): void {
   endUses(session);
 }
 
+/** A tab, and what it was chosen for. */
+export interface Choice {
+  tab: { id: number };
+  /**
+   * Address that the tab had when it was found by its address or title. Undefined when it was named
+   * in another way, such as by its number, because then it is meant whatever it shows.
+   */
+  foundAt?: string;
+}
+
+/** A tab that was found for a tool call or a script. */
+export interface FoundTab extends Choice {
+  tab: chrome.tabs.Tab & { id: number };
+  /** Tells the client when it got another tab than it may expect. */
+  note?: string;
+}
+
+/**
+ * Whether a tab is still what it was found as. Before a script gets its turn on a tab, the one of
+ * another client may have brought it to another page, where nobody wants the script to act.
+ * @param choice The tab.
+ * @returns False when it shows another address, is on its way to one, or is closed. True when its
+ *   address does not matter.
+ */
+export async function isStillThere({ tab, foundAt }: Choice): Promise<boolean> {
+  if (foundAt === undefined) return true;
+  const now = await chrome.tabs.get(tab.id).catch(() => undefined);
+  return !!now && (now.pendingUrl || now.url) === foundAt;
+}
+
 /**
  * Find the tab for a tool call and make it the session's current one. A tab that the call names is
  * used even when another client works on it, too.
@@ -348,17 +381,18 @@ export function forgetSession(session: string): void {
  * @param spec Tab id, "active", or part of a URL or title.
  * @param url Address to show; used when no tab is given.
  * @param options For `openUrl`. After an abort of `signal` the session's tab stays what it was.
- * @returns The tab, with a note for the client when it got another one than it may expect.
+ * @returns The tab. Before a script acts on it, see `isStillThere`.
  */
 export async function resolveTab(
   session: string,
   spec: TabSpec,
   url?: string,
   options: OpenOptions = {},
-): Promise<{ tab: chrome.tabs.Tab & { id: number }; note?: string }> {
+): Promise<FoundTab> {
   const choice = beginChoice();
-  let tab: chrome.tabs.Tab & { id: number };
+  let tab: FoundTab['tab'];
   let note: string | undefined;
+  let foundAt: string | undefined;
   const numeric = typeof spec === 'string' && /^\d+$/.test(spec) ? Number(spec) : spec;
   if (typeof numeric === 'number') tab = await requireTab(numeric);
   else if (typeof numeric === 'string' && /^(active|current)$/i.test(numeric.trim()))
@@ -369,15 +403,17 @@ export async function resolveTab(
       return others && !own;
     };
     tab = findTab(await chrome.tabs.query({}), numeric, isTaken) as typeof tab;
+    foundAt = tab.url;
   } else if (url) {
     const opened = await openUrl(session, url, options);
     tab = await requireTab(opened.tabId);
     note = opened.note;
+    foundAt = opened.url;
   } else {
     const last = sessionTabs.get(session)?.tabId;
     tab = last === undefined ? await activeTab() : await requireTab(last);
   }
   options.signal?.throwIfAborted();
   rememberTab(session, tab.id, choice);
-  return { tab, note };
+  return { tab, note, foundAt };
 }

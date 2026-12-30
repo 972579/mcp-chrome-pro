@@ -269,6 +269,8 @@ export async function responseBody(
 interface Expectation {
   /** Matching responses, or why there is none, and when each came. */
   found: { item: ResponseData | { error: string }; at: number }[];
+  /** Requests that matched and have not been answered in full, by the browser's id. */
+  open: Map<string, Awaited>;
   /** Addresses of data requests that did not match, for the timeout message. */
   others: string[];
   wake: () => void;
@@ -279,7 +281,7 @@ const expectations = new Map<string, Expectation>();
 
 /** A request that matched and has not been answered in full. */
 interface Awaited extends Omit<ResponseData, 'body'> {
-  /** Redirects that led to it and matched as well, see `expectResponses`. */
+  /** Redirects that led to it, where a predicate may want one of them, see `expectResponses`. */
   earlier: ResponseData[];
 }
 
@@ -291,7 +293,8 @@ interface Awaited extends Omit<ResponseData, 'body'> {
  * for example, and the 200 of that page must not look like the answer to the form. So a redirect
  * is an answer of its own, without a body, unless what it leads to matches as well: a script that
  * waits for an address wants the data, not the way there. A predicate can tell them apart, so it is
- * asked about the data first and about the redirects after that.
+ * asked about the data first and about the redirects after that, or when there will be no data: when
+ * the last request fails, or takes longer than the script waits.
  * @param tabId Target tab.
  * @param pattern Which responses to report.
  * @returns Token for `nextResponse` and `forgetResponses`.
@@ -299,9 +302,15 @@ interface Awaited extends Omit<ResponseData, 'body'> {
 export async function expectResponses(tabId: number, pattern?: UrlPattern): Promise<string> {
   const matches = urlMatcher(pattern);
   const anyData = !pattern?.text && pattern?.regex === undefined;
-  const open = new Map<string, Awaited>();
+  const open: Expectation['open'] = new Map();
   const release = await watchTraffic(tabId, 'response');
-  const expectation: Expectation = { found: [], others: [], wake: () => {}, stop: () => {} };
+  const expectation: Expectation = {
+    found: [],
+    open,
+    others: [],
+    wake: () => {},
+    stop: () => {},
+  };
   const report = (item: ResponseData | { error: string }) => {
     expectation.found.push({ item, at: Date.now() });
     expectation.wake();
@@ -322,7 +331,8 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
       const isPrivate = isPrivateUrl(url);
       if (!isPrivate && matches(url) && (!anyData || DATA_TYPES.has(params.type))) {
         const request = requestData(params.request, params.type);
-        open.set(params.requestId, { request, status: 0, headers: {}, earlier });
+        const answer = { request, status: 0, headers: {} };
+        open.set(params.requestId, { ...answer, earlier: anyData ? earlier : [] });
         return;
       }
       earlier.slice(-1).forEach(report);
@@ -339,13 +349,14 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
       open.delete(params.requestId);
       const reason = params.blockedReason ?? params.errorText;
       const { method: verb, url } = response.request;
+      response.earlier.forEach(report);
       report({ error: `${verb} ${url} failed: ${reason}` });
     } else if (method === 'Network.loadingFinished') {
       open.delete(params.requestId);
       const { earlier, ...answer } = response;
       void responseBody(tabId, params.requestId, sessionId).then((body) => {
         report({ ...answer, body });
-        if (anyData) earlier.forEach(report);
+        earlier.forEach(report);
       });
     }
   });
@@ -380,7 +391,13 @@ export async function nextResponse(
   const deadline = until ?? Date.now() + timeoutMs;
   while (expectation.found.length <= index) {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new ToolError(noResponse(expectation, timeoutMs));
+    if (remaining <= 0) {
+      const redirects = [...expectation.open.values()].flatMap(({ earlier }) => earlier.splice(0));
+      if (!redirects.length) throw new ToolError(noResponse(expectation, timeoutMs));
+      // They came in time, only what they lead to did not.
+      expectation.found.push(...redirects.map((item) => ({ item, at: deadline })));
+      break;
+    }
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(resolve, remaining);
       const onAbort = () => reject(signal!.reason);
@@ -405,11 +422,22 @@ export async function nextResponse(
  * @param expectation The wait.
  * @param timeoutMs Its time limit.
  */
-function noResponse({ found, others }: Expectation, timeoutMs: number): string {
+function noResponse({ found, open, others }: Expectation, timeoutMs: number): string {
   const head = `waitForResponse: no ${found.length ? 'further ' : ''}matching response within ${timeoutMs}ms.`;
-  if (!others.length) return `${head} The page sent no data requests; did the action work?`;
-  const list = [...new Set(others)].slice(-5).map((line) => `\n  ${line.slice(0, 200)}`);
-  return `${head} Other requests meanwhile:${list.join('')}`;
+  const list = (title: string, lines: string[]) =>
+    lines.length
+      ? ` ${title}:${[...new Set(lines)]
+          .slice(-5)
+          .map((line) => `\n  ${line.slice(0, 200)}`)
+          .join('')}`
+      : '';
+  const waiting = [...open.values()].map(
+    ({ request }) => `${request.method} ${redactUrl(request.url)}`,
+  );
+  const seen = list('Not answered yet', waiting) + list('Other requests meanwhile', others);
+  return (
+    head + (seen || (found.length ? '' : ' The page sent no data requests; did the action work?'))
+  );
 }
 
 /**

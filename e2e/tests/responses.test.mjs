@@ -27,6 +27,10 @@ const b = useBrowser(12415, {
   // The address with a slash at the end is the same thing for whoever waits for it.
   '/api/moved': redirect(307, '/api/moved/'),
   '/api/moved/': json({ saved: true }),
+  // What these lead to takes long, or never comes.
+  '/api/save-slow': redirect(303, '/api/slow'),
+  '/api/slow': (_url, _request, response) => setTimeout(() => response.end('late'), 1500),
+  '/api/save-cut': redirect(303, '/api/cut'),
   '/api/log': (_u, _q, res) => res.end('ok'),
   '/api/cut': (_u, req) => req.socket.destroy(),
   '/api/search': (url, request, response) => {
@@ -109,6 +113,38 @@ test('a redirect answers its own request, and what it leads to is not taken for 
   const moved = ['POST', 200, true, '/api/moved/', '{"saved":true}'];
   assert.deepEqual(await post("'/api/moved'", '/api/moved'), moved);
   assert.deepEqual(await post("(r) => r.url().includes('/moved')", '/api/moved'), moved);
+});
+
+test('a predicate gets a redirect also when what it leads to is slow or fails', async () => {
+  const post = (predicate, path) =>
+    `const r = await page.waitForResponse((r) => ${predicate}, () => page.evaluate(() => { fetch('${path}', { method: 'POST', body: 'x' }).catch(() => 0); }), { timeout: 500 });
+      return [r.method(), r.status(), new URL(r.url()).pathname, r.text()]`;
+  for (const path of ['/api/save-slow', '/api/save-cut']) {
+    const answer = await go(post(`r.url().endsWith('${path}')`, path));
+    assert.deepEqual(answer, ['POST', 303, path, '']);
+  }
+  // Whoever names an address wants the data from there, and is told that it has not come.
+  const { text: data } = await fail(
+    `await page.waitForResponse('/s', () => page.evaluate(() => { fetch('/api/save-slow', { method: 'POST' }); }), { timeout: 500 })`,
+    '/search',
+  );
+  assert.match(
+    data,
+    /no matching response within 500ms\. Not answered yet:\n {2}GET .*\/api\/slow/,
+  );
+  // Nothing that came is what this one waits for, and one request is still under way.
+  const { text: slow } = await fail(
+    post("r.url().includes('/nothing')", '/api/save-slow'),
+    '/search',
+  );
+  assert.match(slow, /no further matching response within 500ms/);
+  assert.match(slow, /Not answered yet:\n {2}GET http:\S+\/api\/slow/);
+  assert.doesNotMatch(slow, /sent no data requests/);
+  const { text: cut } = await fail(
+    post("r.url().endsWith('/api/cut')", '/api/save-cut'),
+    '/search',
+  );
+  assert.match(cut, /GET http:\S+\/api\/cut failed: net::/);
 });
 
 test('a recording has every step of a redirect', async () => {

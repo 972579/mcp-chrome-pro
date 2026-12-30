@@ -74,6 +74,9 @@ for (const [kind, place] of Object.entries(kinds))
     const inside = kind === 'frame' ? "page.frameLocator('#f')" : 'page';
     const last = kind === 'frame' ? ", { frame: '#f' }" : '';
 
+    // A tab counts as open before its style sheets are there, and the compiled one takes a moment.
+    await run("await page.waitForLoadState('load')");
+
     // Look, and find out why.
     const measured = await run(`return await page.measure(${inside}.locator('.bar > *'))`);
     assert.match(measured.together[0], /^a row with gaps of 8, 12px$/);

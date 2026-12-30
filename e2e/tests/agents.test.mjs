@@ -106,6 +106,7 @@ test('a page that another script has left meanwhile is looked for again', async 
         tab,
       });
       await two.run('return 1', { tab });
+      await two.run('return 1', { tab: own });
       const leaving = one.run(
         `await page.waitForTimeout(400); await page.goto('${origin}/second?${id}')`,
         { tab },
@@ -115,8 +116,13 @@ test('a page that another script has left meanwhile is looked for again', async 
       const { text, isError } = await two.call('run', { code, ...args });
       await leaving;
       assert.equal(await one.run("return page.inputValue('#a')", { tab }), '', text);
-      // An address can be opened once more, a title cannot.
-      if (name === 'title' || name === 'tabs.use') {
+      // An address can be opened once more, a title cannot. A page that was not found does not
+      // become the one of scripts that name none.
+      const isGone = name === 'title' || name === 'tabs.use';
+      await two.run("await page.fill('#a', 'next')");
+      assert.equal(await one.run("return page.inputValue('#a')", { tab }), '', 'the next script');
+      assert.equal(await two.run('return page.title()'), isGone ? 'Aside' : 'First');
+      if (isGone) {
         assert.ok(isError, text);
         assert.match(text, /No open tab matches "First/);
       } else {

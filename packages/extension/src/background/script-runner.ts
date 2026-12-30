@@ -18,7 +18,14 @@ import { refusePrivateUrl } from './private-pages';
 import { ScriptEvents } from './script-events';
 import { Steps, type Step, type Timings } from './steps';
 import { busyMessage, startUse } from './tab-use';
-import { isStillThere, pageInfo, requireTab, type FoundTab, type PageInfo } from './tabs';
+import {
+  isStillThere,
+  pageInfo,
+  rememberTab,
+  requireTab,
+  type FoundTab,
+  type PageInfo,
+} from './tabs';
 import { watchTraffic } from './traffic';
 import { takeTurn } from './turns';
 import {
@@ -592,6 +599,9 @@ async function execute(
         const isLost = !isOwn && (await turn.granted) && !(await isStillThere(found));
         if (!isLost) {
           await run.useTab(id);
+          // Nobody knows about the choice of a script that was cancelled meanwhile.
+          abort.signal.throwIfAborted();
+          rememberTab(session, id, found.choice);
           return found;
         }
         turn.users -= 1;

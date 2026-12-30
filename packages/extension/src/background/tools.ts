@@ -47,7 +47,7 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     if (typeof args.code !== 'string' || !args.code.trim())
       throw new ToolError('code must be a non-empty string');
     const pick = (ended: AbortSignal) =>
-      resolveTab(session, args.tab as TabSpec, args.url, { signal: ended });
+      resolveTab(session, args.tab as TabSpec, args.url, { signal: ended, isTentative: true });
     return runScript(session, args.code, pick, runTimeout(args.timeoutMs), signal, timings);
   },
 

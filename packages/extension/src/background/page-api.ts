@@ -46,7 +46,6 @@ import {
   openUrl,
   pageInfo,
   parseUrl,
-  rememberTab,
   requireTab,
   resolveTab,
   type Choice,
@@ -120,8 +119,9 @@ export interface Run {
    */
   useTab(tabId: number): Promise<void>;
   /**
-   * Find a tab and prepare it like `useTab`. When another script had to finish first and has left the
-   * page that was found, the tab is let go and `find` is asked again.
+   * Find a tab, prepare it like `useTab`, and make it the session's current one. When another script
+   * had to finish first and has left the page that was found, the tab is let go and `find` is asked
+   * again.
    * @param find Finds the tab; rejects when there is none.
    * @returns What was found last. Its address and title may have changed since then.
    */
@@ -997,15 +997,15 @@ export const pageMethods: Record<
         signal: run.signal,
         claims,
       });
-      return { tab: { id: opened.tabId }, note: opened.note, foundAt: opened.url };
+      return { tab: { id: opened.tabId }, note: opened.note, foundAt: opened.url, choice };
     });
     if (note) run.notes.push(note);
     claims.add(tab.id);
-    rememberTab(run.session, tab.id, choice);
     return pageInfo(await requireTab(tab.id));
   },
   async 'tabs.use'(run, _tabId, spec: TabSpec) {
-    const { tab } = await run.useFound(() => resolveTab(run.session, spec ?? 'active'));
+    const find = () => resolveTab(run.session, spec ?? 'active', undefined, { isTentative: true });
+    const { tab } = await run.useFound(find);
     // The script that was there before may have navigated a tab that is named by its number.
     return pageInfo(await requireTab(tab.id));
   },

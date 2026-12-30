@@ -352,6 +352,8 @@ export interface Choice {
    * in another way, such as by its number, because then it is meant whatever it shows.
    */
   foundAt?: string;
+  /** Number from `beginChoice`, for `rememberTab`. */
+  choice: number;
 }
 
 /** A tab that was found for a tool call or a script. */
@@ -359,6 +361,16 @@ export interface FoundTab extends Choice {
   tab: chrome.tabs.Tab & { id: number };
   /** Tells the client when it got another tab than it may expect. */
   note?: string;
+}
+
+/** How to find a tab. */
+export interface ResolveOptions extends OpenOptions {
+  /**
+   * Set by scripts, which may have to wait for their turn on a tab: one that was found by its address
+   * or title can turn out to be lost by then, see `isStillThere`. It must not become the tab of later
+   * calls that name none, so the caller remembers it once it is sure.
+   */
+  isTentative?: boolean;
 }
 
 /**
@@ -375,19 +387,19 @@ export async function isStillThere({ tab, foundAt }: Choice): Promise<boolean> {
 }
 
 /**
- * Find the tab for a tool call and make it the session's current one. A tab that the call names is
- * used even when another client works on it, too.
+ * Find the tab for a tool call and make it the session's current one, unless that has to wait, see
+ * `ResolveOptions`. A tab that the call names is used even when another client works on it, too.
  * @param session MCP session id.
  * @param spec Tab id, "active", or part of a URL or title.
  * @param url Address to show; used when no tab is given.
- * @param options For `openUrl`. After an abort of `signal` the session's tab stays what it was.
+ * @param options For `openUrl` as well. After an abort of `signal` the session's tab stays what it was.
  * @returns The tab. Before a script acts on it, see `isStillThere`.
  */
 export async function resolveTab(
   session: string,
   spec: TabSpec,
   url?: string,
-  options: OpenOptions = {},
+  options: ResolveOptions = {},
 ): Promise<FoundTab> {
   const choice = beginChoice();
   let tab: FoundTab['tab'];
@@ -414,6 +426,7 @@ export async function resolveTab(
     tab = last === undefined ? await activeTab() : await requireTab(last);
   }
   options.signal?.throwIfAborted();
-  rememberTab(session, tab.id, choice);
-  return { tab, note, foundAt };
+  if (options.isTentative && foundAt !== undefined) noteUse(session, tab.id);
+  else rememberTab(session, tab.id, choice);
+  return { tab, note, foundAt, choice };
 }

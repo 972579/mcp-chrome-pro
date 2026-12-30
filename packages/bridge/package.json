@@ -1,6 +1,6 @@
 {
   "name": "mcp-chrome-pro",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "MCP server that works in the Chrome tabs you already have open",
   "license": "MIT",
   "type": "module",
@@ -32,16 +32,18 @@
     "playwright"
   ],
   "releaseNotes": {
-    "version": "0.3.1",
+    "version": "0.3.2",
     "en": [
-      "More reliable waiting for responses",
-      "No clicks on buttons or pages that have changed",
-      "More exact style previews, also for transitions"
+      "Scripts that take longer than 45 seconds go on, and the assistant can wait for them or stop them",
+      "When a script runs out of time, the result says what the page is still waiting for",
+      "\"Cancel\" on Chrome's debugging bar also stops scripts that were waiting for the tab",
+      "Clearer errors when a script uses document or location outside the page"
     ],
     "zh": [
-      "等待接口响应更准确，不再受重定向和其他请求干扰",
-      "按钮或页面变化后，不会再误操作",
-      "样式试改和核对更可靠，也支持过渡动画"
+      "超过 45 秒的脚本会继续运行，AI 可以接着等结果，也可以停掉它",
+      "脚本超时后，会说明页面还在等哪些请求",
+      "点调试提示条上的“取消”，正在排队的脚本也不再操作那个标签页",
+      "脚本里误用 document 或 location 时，报错会说明正确的写法"
     ]
   },
   "publishConfig": {

@@ -1,6 +1,6 @@
 {
   "name": "mcp-chrome-pro",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "MCP server that works in the Chrome tabs you already have open",
   "license": "MIT",
   "type": "module",
@@ -32,18 +32,18 @@
     "playwright"
   ],
   "releaseNotes": {
-    "version": "0.3.2",
+    "version": "0.3.3",
     "en": [
-      "Scripts that take longer than 45 seconds go on, and the assistant can wait for them or stop them",
-      "When a script runs out of time, the result says what the page is still waiting for",
-      "\"Cancel\" on Chrome's debugging bar also stops scripts that were waiting for the tab",
-      "Clearer errors when a script uses document or location outside the page"
+      "Buttons under something that floats, such as a chat bubble, are scrolled free and clicked",
+      "Fewer wrong clicks when a page uses a button again for something else",
+      "When a page opens a new tab, the assistant is told which one, and can go on there",
+      "This window no longer gets a scroll bar when there is a new version"
     ],
     "zh": [
-      "超过 45 秒的脚本会继续运行，AI 可以接着等结果，也可以停掉它",
-      "脚本超时后，会说明页面还在等哪些请求",
-      "点调试提示条上的“取消”，正在排队的脚本也不再操作那个标签页",
-      "脚本里误用 document 或 location 时，报错会说明正确的写法"
+      "按钮被悬浮图标挡住时，会自动滚开再点",
+      "网页把按钮换成别的内容时，不容易再点错",
+      "网页打开新标签页时，AI 会知道是哪一个，并能接着在那里操作",
+      "有新版本时，这个窗口不再出现滚动条"
     ]
   },
   "publishConfig": {

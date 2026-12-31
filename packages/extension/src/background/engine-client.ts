@@ -71,11 +71,11 @@ const framesByNumber = new Map<string, number>();
 let lastFrameNumber = 0;
 /**
  * Number of the last ref that was given in each frame, by tab and frame number. The next document
- * goes on from there, so that a ref never leads to an element of another page.
+ * goes on from there, so that a ref never leads to an element of another page. The numbers never
+ * start again, not even after very many: a single large page can use up thousands, and refs of the
+ * page before it may still be in use.
  */
 const lastRefs = new Map<string, number>();
-/** Refs start again after this one, to stay short. Nobody uses those of so long ago. */
-const MAX_REF = 9999;
 
 /** How each frame seen in a snapshot was reached, by tab and Chrome's frame id, to click its refs. */
 const refPaths = new Map<string, FrameTarget['path']>();
@@ -174,8 +174,7 @@ async function ask<K extends EngineOp>(
       injectImmediately: true,
     });
     const reply = result?.result as EngineReply | undefined;
-    if (reply?.s === 'ok' && reply.refs !== undefined)
-      lastRefs.set(key, reply.refs > MAX_REF ? 0 : reply.refs);
+    if (reply?.s === 'ok' && reply.refs !== undefined) lastRefs.set(key, reply.refs);
     return reply ?? { s: 'wait' as const, why: 'page is loading' };
   };
   try {

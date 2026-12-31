@@ -116,6 +116,9 @@ const b = useBrowser(12434, {
     '<button onclick="top.document.title=\'hit \'+this.textContent">Inner view</button>',
   // The first of many buttons has its name from its text, the others that match have it from elsewhere.
   '/named': namedPage(),
+  // More controls than anybody reads, and the page that comes after it.
+  '/crowded': `<title>Crowded</title><button>View</button>${'<button>Item</button>'.repeat(10_000)}`,
+  '/next': `<title>Next</title><button onclick="document.title='deleted'">Delete</button>`,
   // A page that uses its elements again for other things, as frameworks do.
   '/reused': `<title>Reused</title><button id=one onclick="document.title='hit '+this.textContent">View</button><div id=list>${Array.from({ length: 60 }, (_, i) => `<button onclick="document.title='hit '+this.textContent">Delete order ${i}</button>`).join('')}</div>`,
   '/article': `<title>Article</title><nav><a href=/x>Menu entry</a></nav><div class=layout><aside>Advert</aside><div class=content>
@@ -356,6 +359,19 @@ test('refs are not used for what an element has become since the snapshot', asyn
     );
   }
   assert.equal(await run(`await page.click('${refOf(fresh, '"View"')}')`), 'hit View');
+});
+
+test('a ref of a page with very many elements does not lead into the next one', async () => {
+  const tab = await b.open('/crowded');
+  const { text } = await b.mcp.call('snapshot', { tab, search: 'button', maxChars: 300 });
+  const [, ref] = /button "View" \[ref=(\w+)\]/.exec(text);
+  await b.mcp.run(`await page.goto('${b.site.origin}/next')`, { tab });
+  assert.match((await b.mcp.call('snapshot', { tab, full: true })).text, /button "Delete" \[ref=/);
+  await assert.rejects(
+    b.mcp.run(`await page.click('${ref}', { timeout: 300 })`, { tab }),
+    /this ref is gone from the page/,
+  );
+  assert.equal(await b.mcp.run('return page.title()', { tab }), 'Next');
 });
 
 test('a script that has only touched an element does not vouch for it to others', async () => {

@@ -6,13 +6,16 @@ const browser = vi.hoisted(() => {
   const event = { addListener: () => undefined };
   /** Numbers that the frames were called with, the latest last. */
   const numbers: number[] = [];
+  /** `given`: refs that a document gives when it is read. `after`: where it was told to go on. */
+  const refs = { given: 0, after: 0 };
   /** Answer like the engine: iframes pass on the tokens they are given. */
   const executeScript = async ({ args }: { args: [string, any, number, number] }) => {
-    const [op, arg, number] = args;
+    const [op, arg, number, last] = args;
     numbers.push(number);
+    refs.after = last;
     const tokens = arg.requests?.map(({ token }: { token: string }) => token);
     const v = op === 'frameTokens' ? tokens : op === 'frameToken' ? arg.expected[0] : 1;
-    return [{ result: { s: 'ok', v } }];
+    return [{ result: { s: 'ok', v, refs: op === 'snapshot' ? last + refs.given : undefined } }];
   };
   Object.assign(globalThis, {
     chrome: {
@@ -22,7 +25,7 @@ const browser = vi.hoisted(() => {
       webNavigation: { getAllFrames: async () => [{ frameId: 7, parentFrameId: 0, url: '' }] },
     },
   });
-  return { numbers, close: (tabId: number) => closed.forEach((listener) => listener(tabId)) };
+  return { numbers, refs, close: (tabId: number) => closed.forEach((listener) => listener(tabId)) };
 });
 
 import {
@@ -60,5 +63,21 @@ describe('what is known about the iframes of a tab', () => {
     const next = browser.numbers.at(-1)!;
     expect(next).toBeGreaterThan(other);
     expect(await follow(5, next)).toMatchObject({ frameId: 7, path: [] });
+  });
+});
+
+describe('the refs of a tab', () => {
+  it('go on in the next document, however many there have been', async () => {
+    for (const [given, after] of [
+      [20, 0],
+      [12_000, 20],
+      [5, 12_020],
+      [100_000, 12_025],
+      [1, 112_025],
+    ]) {
+      browser.refs.given = given;
+      await callEngine(60, 0, 'snapshot', { selector: 'body' });
+      expect(browser.refs.after).toBe(after);
+    }
   });
 });

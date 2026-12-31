@@ -12,7 +12,7 @@ A step that may fail: if (await page.getByRole('dialog').isVisible()) …, or .c
   locator:
     'page.locator(sel): CSS (pierces open shadow DOM), xpath=…, text=…, or a snapshot ref such as "e12". More than one match is an error: narrow it, or use .first()/.nth(i). Refs belong to the latest snapshot.',
   click:
-    'click({button:"left|right|middle", clickCount, modifiers:["Shift","ControlOrMeta"], position:{x,y}, force, timeout}). Waits up to 5s until the element is visible, enabled, still and not covered.',
+    'click({button:"left|right|middle", clickCount, modifiers:["Shift","ControlOrMeta"], position:{x,y}, force, timeout}). Waits up to 5s until the element is visible, enabled, still and not covered; what lies under something that floats is scrolled out from under it.',
   snapshot:
     'page.snapshot({selector, search, maxChars}): accessibility tree with refs, always complete. search is a regular expression that keeps matching lines and their parents.',
   markdown:

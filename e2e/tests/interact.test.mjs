@@ -40,6 +40,15 @@ const b = useBrowser(12412, {
   '/panels': `<title>Panels</title><div hidden><button>Search</button><i>Old</i><i>Old</i></div><div style="visibility:hidden"><button>Search</button></div>
     <div><button onclick="r.textContent='searched'">Search</button><b>Two</b><b>Two</b></div>
     ${'<p style="display:none"><input value=hidden placeholder=DB></p>'.repeat(11)}<p><input value=shown placeholder=DB></p><p id=r></p>`,
+  // A helper floats over the middle of the window, where an element is after it was scrolled into view.
+  '/floating': `<title>Floating</title><style>body{margin:0}#bar{position:fixed;top:0;left:0;right:0;height:80px;background:#ddd}#helper{position:fixed;left:0;top:35%;width:200px;height:30%;background:#0a0}#box{height:300px;overflow:auto;margin-top:900px}</style>
+    <div style="height:2000px"></div><button id=page onclick="log.push('page')">In the page</button><div id=box><div style="height:900px"></div><button id=inner onclick="log.push('box')">In a box</button><div style="height:900px"></div></div><div style="height:2000px"></div>
+    <div id=bar>Bar</div><div id=helper>Helper</div><script>window.log=[]</script>`,
+  // What is below something that moves along with it cannot be reached by scrolling.
+  '/under': `<title>Under</title><div style="height:2000px"></div><div style="position:relative"><button id=x>Below</button><div style="position:absolute;inset:0;background:#0a0">Lid</div></div><div style="height:2000px"></div>`,
+  // A message that is gone soon, over a list that scrolls.
+  '/toast': `<title>Toast</title><style>body{margin:0;height:5000px}#toast{position:fixed;left:0;top:0;width:300px;height:100px;background:#0a0}</style><button id=x style="margin-top:20px" onclick="log.push('clicked at '+scrollY)">Save</button><div id=toast>Saved</div>
+    <script>window.log=[];addEventListener('scroll',()=>log.push('scrolled'));setTimeout(()=>toast.remove(),+location.hash.slice(1))</script>`,
   '/scroll': `<title>Scroll</title><div style="height:3000px"></div><button id=low onclick="r.textContent='low'">Low</button><p id=r></p>`,
 });
 
@@ -87,6 +96,29 @@ test('a covered element names what covers it', async () => {
     tab: await b.open('/late'),
   });
   assert.match(text, /cover|disabled|not enabled/);
+});
+
+test('an element below something that floats is scrolled out from under it', async () => {
+  const tab = await b.open('/floating');
+  const code = `await page.reload(); await page.click('#page'); await page.click('#inner'); return page.evaluate(() => log)`;
+  const started = Date.now();
+  assert.deepEqual(await b.mcp.run(code, { tab }), ['page', 'box']);
+  assert.ok(Date.now() - started < 4000, `${Date.now() - started} ms`);
+});
+
+test('the page stays where it is when scrolling would not help', async () => {
+  const tab = await b.open('/under');
+  const code = `const at = () => page.evaluate(() => scrollY); await page.locator('#x').scrollIntoViewIfNeeded(); const before = await at();
+    const message = await page.click('#x', {timeout: 1200}).then(() => 'clicked', (e) => e.message); return [message, before > 0, (await at()) - before]`;
+  const [message, isScrolled, moved] = await b.mcp.run(code, { tab });
+  assert.match(message, /Lid.* covers the element/);
+  assert.deepEqual([isScrolled, moved], [true, 0]);
+});
+
+test('a message that is gone soon is waited for without scrolling', async () => {
+  const tab = await b.open('/toast#250');
+  const code = "await page.reload(); await page.click('#x'); return page.evaluate(() => log)";
+  assert.deepEqual(await b.mcp.run(code, { tab }), ['clicked at 0']);
 });
 
 test('moving elements are clicked where they stop, pulsing ones at once', async () => {

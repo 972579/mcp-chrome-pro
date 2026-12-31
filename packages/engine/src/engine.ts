@@ -39,6 +39,15 @@ class NoMatch extends NotReady {}
 /** Minimum time an animated element must keep its position before it counts as stable. */
 const STABLE_MS = 30;
 
+/** Places for a covered element in the window, as shares of its height, in the order of trying. */
+const PLACES = [0.25, 0.75, 0.1, 0.9];
+/** Time for what covers an element to go away by itself, as messages and loading screens do. */
+const COVERED_MS = 500;
+/** Pause until the page is scrolled again for an element that no place was good for. */
+const UNCOVER_AGAIN_MS = 1000;
+/** When to scroll covered elements to another place. */
+const uncoverAt = new WeakMap<Element, number>();
+
 /** The part of Chrome's API for injected scripts that is needed here. */
 declare const chrome: { runtime: { getManifest(): { version: string } } };
 
@@ -231,6 +240,56 @@ function revealInside(element: Element, point: Point): boolean {
   }
   const after = position();
   return after.x !== before.x || after.y !== before.y;
+}
+
+/**
+ * Whether the user can scroll a box up and down. Others can be scrolled by code only, and the user
+ * could not bring back what that moves out of sight.
+ * @param box Element with content; the root element stands for the page.
+ * @returns False also when all of its content fits.
+ */
+function canScroll(box: Element): boolean {
+  if (box.scrollHeight <= box.clientHeight) return false;
+  if (box !== document.scrollingElement) return /auto|scroll/.test(getComputedStyle(box).overflowY);
+  return ![box, document.body].some((e) => getComputedStyle(e).overflowY === 'hidden');
+}
+
+/**
+ * Get an element out from under something that stays where it is when the page scrolls, such as a
+ * floating button or a bar at the edge of the window. Everything happens at once, so the user sees
+ * only the result, and nothing when there is no better place.
+ * @param element Element that something covers.
+ * @param isFree Whether nothing covers it now.
+ * @returns True when the element was scrolled to a place where it is free. Otherwise everything is
+ *   scrolled as it was.
+ */
+function uncover(element: Element, isFree: () => boolean): boolean {
+  const boxes: { box: Element; top: number }[] = [];
+  let node: Node | null = element;
+  while ((node = (node as Element).assignedSlot ?? node.parentNode)) {
+    if (node instanceof ShadowRoot) node = node.host;
+    if (node instanceof Element && canScroll(node)) boxes.push({ box: node, top: node.scrollTop });
+  }
+  const centre = () => {
+    const { top, height } = element.getBoundingClientRect();
+    return top + height / 2;
+  };
+  for (const place of PLACES) {
+    // From the inside out: each box does what it can without hiding the element behind its edges.
+    for (const { box } of boxes) {
+      const area = box.getBoundingClientRect();
+      const half = element.getBoundingClientRect().height / 2;
+      const isPage = box === document.scrollingElement;
+      const wanted = innerHeight * place;
+      const goal = isPage
+        ? wanted
+        : Math.max(area.top + half, Math.min(wanted, area.bottom - half));
+      box.scrollBy({ top: centre() - goal, behavior: 'instant' });
+    }
+    if (isFree()) return true;
+  }
+  for (const { box, top } of boxes) box.scrollTo({ top, behavior: 'instant' });
+  return false;
 }
 
 /**
@@ -875,11 +934,22 @@ const operations: { [K in EngineOp]: (arg: EngineOps[K]) => unknown } = {
     return actOn(target, (element) => {
       if (!force) requireStates(element, states);
       reveal(element);
-      const point = clickPoint(element, position);
+      let point = clickPoint(element, position);
       if (!force) {
         const receiver = injected!.retarget(element, 'button-link') ?? element;
         const hit = injected!.expectHitTarget(point, receiver);
-        if (hit !== 'done') throw new NotReady(`${hit.hitTargetDescription} covers the element`);
+        if (hit !== 'done') {
+          const isFree = () => {
+            point = clickPoint(element, position);
+            return injected!.expectHitTarget(point, receiver) === 'done';
+          };
+          const now = performance.now();
+          const due = uncoverAt.get(element) ?? now + COVERED_MS;
+          uncoverAt.set(element, now < due ? due : now + UNCOVER_AGAIN_MS);
+          if (now < due || !uncover(element, isFree))
+            throw new NotReady(`${hit.hitTargetDescription} covers the element`);
+        }
+        uncoverAt.delete(element);
       }
       if (watch) watchInput(element, 'press');
       return point;

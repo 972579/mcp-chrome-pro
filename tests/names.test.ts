@@ -34,6 +34,8 @@ describe('compareNames', () => {
     ['Pay (9.9)', 'Pay (19.9)'],
     ['上午场（10:30）', '上午场（10:45）'],
     ['Live [01:23:45]', 'Live [04:23:45]'],
+    ['Delete order [42]', 'Delete order [43]'],
+    ['[1]', '[2]'],
   ])('does not take %s and %s for the same', (before, now) =>
     expect(compare(before, now)).toBe('other'),
   );

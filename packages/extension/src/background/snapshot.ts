@@ -190,8 +190,11 @@ export function limitText(text: string, maxChars: number, hint: string): string 
   return `${kept}\n… ${text.length - kept.length} more characters. ${hint}`;
 }
 
-/** First line of a dialog. One that is closed is usually not rendered, so it is in no snapshot. */
-const DIALOG = /^ *- '?(?:alert)?dialog\b/;
+/**
+ * First line of a dialog. One that is closed is usually not rendered, so it is in no snapshot. One
+ * that is rendered but hidden from assistive technology is not what the user has in front of them.
+ */
+const DIALOG = /^ *- '?(?:alert)?dialog\b(?!.*\[aria-hidden\])/;
 /** Share of a cut snapshot that dialogs leave to the rest of the page, however long they are. */
 const PAGE_SHARE = 0.25;
 
@@ -218,28 +221,98 @@ function takeOutDialogs(text: string): { dialogs: string[]; rest: string } {
   return { dialogs: dialogs.map((lines) => lines.join('\n')), rest: rest.join('\n') };
 }
 
+/** Characters that a dialog must get to be shown in part. Fewer say hardly more than its name. */
+const MIN_SHARE = 300;
+/** Most dialogs that are named because nothing of them is shown, and most characters for each. */
+const MAX_NAMED = 3;
+const MAX_NAME = 100;
+
+/**
+ * Divide space among dialogs that may not all fit. The buttons of a dialog are mostly at its end, so
+ * some whole ones are of more use than a part of each.
+ * @param lengths Length of each dialog, that of the one in front first.
+ * @param space How much there is for all of them.
+ * @returns How much each one gets, in the same order; 0 for those that are left out. The one in front
+ *   is whole if it fits at all, and otherwise gets at least half of the space, because nothing behind
+ *   it can be used before. Of the others, the shorter ones come first, because more of them fit. What
+ *   is left goes to those that are not whole, in equal parts, or to the one in front.
+ */
+function shareOut(lengths: number[], space: number): number[] {
+  const shares = lengths.map(() => 0);
+  let left = space;
+  const give = (index: number, share: number) => {
+    shares[index] += share;
+    left -= share;
+  };
+  const [front, ...others] = lengths.keys();
+  const isFrontWhole = lengths[front] <= space;
+  give(front, isFrontWhole ? lengths[front] : Math.ceil(space / 2));
+  for (const index of others.toSorted((a, b) => lengths[a] - lengths[b]))
+    if (lengths[index] <= left) give(index, lengths[index]);
+  const parts = Math.floor(left / MIN_SHARE);
+  const begun = others.filter((index) => !shares[index]).slice(0, parts);
+  begun.forEach((index, done) => give(index, Math.floor(left / (begun.length - done))));
+  if (!isFrontWhole) give(front, left);
+  return shares;
+}
+
+/** How to see what is missing from a snapshot. */
+const SEE_MORE = 'Narrow it with search or selector, or raise maxChars.';
+
+/**
+ * Cut a snapshot where it is too long, and say how to see the rest.
+ * @param text Snapshot, or a part of one.
+ * @param maxChars Maximum length, without the sentence about the rest.
+ * @returns The text itself when it is short enough.
+ */
+const cut = (text: string, maxChars: number) => limitText(text, maxChars, SEE_MORE);
+
+/**
+ * Tell which dialogs a snapshot has no space for.
+ * @param dialogs Text of each one, that of the one in front first.
+ * @returns A line with the first of them as the snapshot calls them, with their refs, by which they
+ *   can be read; nothing when none is left out.
+ */
+function nameLeftOut(dialogs: string[]): string[] {
+  if (!dialogs.length) return [];
+  const names = dialogs.slice(0, MAX_NAMED).map((dialog) => {
+    const [line] = dialog.split('\n', 1);
+    return line.replace(/^- '?|'?:?$/g, '').slice(0, MAX_NAME);
+  });
+  const more = dialogs.length - names.length;
+  const which = names.join(', ') + (more ? ` and ${more} more` : '');
+  const what = dialogs.length === 1 ? 'dialog' : 'dialogs';
+  return [`… ${dialogs.length} more ${what}: ${which}. ${SEE_MORE}`];
+}
+
 /**
  * Cut a snapshot that is too long. Dialogs that would be cut off come first then: they are mostly at
  * the end of the document, but in front of the page, and whoever does not know of them tries to click
- * what they cover. Only elements with the role of a dialog are recognized.
- * @param text Snapshot text.
+ * what they cover. Only elements with the role of a dialog are recognized. When there is no space
+ * for all of them, some are shown whole, see `shareOut`, and the others are cut or only named.
+ * @param text Snapshot text. Not the result of a search: what that finds in dialogs is of no use
+ *   without its parents, which this leaves behind.
  * @param maxChars Maximum length. The sentences that explain the result come on top of that.
  */
 export function limitSnapshot(text: string, maxChars: number): string {
-  const cut = (part: string, limit: number) =>
-    limitText(part, limit, 'Narrow it with search or selector, or raise maxChars.');
   const plain = cut(text, maxChars);
   if (plain === text) return text;
   const { dialogs, rest } = takeOutDialogs(text);
   const isShown = takeOutDialogs(plain).dialogs.join('\n') === dialogs.join('\n');
   if (isShown || !rest) return plain;
-  // Of several, the last one is usually in front of the others.
-  const front = dialogs.reverse().join('\n');
-  const share = Math.max(maxChars - front.length, Math.ceil(maxChars * PAGE_SHARE));
+  // The last one is usually in front of the others.
+  const front = dialogs.reverse();
+  const needed = front.join('\n').length;
+  const share = Math.max(maxChars - needed, Math.ceil(maxChars * PAGE_SHARE));
   const room = Math.min(share, rest.length);
+  const shares = shareOut(
+    front.map(({ length }) => length),
+    maxChars - room,
+  );
   return [
     'Dialogs come first here, because the page is too long to be shown whole:',
-    cut(front, maxChars - room),
+    ...front.flatMap((dialog, i) => (shares[i] ? [cut(dialog, shares[i])] : [])),
+    ...nameLeftOut(front.filter((_, i) => !shares[i])),
     'Rest of the page:',
     cut(rest, room),
   ].join('\n');
@@ -312,7 +385,7 @@ export async function takeSnapshot(
   // at everything.
   if (search && !text) text = await read({ search, exact: true });
   if (search && !text) return { text: `Nothing on the page matches /${search}/i.`, limit };
-  const limited = limitSnapshot(text, limit);
+  const limited = search ? cut(text, limit) : limitSnapshot(text, limit);
   return {
     text: limited || '(the page is empty)',
     whole: search ? undefined : text,

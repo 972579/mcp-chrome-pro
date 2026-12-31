@@ -41,6 +41,13 @@ const b = useBrowser(12434, {
     ${'<div><span>Layer</span></div>'.repeat(50)}
     <div id=layer style="display:none"><div style="position:fixed;inset:0;background:#0008"></div>
       <div role=dialog aria-modal=true aria-label="Confirm order" style="position:fixed;top:50px;left:50px;background:#fff"><p>Pay 42?</p><button onclick="document.title='paid'">Pay now</button></div></div>`,
+  // Two things of the same name that only their surroundings tell apart, with much between them.
+  '/accounts': `<title>Accounts</title>${['A', 'B'].map((name) => `<section aria-label="Account ${name}"><div role=dialog aria-label=Settings><button onclick="document.title='${name}'">Save</button></div></section>`).join('<button>Save draft</button>'.repeat(20))}`,
+  // Several dialogs that are open at the same time, together too long for a snapshot, the last one in front.
+  '/stacked': `<title>Stacked</title><main>Home</main>${Array.from({ length: 5 }, (_, d) => `<div role=dialog aria-label="Item ${d}" style="position:fixed;inset:10px;overflow:auto;background:#fff">${Array.from({ length: 12 }, (_, s) => `<section aria-label="Part ${s}">${Array.from({ length: 10 }, (_, i) => `<p>Note ${d}-${s}-${i} with some more words</p>`).join('')}</section>`).join('')}<button onclick="document.title='saved ${d}'">Save</button></div>`).join('')}`,
+  // A question in front of everything, and further down a dialog that is only kept for later.
+  '/asked': `<title>Asked</title><div role=alertdialog aria-label="Delete?" style="position:fixed;inset:20px;background:#eee"><button>Cancel</button></div><main>Home</main>
+    <div role=dialog aria-hidden=true>${Array.from({ length: 12 }, (_, s) => `<section aria-label="Part ${s}"><h3>Part ${s}</h3>${Array.from({ length: 30 }, (_, i) => `<p>Term ${s}-${i} with some more words of the contract</p>`).join('')}</section>`).join('')}</div>`,
   '/tall':
     '<title>Tall</title><body style="margin:0"><div style="height:7000px;background:linear-gradient(red,blue)">x</div>',
   '/taller': '<title>Taller</title><body style="margin:0"><div style="height:15000px">x</div>',
@@ -211,6 +218,32 @@ test('an open dialog is shown although the page is too long for a snapshot', asy
   assert.ok(text.length < closed.length + 300, `${text.length} instead of ${closed.length}`);
   assert.match(await b.mcp.run('return await page.snapshot()', { tab }), /dialog "Confirm order"/);
   assert.equal(await b.mcp.run(`await page.click('${ref}'); return page.title()`, { tab }), 'paid');
+});
+
+test('a long hidden dialog does not push out the question in front of the page', async () => {
+  const { text } = await b.mcp.call('snapshot', { tab: await b.open('/asked') });
+  assert.match(text, /… \d+ more characters/);
+  assert.match(text, /alertdialog "Delete\?".*\n\s*- button "Cancel"/);
+});
+
+test('of several long dialogs, the one in front can still be operated', async () => {
+  const tab = await b.open('/stacked');
+  const { text } = await b.mcp.call('snapshot', { tab });
+  assert.match(text, /more characters/);
+  const [, ref] = /button "Save" \[ref=(\w+)\]/.exec(text) ?? assert.fail(text.slice(-1000));
+  assert.equal(
+    await b.mcp.run(`await page.click('${ref}'); return page.title()`, { tab }),
+    'saved 4',
+  );
+});
+
+test('what a search finds in dialogs keeps its parents when it has to be cut', async () => {
+  const tab = await b.open('/accounts');
+  const { text } = await b.mcp.call('snapshot', { tab, search: 'Save', maxChars: 320 });
+  assert.match(text, /… \d+ more characters/);
+  const found = text.match(/button "Save"/g).length;
+  const placed = /region "Account [AB]".*\n\s*- dialog "Settings".*\n\s*- button "Save"/g;
+  assert.equal(text.match(placed)?.length, found, text);
 });
 
 test('refs stay valid after a search and after a look at a part of the page', async () => {

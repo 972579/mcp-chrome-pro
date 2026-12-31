@@ -438,6 +438,79 @@ describe('dialogs in a snapshot that has to be cut', () => {
     expect(cut([confirm[0], ...rows(200)])).not.toContain('come first');
     expect(cut([...page, ...confirm], 1e6)).toBe([...page, ...confirm].join('\n'));
   });
+  it('are all shown when a long one comes after a short one', () => {
+    const long = ['- dialog "Terms" [ref=e5]:', ...rows(200, 'term')];
+    const text = cut([...confirm, ...page, ...long]);
+    expect(text).toContain(`\n${confirm.join('\n')}\nRest of the page:`);
+    expect(text).toMatch(/^Dialogs come first.*\n- dialog "Terms".*\n {2}- paragraph: term 0\n/);
+    expect(text.length).toBeLessThan(1300);
+  });
+  describe('of which there are several', () => {
+    /** Open dialogs of the same length, the last one in front, each with a button at its end. */
+    const several = (count: number, fields: number) =>
+      Array.from({ length: count }, (_, i) => i + 10).map((i) => [
+        `- dialog "Item ${i}" [ref=e${i}]:`,
+        ...rows(fields, `field ${i}`),
+        `  - button "Save ${i}"`,
+      ]);
+    const saves = (text: string) => [...text.matchAll(/button "Save (\d+)"/g)].map(([, i]) => +i);
+
+    it.each([
+      [5, 160, 20_000, [14, 13, 12]],
+      [3, 40, 4000, [12, 11]],
+      [5, 0, 190, [14, 13]],
+      [40, 0, 320, [49, 48, 47, 46]],
+    ])(
+      'are shown whole as far as they fit: %i with %i fields in %i',
+      (count, fields, max, shown) => {
+        const text = cut([...rows(2000), ...several(count, fields).flat()], max);
+        expect(saves(text)).toEqual(shown);
+        // The limit holds but for a few sentences, however many dialogs there are.
+        expect(text.length).toBeLessThan(max + 600);
+      },
+    );
+    it('are named when nothing of them is shown', () => {
+      const text = cut([...page, ...several(5, 0).flat()], 190);
+      expect(text).toContain(
+        '\n… 3 more dialogs: dialog "Item 12" [ref=e12], dialog "Item 11" [ref=e11], dialog "Item 10" [ref=e10]. Narrow it',
+      );
+      expect(cut([...page, ...several(40, 0).flat()], 320)).toMatch(
+        /\n… 36 more dialogs: dialog "Item 45".*, dialog "Item 43" \[ref=e43\] and 33 more\. Narrow/,
+      );
+    });
+    it('are all begun when none of them fits', () => {
+      const text = cut([...page, ...several(3, 200).flat()], 4000);
+      for (const i of [10, 11, 12])
+        expect(text).toContain(`- dialog "Item ${i}" [ref=e${i}]:\n  - `);
+      expect(text).not.toContain('more dialogs');
+    });
+    it.each([320, 1000, 4000, 20_000])('always show the one in front, in %i', (max) => {
+      const dialog = (name: string, length: number) => [
+        `- dialog "${name}" [ref=e8]:`,
+        `  - button "Use ${name}"`,
+        ...rows(Math.round(length / 24), 'some more text'),
+      ];
+      for (const front of [0.5, 0.8, 1, 3])
+        for (const behind of [0.2, 0.5, 0.7, 0.74, 3]) {
+          const others = Array(3)
+            .fill(dialog('Behind', max * behind))
+            .flat();
+          const lines = [...rows(2000), ...others, ...dialog('Front', max * front)];
+          expect(cut(lines, max), `${front} and ${behind}`).toContain('button "Use Front"');
+        }
+    });
+    it('do not take the space of the one in front, which is longer', () => {
+      const front = ['- dialog "Front" [ref=e9]:', ...rows(50, 'field'), '  - button "Save 9"'];
+      const text = cut([...page, ...page, ...several(2, 25).flat(), ...front], 3000);
+      expect(saves(text)[0]).toBe(9);
+    });
+  });
+  it('do not come first when they are hidden', () => {
+    const hidden = ['- dialog [aria-hidden] [ref=e5]:', ...rows(200, 'term')];
+    const text = cut([...confirm, ...page, ...hidden]);
+    expect(text.startsWith(`${confirm.join('\n')}\n- main:`)).toBe(true);
+    expect(text).not.toContain('come first');
+  });
   it('are not mistaken for texts about dialogs', () =>
     expect(cut([...page, '- text: dialog', '- button "dialog"'])).not.toContain('come first'));
   it('do not break a very small limit', () =>

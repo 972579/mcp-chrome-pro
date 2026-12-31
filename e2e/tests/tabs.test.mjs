@@ -59,6 +59,28 @@ test('the help shows how to read all pages of a list', async () => {
   assert.match(rows.at(-1), /^row 199/);
 });
 
+test('a script that has to look for its tab again does not undo a later choice', async () => {
+  const [client, other] = await Promise.all([1, 2].map(() => new McpClient(b.port).connect()));
+  const url = `${b.site.origin}/form?both`;
+  const both = await client.run(`return (await tabs.open('${url}', {newTab: true})).id`);
+  const chosen = await client.run(
+    `return (await tabs.open('${b.site.origin}/list?chosen', {newTab: true})).id`,
+  );
+  const holding = other.run(
+    `await page.waitForTimeout(900); await page.goto('${b.site.origin}/link?gone')`,
+    { tab: both },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const waiting = client.run('return [page.id, page.url()]', { url });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await client.call('snapshot', { tab: chosen });
+  await holding;
+  const [found, address] = await waiting;
+  assert.notEqual(found, both, 'the script had to look again');
+  assert.equal(address, url);
+  assert.equal(await client.run('return page.id'), chosen);
+});
+
 test('tabs are not put into a group', async () => {
   const id = await b.open('/form');
   await b.mcp.run("await page.fill('#i0', 'x')", { tab: id });

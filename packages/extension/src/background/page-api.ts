@@ -123,7 +123,7 @@ export interface Run {
   /**
    * Find a tab, prepare it like `useTab`, and make it the session's current one. When another script
    * had to finish first and has left the page that was found, the tab is let go and `find` is asked
-   * again.
+   * again. A tab that the client has chosen since the first time stays the current one.
    * @param find Finds the tab; rejects when there is none.
    * @returns What was found last. Its address and title may have changed since then.
    */

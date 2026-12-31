@@ -665,8 +665,11 @@ async function execute(
       };
     },
     async useFound(find) {
+      /** Number of the first choice. Looking again is no new one: the client may have chosen since. */
+      let choice: number | undefined;
       for (;;) {
         const found = await find();
+        choice ??= found.choice;
         const { id } = found.tab;
         const isOwn = prepared.has(id);
         const turn = await waitForTurn(id);
@@ -677,7 +680,7 @@ async function execute(
           await run.useTab(id);
           // Nobody knows about the choice of a script that was cancelled meanwhile.
           abort.signal.throwIfAborted();
-          rememberTab(session, id, found.choice);
+          rememberTab(session, id, choice);
           return found;
         }
         turn.users -= 1;

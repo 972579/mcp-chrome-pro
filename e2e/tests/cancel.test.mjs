@@ -232,6 +232,34 @@ test('a page that loads after its call was cancelled does not become the current
   assert.equal(await client.run('return page.id'), last);
 });
 
+test('a tab that a cancelled script was still waiting for does not become the current tab', async () => {
+  await Promise.all(
+    Object.entries({
+      named: (busy) => ({ tab: busy, code: 'return 1' }),
+      used: (busy, own) => ({ tab: own, code: `await tabs.use(${busy}); return 1` }),
+    }).map(async ([name, args]) => {
+      const [client, other] = await Promise.all([
+        new McpClient(b.port).connect(),
+        new McpClient(b.port).connect(),
+      ]);
+      const [busy, own] = [await openFor(other), await openFor(client)];
+      const code = `await page.evaluate(() => fetch('/hit?k=busy-${name}').then(() => 0)); await page.waitForTimeout(700); return 1`;
+      const holding = other.run(code, { tab: busy });
+      while (!hits[`busy-${name}`]) await sleep(20);
+      const call = client.post({
+        id: name,
+        method: 'tools/call',
+        params: { name: 'run', arguments: args(busy, own) },
+      });
+      await sleep(150);
+      await cancel(client, name);
+      assert.equal(await call, undefined, 'it was cancelled before its turn');
+      await holding;
+      assert.equal(await client.run('return page.id'), own, name);
+    }),
+  );
+});
+
 test('the stdio command passes a cancellation on', async () => {
   const cli = path.join(repoRoot, 'packages/bridge/dist/cli.js');
   const child = spawn(process.execPath, [cli, 'stdio'], {

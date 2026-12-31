@@ -373,9 +373,10 @@ export interface FoundTab extends Choice {
 /** How to find a tab. */
 export interface ResolveOptions extends OpenOptions {
   /**
-   * Set by scripts, which may have to wait for their turn on a tab: one that was found by its address
-   * or title can turn out to be lost by then, see `isStillThere`. It must not become the tab of later
-   * calls that name none, so the caller remembers it once it is sure.
+   * Set by scripts, which may have to wait for their turn on a tab. Until then they can be cancelled,
+   * and a tab that was found by its address or title can turn out to be lost, see `isStillThere`. It
+   * must not become the tab of later calls that name none, so the caller remembers it once it is the
+   * script's.
    */
   isTentative?: boolean;
 }
@@ -433,7 +434,7 @@ export async function resolveTab(
     tab = last === undefined ? await activeTab() : await requireTab(last);
   }
   options.signal?.throwIfAborted();
-  if (options.isTentative && foundAt !== undefined) noteUse(session, tab.id);
+  if (options.isTentative) noteUse(session, tab.id);
   else rememberTab(session, tab.id, choice);
   return { tab, note, foundAt, choice };
 }

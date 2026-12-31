@@ -418,6 +418,57 @@ test('a time on a button is what it is for, unless it runs', async () => {
   assert.equal(await click(again), 'sent');
 });
 
+test('a time that could have run by itself is watched before the button is pressed', async () => {
+  const tab = await b.open('/slots?watched');
+  const run = (code) => b.mcp.run(code, { tab });
+  const click = (ref, options = '') =>
+    run(`await page.click('${ref}'${options}); return page.title()`);
+  const show = (time) => run(`await page.evaluate(() => { show(['${time}', '11:00']); })`);
+  const refOf = async (name) => {
+    const { text } = await b.mcp.call('snapshot', { tab, full: true });
+    return new RegExp(`"${name}" \\[ref=(\\w+)\\]`).exec(text)?.[1] ?? assert.fail(text);
+  };
+  // Both are as far from the first time as a clock would have come until now.
+  for (const next of ['00:10:30', '10:31']) {
+    await show('10:30');
+    const slot = await refOf('Book 10:30');
+    await show(next);
+    await assert.rejects(
+      click(slot, ', {timeout: 300}'),
+      new RegExp(`timed out after 300ms, .*"Book 10:30".*"Book ${next}"`),
+    );
+    await assert.rejects(
+      click(slot),
+      new RegExp(`was button "Book 10:30" and is button "Book ${next}" now, so nothing was done`),
+    );
+    // The same for a ref of a part of the page that the latest snapshot does not show.
+    await b.mcp.call('snapshot', { tab, selector: '#again' });
+    await assert.rejects(click(slot), /Take a new snapshot/);
+    assert.equal(await run('return page.title()'), 'Slots', next);
+  }
+  // A countdown in the same name says nothing about the time that it is for.
+  const change = (...times) =>
+    run(
+      `await page.evaluate((times) => times.forEach((time, i) => setTimeout(() => show([time, '11:00']), i * 800)), ${JSON.stringify(times)})`,
+    );
+  await show('10:30, 5:00 left');
+  const held = await refOf('Book 10:30, 5:00 left');
+  await change('10:31, 5:00 left', '10:31, 4:59 left', '10:31, 4:58 left', '10:31, 4:57 left');
+  await assert.rejects(
+    click(held),
+    /was button "Book 10:30, 5:00 left" and is button "Book 10:31, /,
+  );
+  assert.equal(await run('return page.title()'), 'Slots');
+  await show('10:30, 5:00 left');
+  const same = await refOf('Book 10:30, 5:00 left');
+  await change('10:30, 4:59 left', '10:30, 4:58 left');
+  assert.match(await click(same), /^booked 10:30, 4:5\d left$/);
+  const again = await refOf('重新发送 1:00');
+  await run('await page.evaluate(() => start()); await page.waitForTimeout(1200)');
+  await b.mcp.call('snapshot', { tab, selector: '#list' });
+  assert.equal(await click(again), 'sent');
+});
+
 test('long lists are shortened in the page, and a search still finds everything in them', async () => {
   const tab = await b.open('/rows?long');
   const read = async (search) =>

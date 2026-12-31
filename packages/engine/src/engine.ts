@@ -11,7 +11,7 @@ import { InjectedScript, type ElementState } from '@playwright-injected';
 import { inactiveProperties } from './inactive';
 import { findContent, toMarkdown } from './markdown';
 import { markAttribute } from './marks';
-import { isSameName } from './names';
+import { compareNames, haveRun, watchTimes, type WatchedTime } from './names';
 import { findProblems } from './problems';
 import { skipOutside, skipRepeated, skipUnmatched, type Skip } from './skip';
 import { addPreview, collectPreviews, resetPreviews, verifyStyles } from './previews';
@@ -756,17 +756,48 @@ const seenAt = (ref: string): number =>
   injected!._lastAriaSnapshotForQuery?.info.get(ref)?.seenAt ?? snapshotAt;
 
 /**
+ * Times that are not those that a ref was given for, by what Playwright keeps of the ref, and since
+ * when they are watched.
+ */
+const clocks = new WeakMap<object, { since: number; times: WatchedTime[] }>();
+
+/**
+ * Find out whether the times in a name run. A list that uses its buttons again can show a time that is
+ * as far from the earlier one as if a clock had run, so only what goes on now is taken for a clock.
+ * @param known What Playwright keeps of the ref.
+ * @param name Name of the element now. It differs from the known one only in times.
+ * @param seenAt When the last snapshot with the ref was taken. What was seen before that does not count,
+ *   because the name may have changed for another reason since.
+ * @returns False when a time that has changed stands still. Throws NotReady while it is not known.
+ */
+function isRunning(known: { name: string }, name: string, seenAt: number): boolean {
+  const now = performance.now();
+  const earlier = clocks.get(known);
+  const watch = earlier && earlier.since >= seenAt ? earlier : { since: now, times: undefined };
+  const times = watchTimes(watch.times, name, now);
+  clocks.set(known, { since: watch.since, times });
+  const runs = haveRun(known.name, times, now);
+  if (runs !== undefined) return runs;
+  throw new NotReady(
+    `it was called ${JSON.stringify(known.name)} and is ${JSON.stringify(name)} now, and it is not known yet whether that is a clock that runs`,
+  );
+}
+
+/**
  * Whether a ref still stands for what the snapshot with it said. Pages use elements again, for
  * example for another row of a list, and a ref must not lead to a "Delete" that was a "View" then.
  * @param element Element that had the ref.
  * @param seenAt When the last snapshot that showed it was taken.
+ * @returns The answer. Throws NotReady while it depends on a time that has to be watched first.
  */
 function isSame(element: Element, seenAt: number): boolean {
   // Playwright gives iframes no name.
   if (/^I?FRAME$/.test(element.nodeName)) return true;
   const known = refOf(element)!;
   const { role, name } = meaningOf(element);
-  return role === known.role && isSameName(known.name, name, performance.now() - seenAt);
+  if (role !== known.role) return false;
+  const likeness = compareNames(known.name, name, performance.now() - seenAt);
+  return likeness === 'same' || (likeness === 'clock' && isRunning(known, name, seenAt));
 }
 
 /**

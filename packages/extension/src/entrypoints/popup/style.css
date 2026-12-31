@@ -29,7 +29,11 @@
   box-sizing: border-box;
 }
 body {
+  display: flex;
+  flex-direction: column;
   width: 384px;
+  /* Chrome makes no popup higher, and would let all of it scroll. */
+  max-height: 600px;
   margin: 0;
   padding: 16px;
   background: var(--page);
@@ -67,6 +71,7 @@ button {
 }
 
 header {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -103,6 +108,26 @@ h1 {
 }
 [data-tone='problem'] {
   --tone: var(--problem);
+}
+
+/*
+ * Scrolls only when a text is too long. The bar has its place in the margin of the popup, so nothing
+ * moves when it appears.
+ */
+#middle {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0 -16px;
+  padding: 0 10px 4px 16px;
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+}
+#middle::-webkit-scrollbar {
+  width: 6px;
+}
+#middle::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: var(--hover);
 }
 
 .text {
@@ -244,11 +269,67 @@ h2 {
   cursor: default;
 }
 
+/* Parts that can be folded: the settings for clients, and what is new in a version. */
 #update {
   margin-top: 16px;
   padding: 12px;
   border: 1px solid var(--strip);
   border-radius: 12px;
+}
+summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  text-wrap: pretty;
+  cursor: pointer;
+}
+summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 5px 3px 0 0;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  rotate: 45deg;
+}
+[open] > summary::after {
+  margin-top: 8px;
+  rotate: 225deg;
+}
+summary:hover::after {
+  border-color: var(--ink);
+}
+/* Without a frame around it, so that the settings are as wide as they always are. */
+#content summary {
+  margin-top: 16px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+#content summary:hover {
+  background: var(--strip);
+}
+#content summary + h2 {
+  margin-top: 12px;
+}
+/* Folded, an update takes a single line, and its button stays in reach. */
+#update:has(details:not([open])) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 7px 7px 12px;
+}
+#update:has(details:not([open])) details {
+  flex: 1;
+}
+#update:has(details:not([open])) .primary {
+  width: auto;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 7px;
 }
 #update p {
   text-wrap: pretty;
@@ -272,10 +353,11 @@ h2 {
 }
 
 footer {
+  flex: none;
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 16px;
+  margin-top: 12px;
   color: var(--muted);
   font-size: 11px;
   line-height: 16px;

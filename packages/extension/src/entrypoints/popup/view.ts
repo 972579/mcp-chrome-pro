@@ -137,6 +137,8 @@ export interface UpdateView {
   steps?: Snippet[];
   /** Original error message. */
   detail?: string;
+  /** Set when there is nothing to do about it, so that everything else stays as it is. */
+  isMinor?: boolean;
 }
 
 /**
@@ -190,6 +192,6 @@ export function updateViewOf(
       ? { ...offer, button: { label: texts.updateNow(info.latest), force: false } }
       : { ...offer, steps: byHand(info.command) };
   }
-  if (asked && failed) return { text: texts.checkFailed, detail: failed.reason };
+  if (asked && failed) return { text: texts.checkFailed, detail: failed.reason, isMinor: true };
   return undefined;
 }

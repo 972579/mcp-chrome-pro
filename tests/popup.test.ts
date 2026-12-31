@@ -118,7 +118,9 @@ describe('updateViewOf', () => {
   it('mentions a failed check only to someone who asked for it', () => {
     const failed = { step: 'check' as const, reason: 'offline' };
     expect(view({ failed })).toBeUndefined();
-    expect(view({ failed }, { asked: true })?.detail).toBe('offline');
+    // Nothing has to be done about it, so the rest of the popup stays as it is.
+    expect(view({ failed }, { asked: true })).toMatchObject({ detail: 'offline', isMinor: true });
+    expect(view({ info, failed }, { asked: true })?.isMinor).toBeUndefined();
   });
   it('says where to load the extension from when it stayed behind', () => {
     const behind = { bridge: '1.1.0' };

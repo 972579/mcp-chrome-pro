@@ -167,20 +167,45 @@ function stepList(steps: Snippet[]): HTMLElement {
 }
 
 /**
+ * Create a part of the popup that can be folded. Of all such parts only one is open at a time, which
+ * Chrome sees to because they have the same name. A popup cannot be higher than 600 px.
+ * @param title What is always shown.
+ * @param isOpen Whether the rest is shown at first.
+ * @param content The rest.
+ * @returns The part, not yet in the page.
+ */
+function foldable(title: string, isOpen: boolean, ...content: HTMLElement[]): HTMLDetailsElement {
+  const summary = create('summary', { textContent: title });
+  return create('details', { name: 'part', open: isOpen }, summary, ...content);
+}
+
+/**
+ * Find out whether the user sees what is in a foldable part.
+ * @param id Element that contains the part.
+ * @returns Undefined when there is no such part now.
+ */
+const isOpen = (id: string): boolean | undefined => byId(id).querySelector('details')?.open;
+
+/**
  * Replace the popup's content.
  * @param view What to show.
  * @param state State the view was made from, for the version numbers.
+ * @param folds Whether the settings for clients are folded, to leave the space to an update. They
+ *   stay open when the user has opened them.
  */
-function render(view: View, { status }: LinkState): void {
+function render(view: View, { status }: LinkState, folds: boolean): void {
   document.body.dataset.tone = view.tone;
   byId('status').textContent = view.title;
   const content: HTMLElement[] = [create('p', { className: 'text', textContent: view.text })];
+  const settings: HTMLElement[] = [];
   if (view.address) {
-    content.push(create('h2', { textContent: texts.address }), snippetBox(view.address));
+    settings.push(create('h2', { textContent: texts.address }), snippetBox(view.address));
   }
   if (view.clients) {
-    content.push(create('h2', { textContent: texts.addTo }), clientTabs(view.clients));
+    settings.push(create('h2', { textContent: texts.addTo }), clientTabs(view.clients));
   }
+  if (folds) content.push(foldable(texts.connectClient, isOpen('content') ?? false, ...settings));
+  else content.push(...settings);
   if (view.steps) content.push(stepList(view.steps));
   if (view.detail) content.push(create('p', { className: 'detail', textContent: view.detail }));
   if (view.canReconnect) content.push(reconnectButton());
@@ -216,20 +241,26 @@ function rememberedUpdate(): UpdateInfo | undefined {
  * @param info Version that the button installs.
  * @param checking Whether a check is under way. Nothing can be installed until it is done, so the
  *   button cannot be pressed.
+ * @param folds Whether everything but the first sentence and the button can be folded. It is at first
+ *   when the user looks at the settings for clients.
  */
 function renderUpdate(
   view: UpdateView | undefined,
   info: UpdateInfo | undefined,
   checking: boolean,
+  folds: boolean,
 ): void {
   const content: HTMLElement[] = [];
-  if (view) content.push(create('p', { textContent: view.text }));
+  const more: HTMLElement[] = [];
   if (view?.notes?.length) {
     const lines = view.notes.map((note) => create('li', { textContent: note }));
-    content.push(create('ul', { className: 'notes' }, ...lines));
+    more.push(create('ul', { className: 'notes' }, ...lines));
   }
-  if (view?.detail) content.push(create('p', { className: 'detail', textContent: view.detail }));
-  if (view?.steps) content.push(stepList(view.steps));
+  if (view?.detail) more.push(create('p', { className: 'detail', textContent: view.detail }));
+  if (view?.steps) more.push(stepList(view.steps));
+  if (view && folds && more.length) {
+    content.push(foldable(view.text, isOpen('update') ?? !isOpen('content'), ...more));
+  } else if (view) content.push(create('p', { textContent: view.text }), ...more);
   if (view?.button && info) {
     const { label, force } = view.button;
     const button = create('button', { type: 'button', className: 'primary', textContent: label });
@@ -284,16 +315,19 @@ function hasChanged(part: string, from: unknown): boolean {
  */
 async function refresh(): Promise<void> {
   const { update, ...link } = await ask('link-state');
-  if (hasChanged('link', link)) render(viewOf(link, texts), link);
-
   if (update.info && update.checkedAt)
     localStorage.setItem(UPDATE_KEY, JSON.stringify({ at: update.checkedAt, info: update.info }));
   const info = update.info ?? rememberedUpdate();
   // The number of running scripts belongs to a click; for an earlier one it is out of date.
   const running = pressed ? update.running : undefined;
   const state: PopupState = { ...link, update: { ...update, info, running } };
-  if (hasChanged('update', [state, asked])) {
-    renderUpdate(updateViewOf(state, own, asked, texts), info, update.phase === 'checking');
+  const view = viewOf(link, texts);
+  const updateView = updateViewOf(state, own, asked, texts);
+  // Nobody who looks at an update needs the settings, and together they are too high for a popup.
+  const folds = !!view.clients && !!updateView && !updateView.isMinor;
+  if (hasChanged('link', [link, folds])) render(view, link, folds);
+  if (hasChanged('update', [state, asked, folds])) {
+    renderUpdate(updateView, info, update.phase === 'checking', folds);
     renderCheck(state);
   }
   if (!link.connected || checkedToday) return;

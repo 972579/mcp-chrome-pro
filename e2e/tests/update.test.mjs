@@ -82,6 +82,39 @@ test('the popup says in a few lines what is new, as text and not as markup', asy
   await popup.close();
 });
 
+test('the popup is never higher than Chrome allows, however long the notes are', async () => {
+  const wide = Array(4).fill('宽'.repeat(100));
+  npm.publish({ latest: '9.0.0', notes: { version: '9.0.0', en: wide, zh: wide } });
+  const popup = await openPopup(b.chrome);
+  const sees = (selector) => `document.querySelector('${selector}')?.checkVisibility() === true`;
+  /** Chrome makes popups at most 600 px high, and lets those that need more scroll as a whole. */
+  const assertFits = async (what) => {
+    const [height, missing] = await popup.evaluate(
+      '[document.body.getBoundingClientRect().height, Math.max(...[...document.body.children].map((part) => part.scrollHeight - part.clientHeight))]',
+    );
+    assert.ok(height <= 600 && missing === 0, `${what}: ${height} px and ${missing} px more`);
+  };
+  await popup.press('Check for updates');
+  await popup.shows('宽宽');
+  await assertFits('the notes');
+  assert.equal(await popup.evaluate(sees('.window')), false, 'the settings are folded');
+
+  await popup.evaluate("document.querySelector('#content summary').click()");
+  await popup.until(`${sees('.window')} && !(${sees('.notes')}) && ${sees('#update .primary')}`);
+  for (const index of [0, 1, 2]) {
+    await popup.evaluate(`document.querySelectorAll('[role=tab]')[${index}].click()`);
+    await assertFits(`the settings of client ${index + 1}`);
+  }
+  // What the user has opened stays open when the popup is made anew.
+  await popup.press('Check for updates');
+  await popup.until("!document.getElementById('check-update').disabled");
+  assert.equal(await popup.evaluate(`${sees('.window')} && !(${sees('.notes')})`), true);
+
+  await popup.evaluate("document.querySelector('#update summary').click()");
+  await popup.until(`${sees('.notes')} && !(${sees('.window')})`);
+  await popup.close();
+});
+
 test('one click updates the bridge and the extension', async () => {
   npm.publish({ latest: '9.0.0' });
   const pid = hostPid();

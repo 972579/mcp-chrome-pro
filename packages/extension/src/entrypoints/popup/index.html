@@ -23,9 +23,12 @@
         <p id="status" role="status"></p>
       </div>
     </header>
-    <main id="content"></main>
-    <!-- Filled by renderUpdate in main.ts while there is something to say about updates. -->
-    <section id="update" hidden></section>
+    <!-- The only part that can scroll, when a text is longer than the popup can get. -->
+    <div id="middle">
+      <main id="content"></main>
+      <!-- Filled by renderUpdate in main.ts while there is something to say about updates. -->
+      <section id="update" hidden></section>
+    </div>
     <footer>
       <span id="versions"></span>
       <button type="button" id="check-update" hidden></button>

@@ -20,6 +20,8 @@ export interface Texts {
   noAnswerText: string;
   address: string;
   addTo: string;
+  /** Title of the two parts above while they are folded, because there is a new version. */
+  connectClient: string;
   otherClient: string;
   installStep: string;
   registerStep: string;
@@ -68,6 +70,7 @@ const en: Texts = {
   noAnswerText: 'The local bridge is installed, but the connection ended.',
   address: 'MCP address',
   addTo: 'Add to your AI client',
+  connectClient: 'Connect an AI client',
   otherClient: 'Other',
   installStep: 'Install it',
   registerStep: 'Connect it to Chrome',
@@ -119,6 +122,7 @@ const zh: Texts = {
   noAnswerText: '本地程序已安装，但连接中断了。',
   address: 'MCP 地址',
   addTo: '添加到 AI 客户端',
+  connectClient: '连接 AI 客户端',
   otherClient: '其他',
   installStep: '安装本地程序',
   registerStep: '连接到 Chrome',

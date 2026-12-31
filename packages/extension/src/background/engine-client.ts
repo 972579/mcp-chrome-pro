@@ -37,6 +37,11 @@ const LOOKUP_MS = 500;
 const SINGLE_LOOKUP_MS = 1500;
 /** Extra time for the other iframes to answer once the first one did. */
 const SIBLING_MS = 100;
+/**
+ * Whoever has not answered for this long is asked again, but gets only `SIBLING_MS` for it. Pages
+ * built from parts keep such iframes for good, and every look at them would take the full time.
+ */
+const GIVEN_UP_MS = 3000;
 /** How long an iframe waits for its token before it is sent again; it usually takes some ms. */
 const TOKEN_WAIT_MS = 200;
 /** Pause before an iframe is asked again whose document is being replaced. */
@@ -75,10 +80,16 @@ const MAX_REF = 9999;
 /** How each frame seen in a snapshot was reached, by tab and Chrome's frame id, to click its refs. */
 const refPaths = new Map<string, FrameTarget['path']>();
 
+/**
+ * When documents in iframes were first asked without an answer, by tab and Chrome's id of the
+ * document. Only those that still have not answered are in it.
+ */
+const silentSince = new Map<string, number>();
+
 // Browsers stay open for weeks, and every iframe that was read has an entry. Numbers are not given
 // again, so a ref from a closed tab never leads into another one.
 chrome.tabs.onRemoved.addListener((tabId) => {
-  for (const known of [frameNumbers, framesByNumber, lastRefs, refPaths])
+  for (const known of [frameNumbers, framesByNumber, lastRefs, refPaths, silentSince])
     for (const key of known.keys()) if (key.startsWith(`${tabId}:`)) known.delete(key);
 });
 
@@ -247,6 +258,16 @@ export function parseRef(selector: string): string | undefined {
 }
 
 /**
+ * Forget the silent documents of a tab that are no longer there.
+ * @param tabId Tab id.
+ * @param present Keys in `silentSince` of the documents that the tab has now.
+ */
+function forgetSilent(tabId: number, present: Set<string>): void {
+  for (const key of silentSince.keys())
+    if (key.startsWith(`${tabId}:`) && !present.has(key)) silentSince.delete(key);
+}
+
+/**
  * Find out which child frames some iframe elements show. Chrome does not tell, so each element has a
  * token that it passes to its document, and every child frame is asked for the token it got. This is
  * also done when there is only one of each: the element may still be loading while the frame belongs
@@ -254,7 +275,8 @@ export function parseRef(selector: string): string | undefined {
  * @param tabId Tab id.
  * @param parentId Frame that contains the iframe elements.
  * @param elements Selectors of the elements by token, as returned by the operation `frame`.
- * @param limitMs Longest time to wait for child frames that do not answer.
+ * @param limitMs Longest time to wait for child frames that do not answer. Those that have not done
+ *   so for long, see `GIVEN_UP_MS`, are waited for only briefly.
  * @returns Frame ids by selector. Elements are missing when their document has not loaded, does not
  *   answer, or cannot be scripted.
  */
@@ -267,6 +289,11 @@ async function matchFrames(
   const found = new Map<string, number>();
   const frames = (await chrome.webNavigation.getAllFrames({ tabId })) ?? [];
   const children = frames.filter((f) => f.parentFrameId === parentId).map((f) => f.frameId);
+  /** Keys in `silentSince` by frame. Another document in the same frame has another one. */
+  const documents = new Map(
+    frames.map((f) => [f.frameId, `${tabId}:${f.documentId ?? f.frameId}`] as const),
+  );
+  forgetSilent(tabId, new Set(documents.values()));
   if (!children.length || !elements.size) return found;
 
   const deadline = Date.now() + limitMs;
@@ -276,9 +303,20 @@ async function matchFrames(
   /** Ask a child frame for its token, waiting for one if need be. Returns whether to ask again. */
   const identify = async (child: number, waitMs?: number): Promise<boolean> => {
     const left = Math.max(deadline - Date.now(), 1);
-    const reply = await callEngine(tabId, child, 'frameToken', { expected, waitMs }, left).catch(
-      () => undefined,
-    );
+    const key = documents.get(child)!;
+    const asked = Date.now();
+    const isGivenUp = asked - (silentSince.get(key) ?? asked) >= GIVEN_UP_MS;
+    const asking = ask(tabId, child, 'frameToken', { expected, waitMs });
+    // Also when nobody waits for the answer any more: the document is worth the full time again.
+    const heard = () => silentSince.delete(key);
+    asking.then(heard, heard);
+    const silence: EngineReply = { s: 'wait', why: NO_ANSWER };
+    const limit = isGivenUp ? Math.min(left, SIBLING_MS) : left;
+    const reply = await within(asking, limit, silence).catch(() => undefined);
+    if (reply === silence) {
+      if (!silentSince.has(key)) silentSince.set(key, asked);
+      if (isGivenUp) return false;
+    }
     if (!reply || (reply.s === 'wait' && reply.why === ERROR_PAGE)) return false;
     // The document is just being replaced.
     if (reply.s === 'wait' && waitMs) await sleep(REPLACED_MS);

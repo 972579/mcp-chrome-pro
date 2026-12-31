@@ -19,6 +19,12 @@ const b = useBrowser(12439, {
     response.end(
       `<title>Stuck</title><iframe id=bad src="http://localhost:${url.searchParams.get('port')}/half"></iframe><iframe name=good src="http://localhost:${url.searchParams.get('port')}/inner"></iframe>`,
     ),
+  // Has its content only after everyone has stopped waiting for it.
+  '/filled-late': (_url, _request, response) => {
+    response.flushHeaders();
+    setTimeout(() => response.end('<title>Late</title><button>In the late one</button>'), 5000);
+  },
+  '/revives': `<title>Revives</title>${good}<iframe name=late src="/filled-late"></iframe>`,
   '/all-stuck': `<title>All stuck</title>${'<iframe src="/half"></iframe>'.repeat(5)}`,
   '/pending': `<title>Pending</title>${good}<iframe id=pending src="/never"></iframe>`,
   '/blank': `<title>Blank</title>${good}<iframe id=blank></iframe><iframe id=doc srcdoc="<p>Text"></iframe><iframe id=box sandbox src="/inner"></iframe>`,
@@ -77,6 +83,34 @@ test('page.frames() leaves out an iframe that does not answer, and says so', asy
   assert.match(text, /left out 1 iframe that has not loaded or does not answer: \/half$/m);
   assert.ok(!text.includes('s3cret'));
   assert.ok(ms < 8000, `${ms} ms`);
+});
+
+test('an iframe that never answers is not waited for every time', async () => {
+  const tab = await b.open('/stuck');
+  const code = `const times = []; for (let i = 0; i < 4; i++) { const from = Date.now(); await page.frames(); times.push(Date.now() - from); }
+    return [times, (await page.frames()).map((f) => f.name())]`;
+  const { text } = await b.mcp.call('run', { tab, code });
+  const [times, names] = JSON.parse(text.slice(text.indexOf('=> ') + 3));
+  assert.ok(times.at(-1) < 500, `${times} ms`);
+  assert.deepEqual(names, ['', 'good']);
+  assert.match(text, /left out 1 iframe/);
+  const [snapshot, ms] = await timed(() => b.mcp.call('snapshot', { tab, full: true }));
+  assert.match(snapshot.text, /In the good one/);
+  assert.ok(ms < 700, `snapshot: ${ms} ms`);
+});
+
+test('an iframe that answers late after all is there again', async () => {
+  const tab = await open(b.mcp, '/revives');
+  const code = `const names = async () => (await page.frames()).map((f) => f.name()).join();
+    const first = await names(); const from = Date.now(); let last = first;
+    while (last === first && Date.now() - from < 12000) { last = await names(); await page.waitForTimeout(50); }
+    return [first, last, await page.frameLocator('[name=late]').getByRole('button').innerText()]`;
+  const value = await b.mcp.run(code, { tab });
+  assert.deepEqual(value, [',good', ',good,late', 'In the late one']);
+  assert.match(
+    (await b.mcp.call('snapshot', { tab, full: true })).text,
+    /button "In the late one"/,
+  );
 });
 
 test('an iframe that does not answer hardly slows down work in the others', async () => {

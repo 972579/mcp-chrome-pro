@@ -32,6 +32,17 @@ const b = useBrowser(12415, {
   '/api/save-slow': redirect(303, '/api/slow'),
   '/api/slow': (_url, _request, response) => setTimeout(() => response.end('late'), 1500),
   '/api/save-cut': redirect(303, '/api/cut'),
+  // A page whose API is on another site, so the browser asks for permission before it sends anything.
+  '/elsewhere': (url, _request, response) =>
+    response.end(
+      `<title>Elsewhere</title><button id=go onclick="fetch('http://localhost:${url.searchParams.get('port')}/api/submit',{method:'POST',headers:{'x-key':'1'},body:'{}'})">Submit</button>`,
+    ),
+  '/api/submit': (_url, request, response) => {
+    response.setHeader('access-control-allow-origin', '*');
+    response.setHeader('access-control-allow-headers', '*');
+    if (request.method === 'OPTIONS') return response.writeHead(204).end();
+    setTimeout(() => response.end('{"saved":true}'), 200);
+  },
   '/api/log': (_u, _q, res) => res.end('ok'),
   '/api/cut': (_u, req) => req.socket.destroy(),
   '/api/search': (url, request, response) => {
@@ -270,6 +281,24 @@ test('a failing action is reported once, and later scripts are not affected', as
     ),
     200,
   );
+});
+
+test('the permission that a browser asks another site for is not the response', async () => {
+  const path = `/elsewhere?port=${b.site.port}`;
+  const describe = 'return [r.request().method(), r.status(), await r.text()]';
+  const answer = ['POST', 200, '{"saved":true}'];
+  for (const match of ["'/api/submit'", '/submit$/', "'**/api/submit'"]) {
+    const code = `const r = await page.waitForResponse(${match}, () => page.click('#go')); ${describe}`;
+    assert.deepEqual(await go(code, path), answer, match);
+  }
+  // Listeners see only what the page itself has sent, as in Playwright.
+  const listen = `const seen = []; for (const name of ['request', 'response', 'requestfinished'])
+      page.on(name, (e) => seen.push(name + ' ' + (e.request?.() ?? e).method()));
+    await page.waitForResponse('/api/submit', () => page.click('#go')); await page.waitForTimeout(100); return seen.sort()`;
+  const events = ['request POST', 'requestfinished POST', 'response POST'];
+  assert.deepEqual(await go(listen, path), events);
+  const wait = `const r = await page.waitForRequest('/api/submit', () => page.click('#go')); return [r.method(), r.postData()]`;
+  assert.deepEqual(await go(wait, path), ['POST', '{}']);
 });
 
 test('fixed waits are pointed out, short ones are not', async () => {

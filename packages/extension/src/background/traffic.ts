@@ -42,6 +42,15 @@ interface Traffic {
   enabled: Promise<unknown>;
 }
 
+/**
+ * Whether a request is the browser's own question to another site if the page may send what it wants
+ * to send. It has the address of the page's request and is answered first, without any data, so a
+ * script would take it for the result.
+ * @param params Parameters of the event `Network.requestWillBeSent`.
+ */
+export const isPreflight = (params: { initiator?: { type: string } }): boolean =>
+  params.initiator?.type === 'preflight';
+
 const traffic = new Map<number, Traffic>();
 
 /**
@@ -355,6 +364,7 @@ export async function expectResponses(tabId: number, pattern?: UrlPattern): Prom
   };
   const stopListening = listen(tabId, (method, params, sessionId) => {
     if (method === 'Network.requestWillBeSent') {
+      if (isPreflight(params)) return;
       const { url, method: verb } = params.request;
       const before = open.get(params.requestId);
       if (!before && Date.now() > expectation.sentBy) return;

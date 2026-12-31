@@ -8,7 +8,7 @@ import type { Run } from './page-api';
 import { isPrivateUrl } from './private-pages';
 import { redactHeaders } from './redact';
 import { pageInfo, requireTab } from './tabs';
-import { requestData, responseBody, watchTraffic, type RequestData } from './traffic';
+import { isPreflight, requestData, responseBody, watchTraffic, type RequestData } from './traffic';
 import { NETWORK_EVENTS, PAGE_EVENTS } from '../page-events';
 
 /** Time a new page gets to load before the script hears about it. */
@@ -16,7 +16,7 @@ const POPUP_LOAD_MS = 20_000;
 
 /**
  * Report network events. A response is reported when its headers arrive; its body is read when the
- * script asks for it.
+ * script asks for it. What the browser sends by itself, see `isPreflight`, is not reported.
  * @param run Current run.
  * @param tabId Target tab.
  * @param listener Listener id.
@@ -34,7 +34,7 @@ async function subscribeToNetwork(
   const stopListening = listen(tabId, (method, params, sessionId) => {
     if (method === 'Network.requestWillBeSent') {
       // The user may open a local file in the tab meanwhile.
-      if (isPrivateUrl(params.request.url)) return;
+      if (isPrivateUrl(params.request.url) || isPreflight(params)) return;
       const request = requestData(params.request, params.type);
       open.set(params.requestId, { request, finish: () => undefined });
       if (name === 'request') run.events.emit(listener, { request });

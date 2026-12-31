@@ -117,6 +117,7 @@ export function diffSnapshots(before: string, after: string): string | undefined
  *   asked for. How long `text` is depends on where a line ends and on what is explained in it, so it
  *   does not tell whether more is wanted than before. Without `whole` it is the result of a search,
  *   which is neither compared nor remembered.
+ * @param full Whether the client wants the snapshot itself in any case. It is remembered all the same.
  * @returns The difference with an explanation, or the snapshot itself.
  */
 export function shortenRepeated(
@@ -124,6 +125,7 @@ export function shortenRepeated(
   tab: { id: number; url: string },
   options: string,
   { text, whole, limit }: { text: string; whole?: string; limit: number },
+  full = false,
 ): string {
   if (whole === undefined) return text;
   const key = `${session} ${tab.id}`;
@@ -133,12 +135,18 @@ export function shortenRepeated(
   shown.set(key, entry);
   if (!last || last.url !== tab.url || last.options !== options) return text;
   if (Date.now() - last.at > FORGET_MS) return text;
+  if (full) {
+    // Without a change, what was shown before still counts. A change may be in what is cut off now.
+    if (last.text === whole) entry.seen = Math.max(seen, last.seen);
+    return text;
+  }
   // Whoever asks for more than before wants to see what was cut off.
   if (seen > last.seen) return text;
-  entry.seen = last.seen;
   const difference = diffSnapshots(last.text, whole);
   // Of a long page more may have changed than is shown of it.
   if (difference === undefined || difference.length > text.length * WORTH_IT) return text;
+  // Only together with the difference is what was shown before still worth something.
+  entry.seen = last.seen;
   const seconds = Math.round((Date.now() - last.at) / 1000);
   const rest = 'full: true shows everything';
   const cut =

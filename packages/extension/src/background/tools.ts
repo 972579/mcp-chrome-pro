@@ -81,8 +81,8 @@ const tools: Record<string, (caller: Caller, args: Args) => Promise<ToolResult>>
     const snapshot = await takeSnapshot(ctx, args);
     const place = { id: tab.id, url: tab.url ?? '' };
     // The full text is remembered, too, so the next snapshot can be compared with it.
-    const shorter = shortenRepeated(session, place, args.selector ?? '', snapshot);
-    return textResult(`${heading(tab, note)}\n${args.full ? snapshot.text : shorter}`);
+    const text = shortenRepeated(session, place, args.selector ?? '', snapshot, !!args.full);
+    return textResult(`${heading(tab, note)}\n${text}`);
   },
 
   async screenshot({ session, signal, timings }, args) {

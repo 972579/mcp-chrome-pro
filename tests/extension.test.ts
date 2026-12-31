@@ -353,6 +353,42 @@ it('compares pages as a whole that are too long to be shown', () => {
   expect(shortenRepeated('long', { id: 7, url }, '', more)).toBe(more.text);
 });
 
+describe('the size limit of repeated snapshots', () => {
+  const buttons = (count: number, name: string) =>
+    Array.from({ length: count }, (_, i) => `- button "${name} ${i}"`).join('\n');
+  /** Take a snapshot that is cut to a limit, in a session of its own for each test. */
+  const taker =
+    (session: string) =>
+    (whole: string, limit: number, full = false) => {
+      const snapshot = { text: whole.slice(0, limit), whole, limit };
+      return shortenRepeated(session, { id: 8, url: '/app' }, '', snapshot, full);
+    };
+
+  it('starts anew with other content at the same address', () => {
+    const take = taker('replaced');
+    take(buttons(100, 'Open'), 1000);
+    const next = buttons(100, 'Delete');
+    expect(take(next, 200)).toBe(next.slice(0, 200));
+    expect(take(next, 900)).toBe(next.slice(0, 900));
+    expect(take(next, 900)).toMatch(/^Nothing changed/);
+  });
+  it('is the one of a full snapshot when that did not show what had changed', () => {
+    const take = taker('full');
+    const page = buttons(100, 'Open');
+    take(page, 1000);
+    const changed = page.replace('Open 30', 'Close 30');
+    expect(take(changed, 200, true)).toBe(changed.slice(0, 200));
+    expect(take(changed, 900)).toContain('Close 30');
+  });
+  it('stays when a full snapshot shows less of the same page', () => {
+    const take = taker('same');
+    const page = buttons(100, 'Open');
+    take(page, 1000);
+    expect(take(page, 200, true)).toBe(page.slice(0, 200));
+    expect(take(page, 900)).toMatch(/^Nothing changed/);
+  });
+});
+
 describe('snapshot text', () => {
   const text = '- main:\n  - list:\n    - item "One"\n    - item "Two"\n  - button "Save"';
   it('keeps the ancestors of matches', () =>

@@ -246,6 +246,17 @@ test('what a search finds in dialogs keeps its parents when it has to be cut', a
   assert.equal(text.match(placed)?.length, found, text);
 });
 
+test('more is shown on demand after the content was replaced at the same address', async () => {
+  const tab = await b.open('/big?replaced');
+  await b.mcp.call('snapshot', { tab, maxChars: 1000 });
+  const replace = `await page.evaluate(() => { document.body.innerHTML = Array.from({length: 40}, (_, i) => '<button>Delete ' + i + '</button>').join(''); })`;
+  await b.mcp.run(replace, { tab });
+  const { text } = await b.mcp.call('snapshot', { tab, maxChars: 200 });
+  assert.match(text, /Delete 0"/);
+  assert.doesNotMatch(text, /Delete 15"/);
+  assert.match((await b.mcp.call('snapshot', { tab, maxChars: 900 })).text, /Delete 15"/);
+});
+
 test('refs stay valid after a search and after a look at a part of the page', async () => {
   const tab = await b.open('/rows?refs');
   const { text } = await b.mcp.call('snapshot', { tab, full: true });

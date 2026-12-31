@@ -564,6 +564,21 @@ export async function framesOfRefs(
 }
 
 /**
+ * Help with a selector that matched nothing in an iframe. Pages built from parts may run the code of
+ * a part in a hidden iframe and draw what it makes in the page. Scripts in that iframe see it, because
+ * its `document` leads to the page, but locators do not.
+ * @param tabId Tab id.
+ * @param selector The part of the selector for the document in the iframe.
+ * @returns Text to append to the error; empty when it does not match in the page either.
+ */
+async function explainOutside(tabId: number, selector: string): Promise<string> {
+  const reply = await callEngine(tabId, 0, 'read', { selector, kind: 'count' }, LOOKUP_MS);
+  if (reply.s !== 'ok' || !reply.v) return '';
+  const found = reply.v === 1 ? '1 element matches' : `${reply.v} elements match`;
+  return `\nIt is not in this iframe, but ${found} in the page itself. Pages built from parts draw there what the code in an iframe makes: use page.locator(…) instead of the frame`;
+}
+
+/**
  * Help with a selector that matched nothing: look for it in iframes, then for similar elements.
  * @param tabId Tab id.
  * @param selector Selector as the script wrote it.
@@ -572,7 +587,7 @@ export async function framesOfRefs(
 async function explainMissing(tabId: number, selector: string): Promise<string> {
   try {
     const { chunks } = splitSelectorByFrame(selector);
-    if (chunks.length > 1) return '';
+    if (chunks.length > 1) return await explainOutside(tabId, stringifySelector(chunks.at(-1)!));
     const frames = (await chrome.webNavigation.getAllFrames({ tabId })) ?? [];
     // All at once, because each one that does not answer takes the full time.
     const matches = await Promise.all(

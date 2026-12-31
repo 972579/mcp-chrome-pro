@@ -41,6 +41,8 @@ const b = useBrowser(12413, {
     res.end(
       `<title>Number</title><button onclick="this.textContent='Clicked ${url.search.slice(1)}'">Button ${url.search.slice(1)}</button>`,
     ),
+  // Built from parts: the code of a part runs in a hidden iframe, and what it draws is in the page.
+  '/parts': `<title>Parts</title><div id=app></div><iframe name=part src="/leaves" style="display:none"></iframe><script>app.attachShadow({mode:'open'}).innerHTML='<label>Cover <input type=file></label><button onclick="document.title=\\'uploaded\\'">Upload</button>'</script>`,
   '/nested': (url, _q, res) =>
     res.end(
       `<title>Nested</title><iframe id=o src="http://localhost:${url.searchParams.get('port')}/siblings" width=700 height=400></iframe>`,
@@ -197,4 +199,21 @@ test('a script in an iframe ends when the iframe goes away', async () => {
       assert.ok(Date.now() - started < 4000, `${id} is ${how}`);
       assert.equal(await b.mcp.run('return 1', { tab }), 1);
     }
+});
+
+test('an element that is in the page and not in the iframe is pointed out', async () => {
+  const tab = await b.open('/parts');
+  const inPart = `const part = (await page.frames()).find((f) => f.name() === 'part');`;
+  for (const [step, found] of [
+    ["part.getByRole('button', {name: 'Upload'}).click({timeout: 300})", '1 element'],
+    ["part.locator('input[type=file]').setInputFiles([], {timeout: 300})", '1 element'],
+    ["page.frameLocator('iframe').getByText('Upload').click({timeout: 300})", '1 element'],
+  ]) {
+    const { text, isError } = await b.mcp.call('run', { tab, code: `${inPart} await ${step}` });
+    assert.ok(isError, text);
+    assert.match(text, /no element matches/);
+    assert.match(text, new RegExp(`not in this iframe, but ${found} .* in the page itself`), step);
+  }
+  const nowhere = `${inPart} await part.locator('#nowhere').click({timeout: 300})`;
+  assert.doesNotMatch((await b.mcp.call('run', { tab, code: nowhere })).text, /in the page itself/);
 });

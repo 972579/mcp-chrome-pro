@@ -81,7 +81,7 @@ For "make it like that one": page.css.compare(a, b). For hover styles: page.hove
   frameLocator:
     'page.frameLocator("iframe#pay").getByRole("button") works inside iframes, also cross-origin ones, and so does locator.evaluate(fn).',
   frames:
-    'const frames = await page.frames() lists the page and its iframes; const f = await page.frame({url: "pay.example"}) or page.frame("name") finds one. Both are promises. Iframes that have not loaded or do not answer are left out; the result of the run says which. A frame has url(), name(), evaluate(fn, arg), locator(…) and getBy…().',
+    'const frames = await page.frames() lists the page and its iframes; const f = await page.frame({url: "pay.example"}) or page.frame("name") finds one. Both are promises. Iframes that have not loaded or do not answer are left out; the result of the run says which. A frame has url(), name(), evaluate(fn, arg), locator(…) and getBy…(). If evaluate sees elements that locators of the frame do not find, the page itself holds them, as in some pages built from parts: use page.locator(…).',
   waitForLoadState:
     'page.waitForLoadState("domcontentloaded" | "load" | "networkidle"), also as goto(url, {waitUntil}). networkidle waits until there was no request for 0.5s, which some pages never reach; waiting for an element is more reliable.',
 };

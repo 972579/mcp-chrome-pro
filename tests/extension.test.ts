@@ -318,7 +318,7 @@ describe('snapshot differences', () => {
   it('refer to the last snapshot of the same page, session and options', () => {
     vi.useFakeTimers();
     const take = (session: string, url: string, whole: string, options = '', text = whole) =>
-      shortenRepeated(session, { id: 1, url }, options, { text, whole });
+      shortenRepeated(session, { id: 1, url }, options, { text, whole, limit: 20_000 });
     expect(take('a', '/x', lines())).toBe(lines());
     expect(take('b', '/x', lines())).toBe(lines());
     expect(take('a', '/x', lines())).toContain('Nothing changed');
@@ -326,7 +326,8 @@ describe('snapshot differences', () => {
     expect(take('a', '/y', lines())).toBe(lines());
     expect(take('a', '/y', lines(), 'form')).toBe(lines());
     // A search in between changes nothing.
-    expect(shortenRepeated('a', { id: 1, url: '/y' }, 'form', { text: 'found' })).toBe('found');
+    const search = { text: 'found', limit: 20_000 };
+    expect(shortenRepeated('a', { id: 1, url: '/y' }, 'form', search)).toBe('found');
     expect(take('a', '/y', lines(), 'form')).toContain('Nothing changed');
     vi.advanceTimersByTime(FORGET_MS + 1);
     expect(take('a', '/y', lines(), 'form')).toBe(lines());
@@ -336,16 +337,19 @@ describe('snapshot differences', () => {
 it('compares pages as a whole that are too long to be shown', () => {
   const page = (last: string) =>
     [...Array.from({ length: 900 }, (_, i) => `- row "r${i}"`), `- text: ${last}`].join('\n');
-  const take = (whole: string) =>
-    shortenRepeated('long', { id: 7, url: '/z' }, '', { text: whole.slice(0, 2000), whole });
-  expect(take(page('one'))).toHaveLength(2000);
+  /** Take a snapshot of which 2000 characters are asked for, and perhaps not quite as many shown. */
+  const take = (whole: string, shown = 2000) => {
+    const snapshot = { text: whole.slice(0, shown), whole, limit: 2000 };
+    return shortenRepeated('long', { id: 7, url: '/z' }, '', snapshot);
+  };
+  expect(take(page('one'), 1990)).toHaveLength(1990);
   const second = take(page('two'));
   expect(second).toMatch(/longer than what is shown; use search for the rest\.\n/);
   expect(second).toMatch(/- - text: one\n\+ - text: two$/);
   expect(take(page('two'))).toMatch(/^Nothing changed .*longer than what is shown/);
   // Asking for more shows more.
   const [url, whole] = ['/z', page('two')];
-  const more = { text: whole.slice(0, 5000), whole };
+  const more = { text: whole.slice(0, 5000), whole, limit: 5000 };
   expect(shortenRepeated('long', { id: 7, url }, '', more)).toBe(more.text);
 });
 
@@ -392,6 +396,52 @@ describe('snapshot text', () => {
   });
   it('cuts at a line and says so', () =>
     expect(limitSnapshot(text, 20)).toMatch(/^- main:\n  - list:\n… \d+ more characters/));
+});
+
+describe('dialogs in a snapshot that has to be cut', () => {
+  const rows = (count: number, name = 'row') =>
+    Array.from({ length: count }, (_, i) => `  - paragraph: ${name} ${i}`);
+  const page = ['- main:', ...rows(200)];
+  const confirm = ['- dialog "Confirm" [ref=e8]:', '  - button "Pay now" [ref=e9]'];
+  const cut = (lines: string[], maxChars = 1000) => limitSnapshot(lines.join('\n'), maxChars);
+
+  it('come before the rest, without what is around them', () => {
+    const nested = confirm.map((line) => `    ${line}`);
+    const text = cut([...page, '- generic [ref=e7]:', '  - iframe [ref=e6]:', ...nested]);
+    const [intro, ...lines] = text.split('\n');
+    expect(intro).toMatch(/^Dialogs come first/);
+    expect(lines.slice(0, 5)).toEqual([...confirm, 'Rest of the page:', ...page.slice(0, 2)]);
+    expect(text).toMatch(/\n… \d+ more characters\. Narrow it/);
+    expect(text.length).toBeLessThan(1200);
+  });
+  it.each(['- \'dialog "Really: delete?" [ref=e8]\':', '- alertdialog [ref=e8]:'])(
+    'are found as %s',
+    (line) => expect(cut([...page, line, confirm[1]])).toContain(`${line}\n${confirm[1]}\nRest`),
+  );
+  it('are shown once and whole when the cut would go through them', () => {
+    const long = ['- dialog "Form" [ref=e8]:', ...rows(20, 'field'), '  - button "Save"'];
+    const text = cut([...page.slice(0, 30), ...long, ...page]);
+    expect(text).toContain(`${long.join('\n')}\nRest of the page:`);
+    expect(text.match(/dialog "Form"/g)).toHaveLength(1);
+  });
+  it('leave a part for the page, and the last one is the most important', () => {
+    const long = ['- dialog "Long" [ref=e5]:', ...rows(200, 'term')];
+    const text = cut([...page, ...long, ...confirm]);
+    expect(text).toMatch(/first.*\n- dialog "Confirm".*\n.*Pay now.*\n- dialog "Long"/);
+    expect(text).toContain('Rest of the page:\n- main:\n  - paragraph: row 0\n');
+    expect(text.length).toBeLessThan(1300);
+  });
+  it('stay where they are when they are shown anyway, and when there is nothing else', () => {
+    const text = cut([...confirm, ...page]);
+    expect(text.startsWith(`${confirm.join('\n')}\n- main:`)).toBe(true);
+    expect(text).not.toContain('come first');
+    expect(cut([confirm[0], ...rows(200)])).not.toContain('come first');
+    expect(cut([...page, ...confirm], 1e6)).toBe([...page, ...confirm].join('\n'));
+  });
+  it('are not mistaken for texts about dialogs', () =>
+    expect(cut([...page, '- text: dialog', '- button "dialog"'])).not.toContain('come first'));
+  it('do not break a very small limit', () =>
+    expect(cut([...page, ...confirm], 10)).toMatch(/more characters/));
 });
 
 describe('network helpers', () => {

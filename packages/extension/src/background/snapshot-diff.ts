@@ -6,7 +6,7 @@ interface Shown {
   /** Options the snapshot was taken with; others make it incomparable. */
   options: string;
   text: string;
-  /** How many characters of it were shown before it was cut; Infinity for all. */
+  /** Size limit that it was cut to; Infinity when all of it was shown. */
   seen: number;
   at: number;
 }
@@ -113,20 +113,22 @@ export function diffSnapshots(before: string, after: string): string | undefined
  * @param session MCP session id.
  * @param tab Tab id and address.
  * @param options Options of the snapshot, as text.
- * @param snapshot `text` as it would be shown, and `whole`, all of it. Without `whole` it is the
- *   result of a search, which is neither compared nor remembered.
+ * @param snapshot `text` as it would be shown, `whole`, all of it, and `limit`, the size that was
+ *   asked for. How long `text` is depends on where a line ends and on what is explained in it, so it
+ *   does not tell whether more is wanted than before. Without `whole` it is the result of a search,
+ *   which is neither compared nor remembered.
  * @returns The difference with an explanation, or the snapshot itself.
  */
 export function shortenRepeated(
   session: string,
   tab: { id: number; url: string },
   options: string,
-  { text, whole }: { text: string; whole?: string },
+  { text, whole, limit }: { text: string; whole?: string; limit: number },
 ): string {
   if (whole === undefined) return text;
   const key = `${session} ${tab.id}`;
   const last = shown.get(key);
-  const seen = text === whole ? Infinity : text.length;
+  const seen = text === whole ? Infinity : limit;
   const entry = { url: tab.url, options, text: whole, seen, at: Date.now() };
   shown.set(key, entry);
   if (!last || last.url !== tab.url || last.options !== options) return text;

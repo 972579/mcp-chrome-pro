@@ -35,6 +35,12 @@ const b = useBrowser(12434, {
   // The second page of a list whose rows are all in the document, with a selected row further down.
   '/rows': `<title>Rows</title><table>${Array.from({ length: 900 }, (_, i) => `<tr ${i < 300 ? 'hidden' : ''} ${i === 700 ? 'aria-selected=true' : ''}><td>Row ${i}</td><td><button>Edit ${i}</button></td></tr>`).join('')}</table>
     <div>${Array.from({ length: 60 }, (_, i) => `<div>Item ${i} <button ${i === 55 ? 'aria-labelledby=far' : ''}>b</button></div>`).join('')}</div><b id=far>From elsewhere</b>`,
+  // A page too long for a snapshot. Its dialog is at the end of the document, as with most component
+  // libraries, behind the containers of many other things that could open.
+  '/covered': `<title>Behind</title><main>${Array.from({ length: 30 }, (_, s) => `<section aria-label="Part ${s}"><h2>Part ${s}</h2>${Array.from({ length: 30 }, (_, i) => `<p>Paragraph ${s}-${i} with some words of text</p>`).join('')}</section>`).join('')}</main>
+    ${'<div><span>Layer</span></div>'.repeat(50)}
+    <div id=layer style="display:none"><div style="position:fixed;inset:0;background:#0008"></div>
+      <div role=dialog aria-modal=true aria-label="Confirm order" style="position:fixed;top:50px;left:50px;background:#fff"><p>Pay 42?</p><button onclick="document.title='paid'">Pay now</button></div></div>`,
   '/tall':
     '<title>Tall</title><body style="margin:0"><div style="height:7000px;background:linear-gradient(red,blue)">x</div>',
   '/taller': '<title>Taller</title><body style="margin:0"><div style="height:15000px">x</div>',
@@ -183,6 +189,28 @@ test('a repeated snapshot shows only what changed', async () => {
   assert.match(full, /Item 5"/);
   assert.match((await b.mcp.call('snapshot', { tab, search: 'Item 7' })).text, /Item 7/);
   assert.match(await b.mcp.run('return await page.snapshot()', { tab }), /Item 5"/);
+});
+
+test('an open dialog is shown although the page is too long for a snapshot', async () => {
+  const tab = await b.open('/covered');
+  const closed = (await b.mcp.call('snapshot', { tab })).text;
+  assert.match(closed, /… \d+ more characters/);
+  assert.doesNotMatch(closed, /dialog|Pay now/i);
+
+  await b.mcp.run("await page.evaluate(() => { layer.style.display = 'block'; })", { tab });
+  const opened = (await b.mcp.call('snapshot', { tab })).text;
+  assert.match(opened, /Only what changed/, 'the rest is not sent again');
+  assert.match(opened, /\n\+ +- button "Pay now"/);
+
+  const { text } = await b.mcp.call('snapshot', { tab, full: true, maxChars: null });
+  assert.match(text, /\n- dialog "Confirm order"/);
+  const [, ref] = /- dialog "Confirm order".*\n.*Pay 42.*\n.*button "Pay now" \[ref=(\w+)\]/.exec(
+    text,
+  );
+  assert.ok(text.indexOf('Pay now') < text.indexOf('Paragraph 0-0'), 'before the page behind it');
+  assert.ok(text.length < closed.length + 300, `${text.length} instead of ${closed.length}`);
+  assert.match(await b.mcp.run('return await page.snapshot()', { tab }), /dialog "Confirm order"/);
+  assert.equal(await b.mcp.run(`await page.click('${ref}'); return page.title()`, { tab }), 'paid');
 });
 
 test('refs stay valid after a search and after a look at a part of the page', async () => {

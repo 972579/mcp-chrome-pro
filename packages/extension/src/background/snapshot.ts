@@ -190,13 +190,59 @@ export function limitText(text: string, maxChars: number, hint: string): string 
   return `${kept}\n… ${text.length - kept.length} more characters. ${hint}`;
 }
 
+/** First line of a dialog. One that is closed is usually not rendered, so it is in no snapshot. */
+const DIALOG = /^ *- '?(?:alert)?dialog\b/;
+/** Share of a cut snapshot that dialogs leave to the rest of the page, however long they are. */
+const PAGE_SHARE = 0.25;
+
 /**
- * Cut a snapshot that is too long.
+ * Separate the dialogs from the rest of a snapshot.
  * @param text Snapshot text.
- * @param maxChars Maximum length.
+ * @returns `dialogs`: text of each one with what is in it, in the order of the page and without the
+ *   indentation of its place there; one inside another belongs to that. `rest`: all other lines.
+ */
+function takeOutDialogs(text: string): { dialogs: string[]; rest: string } {
+  const dialogs: string[][] = [];
+  const rest: string[] = [];
+  /** Indentation of the dialog that the lines belong to; undefined outside of dialogs. */
+  let inside: number | undefined;
+  for (const line of text.split('\n')) {
+    const indent = line.length - line.trimStart().length;
+    if (inside === undefined || indent <= inside) {
+      inside = DIALOG.test(line) ? indent : undefined;
+      if (inside !== undefined) dialogs.push([]);
+    }
+    if (inside === undefined) rest.push(line);
+    else dialogs.at(-1)!.push(line.slice(inside));
+  }
+  return { dialogs: dialogs.map((lines) => lines.join('\n')), rest: rest.join('\n') };
+}
+
+/**
+ * Cut a snapshot that is too long. Dialogs that would be cut off come first then: they are mostly at
+ * the end of the document, but in front of the page, and whoever does not know of them tries to click
+ * what they cover. Only elements with the role of a dialog are recognized.
+ * @param text Snapshot text.
+ * @param maxChars Maximum length. The sentences that explain the result come on top of that.
  */
 export function limitSnapshot(text: string, maxChars: number): string {
-  return limitText(text, maxChars, 'Narrow it with search or selector, or raise maxChars.');
+  const cut = (part: string, limit: number) =>
+    limitText(part, limit, 'Narrow it with search or selector, or raise maxChars.');
+  const plain = cut(text, maxChars);
+  if (plain === text) return text;
+  const { dialogs, rest } = takeOutDialogs(text);
+  const isShown = takeOutDialogs(plain).dialogs.join('\n') === dialogs.join('\n');
+  if (isShown || !rest) return plain;
+  // Of several, the last one is usually in front of the others.
+  const front = dialogs.reverse().join('\n');
+  const share = Math.max(maxChars - front.length, Math.ceil(maxChars * PAGE_SHARE));
+  const room = Math.min(share, rest.length);
+  return [
+    'Dialogs come first here, because the page is too long to be shown whole:',
+    cut(front, maxChars - room),
+    'Rest of the page:',
+    cut(rest, room),
+  ].join('\n');
 }
 
 /**
@@ -242,13 +288,13 @@ async function expandFrames(
  * Read a page, or part of it, as an accessibility tree with refs.
  * @param ctx Tab, timeout and abort signal.
  * @param options Root selector, line filter and size limit.
- * @returns Snapshot text, and the same before it was cut. Without `whole` it is the result of a
- *   search, which cannot be compared with other snapshots.
+ * @returns Snapshot text, the same before it was cut, and the size limit. Without `whole` it is the
+ *   result of a search, which cannot be compared with other snapshots.
  */
 export async function takeSnapshot(
   ctx: OperationContext,
   options: SnapshotOptions = {},
-): Promise<{ text: string; whole?: string }> {
+): Promise<{ text: string; whole?: string; limit: number }> {
   // The first one is that of the page. Pages built from parts may have more in their shadow DOM.
   const selector = options.selector ?? 'body >> nth=0';
   const read = async (what: EngineOps['snapshot']): Promise<string> => {
@@ -259,15 +305,18 @@ export async function takeSnapshot(
     return compactSnapshot(await waiting(ctx, 'the iframes to answer', expanding), options.search);
   };
   const { search } = options;
+  // Clients may send null for what they leave out.
+  const limit = options.maxChars ?? DEFAULT_MAX_CHARS;
   let text = await read({ search });
   // The engine left out what it was sure not to match. Before saying that there is nothing, look
   // at everything.
   if (search && !text) text = await read({ search, exact: true });
-  if (options.search && !text) return { text: `Nothing on the page matches /${options.search}/i.` };
-  const limited = limitSnapshot(text, options.maxChars ?? DEFAULT_MAX_CHARS);
+  if (search && !text) return { text: `Nothing on the page matches /${search}/i.`, limit };
+  const limited = limitSnapshot(text, limit);
   return {
     text: limited || '(the page is empty)',
-    whole: options.search ? undefined : text,
+    whole: search ? undefined : text,
+    limit,
   };
 }
 

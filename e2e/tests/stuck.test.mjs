@@ -85,6 +85,26 @@ test('page.frames() leaves out an iframe that does not answer, and says so', asy
   assert.ok(ms < 8000, `${ms} ms`);
 });
 
+test('a client is told once about each iframe that is left out of a tab', async () => {
+  const [one, two] = await Promise.all([1, 2].map(() => new McpClient(b.port).connect()));
+  const tab = await open(one, '/stuck');
+  const list = async (client, target) =>
+    (await client.call('run', { tab: target, code: 'return (await page.frames()).length' })).text;
+  assert.match(await list(one, tab), /left out 1 iframe .*: \/half\n=> 2$/);
+  assert.match(await list(one, tab), /^\[tab.*\n=> 2$/, 'nothing new');
+  assert.match(await list(two, tab), /left out 1 iframe/, 'another client');
+  assert.match(
+    await list(one, await open(one, '/stuck?other')),
+    /left out 1 iframe/,
+    'another tab',
+  );
+  await one.run(
+    "await page.evaluate(() => { const f = document.createElement('iframe'); f.src = '/never'; document.body.append(f); })",
+    { tab },
+  );
+  assert.match(await list(one, tab), /left out 2 iframes .*: \/never, \/half\n/, 'one more');
+});
+
 test('an iframe that never answers is not waited for every time', async () => {
   const tab = await b.open('/stuck');
   const code = `const times = []; for (let i = 0; i < 4; i++) { const from = Date.now(); await page.frames(); times.push(Date.now() - from); }

@@ -301,16 +301,18 @@ test('the permission that a browser asks another site for is not the response', 
   assert.deepEqual(await go(wait, path), ['POST', '{}']);
 });
 
-test('fixed waits are pointed out, short ones are not', async () => {
+test('fixed waits are pointed out once, short ones are not', async () => {
   const tab = await b.open('/search');
-  assert.match(
-    (await b.mcp.call('run', { tab, code: 'await page.waitForTimeout(1200); return 1' })).text,
-    /1\.2s went into waitForTimeout\. page\.waitForResponse.*page\.waitForFunction\(fn, arg, \{timeout: ms\}\)/,
-  );
-  assert.doesNotMatch(
-    (await b.mcp.call('run', { tab, code: 'await page.waitForTimeout(100); return 1' })).text,
-    /Note/,
-  );
+  // Sessions of their own, because each one gets the note only once.
+  const [one, two] = await Promise.all([1, 2].map(() => new McpClient(b.port).connect()));
+  const wait = async (mcp, ms) =>
+    (await mcp.call('run', { tab, code: `await page.waitForTimeout(${ms}); return 1` })).text;
+  const note =
+    /1\.2s went into waitForTimeout\. page\.waitForResponse.*page\.waitForFunction\(fn, arg, \{timeout: ms\}\)/;
+  assert.doesNotMatch(await wait(one, 100), /Note/);
+  assert.match(await wait(one, 1200), note);
+  assert.doesNotMatch(await wait(one, 1200), /Note/);
+  assert.match(await wait(two, 1200), note);
 });
 
 test('the note about repeated scripts leaves the value readable for programs', async () => {

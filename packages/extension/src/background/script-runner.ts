@@ -13,6 +13,7 @@ import { untilAborted, within } from './clock';
 import { activate, hold, onUserCancel, refuseCancelled, release } from './debugger';
 import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
+import { isNews, noteTold } from './hints';
 import { fitOutput } from './output';
 import { refusePrivateUrl } from './private-pages';
 import { CANCELLED, STOPPED, type Progress, type ScriptControl } from './running-scripts';
@@ -32,6 +33,7 @@ import { takeTurn } from './turns';
 import {
   anyTabMethods,
   mayNavigate,
+  noteUnread,
   pageMethods,
   readOnlyMethods,
   tablessMethods,
@@ -829,14 +831,20 @@ async function format(
   // The client wanted it to end, so nothing that comes of this is an error of the call.
   const error = isStopped ? undefined : reason;
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  // Nobody reads this when the session has ended, and nothing may be remembered for it any more.
+  const hasReader = sessionEnds.has(run.session);
+  const unread = hasReader ? noteUnread(run.session, run.unread) : undefined;
+  const hasSlept = run.slept >= SLEEP_HINT_MS && hasReader && isNews(run.session, 'waitForTimeout');
+  if (hasSlept) noteTold(run.session, ['waitForTimeout']);
   const head = [
     tab ? `[tab ${tabId}] ${tab.title} ${tab.url}` : `[tab ${tabId}] closed`,
     ...run.notes,
+    ...(unread ? [unread] : []),
     ...(error !== undefined && tab?.status === 'loading'
       ? ['Note: the page is still loading.']
       : []),
     ...(run.repeats ? [repeatHint(run.repeats)] : []),
-    ...(run.slept >= SLEEP_HINT_MS
+    ...(hasSlept
       ? [
           `Note: ${run.slept / 1000}s went into waitForTimeout. page.waitForResponse() and locator.waitFor() return as soon as the result is there. So does page.waitForFunction(fn, arg, {timeout: ms}), for example instead of a loop with pauses: it repeats fn in the page until that returns a truthy value (an empty array is one), and returns it.`,
         ]

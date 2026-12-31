@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { optionToSelect } from '../packages/extension/src/background/actions';
 import { untilAborted, within } from '../packages/extension/src/background/clock';
 import { parseRef } from '../packages/extension/src/background/engine-client';
+import { forgetHints } from '../packages/extension/src/background/hints';
 import { findKey, modifierMask, parseChord } from '../packages/extension/src/background/keyboard';
 import { requestExpression } from '../packages/extension/src/background/network';
 import {
   describeUnread,
   measuresPage,
+  noteUnread,
   textToEnter,
 } from '../packages/extension/src/background/page-api';
 import { isPrivateUrl } from '../packages/extension/src/background/private-pages';
@@ -642,10 +644,40 @@ describe('waiting for work that never ends', () => {
 });
 
 describe('note about iframes that were left out', () => {
+  afterEach(() => void vi.useRealTimers());
   it('names them without queries, which may contain credentials', () =>
     expect(describeUnread(['https://a.com/x?token=1#y'])).toBe(
       'Note: page.frames() left out 1 iframe that has not loaded or does not answer: https://a.com/x',
     ));
+  it('is given again only for others, in another tab or after a while', () => {
+    vi.useFakeTimers();
+    const note = (session: string, tabId: number, ...addresses: string[]) =>
+      noteUnread(session, { tabId, addresses });
+    expect(note('a', 1, '/x?token=1')).toContain('1 iframe that');
+    expect(note('a', 1, '/x?token=2')).toBeUndefined();
+    expect(note('a', 1, '/x', '/x')).toBeUndefined();
+    expect(note('a', 1, '/x', '/y')).toContain('2 iframes that');
+    expect(note('a', 2, '/x')).toBeDefined();
+    expect(note('b', 1, '/x')).toBeDefined();
+    expect(note('a', 1)).toBeUndefined();
+    expect(noteUnread('a', undefined)).toBeUndefined();
+    vi.advanceTimersByTime(FORGET_MS + 1);
+    expect(note('a', 1, '/x')).toBeDefined();
+    forgetHints('a');
+    expect(note('a', 1, '/x')).toBeDefined();
+  });
+  it('counts only those as told that it has named', () => {
+    const note = (...addresses: string[]) => noteUnread('named', { tabId: 1, addresses });
+    expect(note('/a', '/b', '/c', '/d', '/e')).toContain('5 iframes that');
+    // Those that are new come first, so that they are named.
+    expect(note('/a', '/b', '/c', '/d', '/e')).toMatch(
+      /5 iframes that .*: \/d, \/e, \/a and 2 more$/,
+    );
+    expect(note('/a', '/b', '/c', '/d', '/e')).toBeUndefined();
+    expect(note('/a', '/b', '/c', '/f')).toMatch(/: \/f, \/a, \/b and 1 more$/);
+    expect(note('/e')).toBeUndefined();
+    forgetHints('named');
+  });
   it('stays short when there are many', () =>
     expect(describeUnread(['/a', '', '/c', '/d', '/e'])).toBe(
       'Note: page.frames() left out 5 iframes that have not loaded or do not answer: /a, (no address), /c and 2 more',

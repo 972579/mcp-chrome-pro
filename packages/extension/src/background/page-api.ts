@@ -13,6 +13,7 @@ import * as files from './files';
 import { markedElements } from './files';
 import { evaluateInFrame } from './frame-scripts';
 import { handOff } from './handoff';
+import { isNews, noteTold } from './hints';
 import { readConsole, type ConsoleOptions } from './console';
 import {
   heldMask,
@@ -41,6 +42,7 @@ import { pictureTaken, pretendScale, takeScreenshot, type ScreenshotOptions } fr
 import type { ScriptEvents } from './script-events';
 import { waiting, type Step } from './steps';
 import { limitText, takeSnapshot, type SnapshotOptions } from './snapshot';
+import { FORGET_MS } from './snapshot-diff';
 import {
   beginChoice,
   openUrl,
@@ -99,6 +101,11 @@ export interface Run {
   ended: boolean;
   /** Milliseconds the script spent in fixed waits. */
   slept: number;
+  /**
+   * Iframes that the last `page.frames()` left out, by their `src`. Scripts call it in loops until a
+   * frame is there, so the earlier calls do not count.
+   */
+  unread?: { tabId: number; addresses: string[] };
   /** Window sizes that differ from the user's, by tab, see `setViewportSize`. */
   resized: Map<number, Resized>;
   /** Tabs that pretend another colour scheme or medium, see `emulateMedia`. */
@@ -306,27 +313,51 @@ interface TabElement {
   selector: string;
 }
 
-/** Start of the note about iframes that `page.frames()` left out. */
-const UNREAD_FRAMES = 'Note: page.frames() left out';
-/** Most addresses in that note. */
+/** Most addresses in the note about iframes that `page.frames()` left out. */
 const MAX_UNREAD_NAMED = 3;
+
+/**
+ * Address of an iframe as the client is told it. The query is cut off, because it is long and may
+ * contain credentials.
+ * @param address The `src` as written in the page; empty when it has none.
+ * @returns At most 100 characters, never empty.
+ */
+const nameOfUnread = (address: string) =>
+  address.replace(/[?#].*$/s, '').slice(0, 100) || '(no address)';
 
 /**
  * Tell a script which iframes are missing from the result of `page.frames()`.
  * @param addresses The `src` of each, as written in the page; empty when it has none.
- * @returns One line. Queries are cut off, because they are long and may contain credentials.
+ * @returns One line, see `nameOfUnread`.
  */
 export function describeUnread(addresses: string[]): string {
-  const names = addresses
-    .slice(0, MAX_UNREAD_NAMED)
-    .map((address) => address.replace(/[?#].*$/s, '').slice(0, 100) || '(no address)');
+  const names = addresses.slice(0, MAX_UNREAD_NAMED).map(nameOfUnread);
   const more = addresses.length - names.length;
   const which = names.join(', ') + (more > 0 ? ` and ${more} more` : '');
   const [what, state] =
     addresses.length === 1
       ? ['1 iframe', 'has not loaded or does not answer']
       : [`${addresses.length} iframes`, 'have not loaded or do not answer'];
-  return `${UNREAD_FRAMES} ${what} that ${state}: ${which}`;
+  return `Note: page.frames() left out ${what} that ${state}: ${which}`;
+}
+
+/**
+ * Tell a client which iframes its script did not get, unless it was told the name of all of them.
+ * What the note names is remembered for the session, see `noteTold`.
+ * @param session MCP session id.
+ * @param unread What `page.frames()` left out, if anything.
+ * @returns The note, with those first that are new to the client, because it names only some. Undefined
+ *   when there is nothing new to say.
+ */
+export function noteUnread(session: string, unread: Run['unread']): string | undefined {
+  if (!unread) return undefined;
+  const { tabId, addresses } = unread;
+  const topicOf = (address: string) => `iframe ${tabId} ${nameOfUnread(address)}`;
+  const news = addresses.filter((address) => isNews(session, topicOf(address), FORGET_MS));
+  if (!news.length) return undefined;
+  const sorted = [...news, ...addresses.filter((address) => !news.includes(address))];
+  noteTold(session, sorted.slice(0, MAX_UNREAD_NAMED).map(topicOf));
+  return describeUnread(sorted);
 }
 
 /**
@@ -695,14 +726,11 @@ export const pageMethods: Record<
   },
   /**
    * Iframes of the page with their addresses. Those that cannot be read are left out, and a note in
-   * the result says so; otherwise a script would take them for not being on the page.
+   * the result says so, see `noteUnread`; otherwise a script would take them for not being on the page.
    */
   async frames(run, tabId) {
     const { frames, unread } = await listFrames(context(run, tabId));
-    // Scripts call this in loops until a frame is there, so only the last call counts.
-    const earlier = run.notes.findIndex((note) => note.startsWith(UNREAD_FRAMES));
-    if (earlier >= 0) run.notes.splice(earlier, 1);
-    if (unread.length) run.notes.push(describeUnread(unread));
+    run.unread = { tabId, addresses: unread };
     return frames;
   },
   /** Evaluate in an iframe, given by the selector of its element. */

@@ -2,6 +2,7 @@
  * The end of MCP sessions. Everything the extension keeps for a session is given up here, so that
  * nothing goes on in the browser for a client that is gone.
  */
+import { forgetHints } from './hints';
 import { Recordings } from './recordings';
 import { forgetScripts } from './running-scripts';
 import { closeSandbox } from './script-runner';
@@ -34,6 +35,7 @@ export async function endSession(session: string): Promise<void> {
   // Stops the session's script first, so it cannot start another recording afterwards.
   const closed = closeSandbox(session);
   forgetScripts(session);
+  forgetHints(session);
   Recordings.end(session);
   endPreviews(session);
   forgetMarks(session);

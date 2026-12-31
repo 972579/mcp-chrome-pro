@@ -72,8 +72,14 @@ const lastRefs = new Map<string, number>();
 /** Refs start again after this one, to stay short. Nobody uses those of so long ago. */
 const MAX_REF = 9999;
 
+/** How each frame seen in a snapshot was reached, by tab and Chrome's frame id, to click its refs. */
+const refPaths = new Map<string, FrameTarget['path']>();
+
+// Browsers stay open for weeks, and every iframe that was read has an entry. Numbers are not given
+// again, so a ref from a closed tab never leads into another one.
 chrome.tabs.onRemoved.addListener((tabId) => {
-  for (const key of lastRefs.keys()) if (key.startsWith(`${tabId}:`)) lastRefs.delete(key);
+  for (const known of [frameNumbers, framesByNumber, lastRefs, refPaths])
+    for (const key of known.keys()) if (key.startsWith(`${tabId}:`)) known.delete(key);
 });
 
 /**
@@ -487,9 +493,6 @@ export async function listFrames(
   );
   return { frames: (await visit(0, '', value)).slice(0, MAX_LISTED_FRAMES), unread };
 }
-
-/** How each frame seen in a snapshot was reached, so its refs can be clicked later. */
-const refPaths = new Map<string, FrameTarget['path']>();
 
 /** A frame and the iframe elements that lead to it. */
 export type FramePlace = Pick<FrameTarget, 'frameId' | 'path'>;

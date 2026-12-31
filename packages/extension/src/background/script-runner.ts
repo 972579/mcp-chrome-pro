@@ -13,9 +13,11 @@ import { untilAborted, within } from './clock';
 import { activate, hold, onUserCancel, refuseCancelled, release } from './debugger';
 import { answerDialogs, type DialogDecision, type OpenDialog } from './dialogs';
 import { DebuggerUnavailableError, messageOf, ToolError } from './errors';
+import { watchPopups } from './files';
 import { isNews, noteTold } from './hints';
 import { fitOutput } from './output';
 import { refusePrivateUrl } from './private-pages';
+import { redactUrl } from './redact';
 import { CANCELLED, STOPPED, type Progress, type ScriptControl } from './running-scripts';
 import { ScriptEvents } from './script-events';
 import { Steps, type Step, type Timings } from './steps';
@@ -67,6 +69,10 @@ const DONE_BEFORE = 'Done before that, so do not simply repeat it';
 
 /** Fixed waiting above which the result suggests a faster way. */
 const SLEEP_HINT_MS = 1000;
+
+/** Most tabs that a result names because the page has opened them, and most characters of an address. */
+const MAX_OPENED = 5;
+const MAX_OPENED_URL = 300;
 
 /** Beginnings that scripts share from this length on are worth a hint. */
 const REPEAT_HINT_CHARS = 400;
@@ -209,6 +215,8 @@ interface ActiveRun extends Run {
   scriptId: () => string | undefined;
   /** When the script reaches its time limit; undefined until it starts. */
   endsBy?: number;
+  /** Tabs that were opened from the pages of the script. */
+  opened: Set<number>;
   /** Number of characters at the start that an earlier script had as well, if that is worth a hint. */
   repeats?: number;
   finish: (result: Outcome) => void;
@@ -594,11 +602,13 @@ async function execute(
     return (answer as DialogDecision) || run.dialogPolicies.get(tabId);
   };
   /**
-   * Hold the debugger for a tab that is the run's, and answer dialogs there.
+   * Hold the debugger for a tab that is the run's, answer dialogs there, and notice the tabs that its
+   * page opens.
    * @param tabId Tab id.
    * @returns Resolves when done, or when there is no debugger to be had.
    */
   const prepare = async (tabId: number): Promise<void> => {
+    run.defer(watchPopups(tabId, (id) => void run.opened.add(id)));
     try {
       await timings.measure('the debugger', hold(tabId, 'run'));
     } catch (error) {
@@ -645,6 +655,7 @@ async function execute(
     usedAt: new Map(),
     steps: new Steps(timings),
     slept: 0,
+    opened: new Set(),
     repeats: noteRepeats(session, code),
     seen: new Map(),
     resized: new Map(),
@@ -816,6 +827,23 @@ function describeStop(reason: string | undefined): string {
 }
 
 /**
+ * Tell about the tabs that the pages of a script have opened and that it has not used. Otherwise the
+ * model sees only that its page has not changed after a click.
+ * @param run Finished run.
+ * @returns A line for each tab that is still open, up to `MAX_OPENED`. Addresses are cut, and
+ *   credentials in them hidden.
+ */
+async function describeOpened(run: ActiveRun): Promise<string[]> {
+  const unknown = [...run.opened].filter((id) => !run.hasTab(id));
+  const tabs = await Promise.all(unknown.map((id) => chrome.tabs.get(id).catch(() => undefined)));
+  const open = tabs.filter((tab) => tab !== undefined);
+  return open.slice(0, MAX_OPENED).map((tab) => {
+    const url = redactUrl(tab.pendingUrl || tab.url || 'about:blank').slice(0, MAX_OPENED_URL);
+    return `Note: a new tab was opened from the page: [tab ${tab.id}] ${url}. Pass tab: ${tab.id}, or use tabs.use(${tab.id}) in a script.`;
+  });
+}
+
+/**
  * Build the tool result: where the script ended up, its logs, and its value or error.
  * @param run Finished run.
  * @param tabId Tab the script started on.
@@ -831,6 +859,7 @@ async function format(
   // The client wanted it to end, so nothing that comes of this is an error of the call.
   const error = isStopped ? undefined : reason;
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  const opened = await describeOpened(run);
   // Nobody reads this when the session has ended, and nothing may be remembered for it any more.
   const hasReader = sessionEnds.has(run.session);
   const unread = hasReader ? noteUnread(run.session, run.unread) : undefined;
@@ -839,6 +868,7 @@ async function format(
   const head = [
     tab ? `[tab ${tabId}] ${tab.title} ${tab.url}` : `[tab ${tabId}] closed`,
     ...run.notes,
+    ...opened,
     ...(unread ? [unread] : []),
     ...(error !== undefined && tab?.status === 'loading'
       ? ['Note: the page is still loading.']

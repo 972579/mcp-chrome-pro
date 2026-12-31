@@ -69,7 +69,7 @@ For "make it like that one": page.css.compare(a, b). For hover styles: page.hove
   waitForDownload:
     'const file = await page.waitForDownload(() => page.click("#export")) returns {path, url, size}.',
   waitForPopup:
-    'const popup = await page.waitForPopup(() => page.click("a[target=_blank]")) returns the new page.',
+    'const popup = await page.waitForPopup(() => page.click("a[target=_blank]")) returns the new page. Without it, the result of the run names tabs that the page has opened by then.',
   onDialog:
     'await page.onDialog("accept", "text for prompts") before the step that opens the dialog, for each page. By default alerts are accepted, confirm and prompt are dismissed. page.dialogs() lists what appeared.',
   trace:

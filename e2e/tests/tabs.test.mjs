@@ -59,6 +59,38 @@ test('the help shows how to read all pages of a list', async () => {
   assert.match(rows.at(-1), /^row 199/);
 });
 
+test('the result names the tabs that the page has opened and the script does not know', async () => {
+  const tab = await b.open('/link?opens');
+  const run = async (code) => (await b.mcp.call('run', { tab, code })).text;
+  const opened = /^Note: a new tab was opened from the page: \[tab (\d+)\] (\S+)\. .*$/gm;
+  const link = await run("await page.click('#blank'); return page.url()");
+  const [[, id, url]] = [...link.matchAll(opened)];
+  assert.equal(url, `${b.site.origin}/form`);
+  assert.match(link, /\?opens$/, 'the script stays on its page');
+  assert.equal(await b.mcp.run('return page.title()', { tab: Number(id) }), 'Form');
+  // Also when the script has failed, and without what may be a credential.
+  const failed = await run(
+    "await page.evaluate(() => void window.open('/form?token=s3cret&n=1')); throw new Error('no')",
+  );
+  assert.match([...failed.matchAll(opened)][0][2], /\/form\?token=\[hidden\]&n=1$/);
+  assert.match(failed, /\nError: no/);
+  for (const known of [
+    "const p = await page.waitForPopup(() => page.click('#blank')); return p.title()",
+    "const p = await page.waitForPopup(() => page.click('#blank')); await p.close(); return 1",
+    `await tabs.open('${b.site.origin}/list?mine', {newTab: true}); return 1`,
+  ])
+    assert.doesNotMatch(await run(known), /new tab was opened/, known);
+});
+
+test('tabs that were closed again do not keep the result from naming one that is open', async () => {
+  const tab = await b.open('/link?many');
+  const code = `for (let i = 0; i < 6; i++) await page.evaluate(() => window.open('/form?gone').close());
+    await page.evaluate(() => void window.open('/form?stays'));`;
+  const { text } = await b.mcp.call('run', { tab, code });
+  assert.match(text, /new tab was opened from the page: \[tab \d+\] \S+\/form\?stays\. /);
+  assert.doesNotMatch(text, /\?gone/);
+});
+
 test('a script that has to look for its tab again does not undo a later choice', async () => {
   const [client, other] = await Promise.all([1, 2].map(() => new McpClient(b.port).connect()));
   const url = `${b.site.origin}/form?both`;
